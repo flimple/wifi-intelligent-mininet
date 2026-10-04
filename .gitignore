@@ -1,3 +1,6 @@
 src/top/libs/mininet-wifi
 src/top/libs/__pycache__/
 src/top/data/*
+src/top/libs/profile/*
+src/top/libs/data/*
+src/top/profile/*
