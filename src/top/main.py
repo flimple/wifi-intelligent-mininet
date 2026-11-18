@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
+from pathlib import Path
+
 from mn_wifi.net import Mininet_wifi
 from mn_wifi.cli import CLI
 from libs.custom_gui import WifiGUI
 
 import json
 import os
-
-TOPOLOGY_FILE="data/topology.json"
+TOPOLOGY_FILE = (
+    Path(__file__).resolve().parent / "resources" / "topology.json"
+)
 
 def default_topology_test(net : Mininet_wifi):
     ap1 = net.addAccessPoint('ap1', ssid='lab', mode='g', channel='1',
@@ -32,49 +35,51 @@ def default_topology_test(net : Mininet_wifi):
     ap2.start([c0])
 
 
-def json_topology(net : Mininet_wifi, json_file):
-    acpts, stas=[], []
-    ctrllrs = {}
-    with open(json_file, "r") as f:
-        data = json.load(f)
-        stations = list(data["stations"])
-        aps = list(data["accessPoints"])
-        ctrls = list(data["controllers"])
-        for sta in stations:
-            params = sta["params"]
-            stas.append(net.addStation(sta["name"], range=params["range"], ip=params["ip"], position=params["position"]))
-        for ap in aps:
-            params = ap["params"]
-            ap_list = [net.addAccessPoint(ap["name"], ssid=params["ssid"], mode=params["mode"], channel=params["channel"], position=params["position"], range=params["range"], failMode=params.get("failMode") or "secure"), data["start"][ap["name"]]]
-            acpts.append(ap_list)
-        for ctrl in ctrls:
-            params = ctrl["params"]
-            ctrllrs[ctrl["name"]] = net.addController(ctrl["name"], position=params["position"])
-    net.configureNodes()
+def json_topology(json_file, validate=None):
+    # Reuse the editor's complete builder; do not maintain a second loader.
+    from libs.custom_edit import build_network, load_normalized
+    data = load_normalized(json_file)
+    return build_network(data, validate=validate)
 
-    net.build()
-    for _, ctrlr in ctrllrs.items():
-        ctrlr.start()
-    for ap in acpts:
-        ap[0].start([ctrllrs[f] for f in ap[1]])
 
-def topology():
-    net = Mininet_wifi()
+def topology(json_file=TOPOLOGY_FILE, validate=None):
+    net = None
+    gui = None
+    try:
+        if os.path.exists(json_file):
+            net = json_topology(json_file, validate)
+        else:
+            net = Mininet_wifi()
+            default_topology_test(net)
+            from libs.connectivity import validate_network
+            fallback = {
+                'stations': [{'name': 'sta%d' % i, 'params': {'ip': '10.0.0.%d/8' % i}}
+                             for i in (1, 2, 3)],
+                'hosts': [{'name': 'h1', 'params': {'ip': '10.0.0.10/8'}}],
+                'accessPoints': [{'name': name} for name in ('ap1', 'ap2')],
+                'links': [{'type': 'wired', 'node1': a, 'node2': b}
+                          for a, b in (('ap1', 'ap2'), ('ap2', 'h1'))],
+                'start': {'ap1': ['c0'], 'ap2': ['c0']}}
+            validate_network(net, fallback, validate)
+        gui = WifiGUI(net)
+        if os.path.exists(json_file):
+            gui.load_json(json_file, apply_walls=False)
+        gui.start()
+        CLI(net)
+    finally:
+        if gui:
+            gui.stop()
+        if net:
+            net.stop()
 
-    if os.path.exists(TOPOLOGY_FILE):
-        json_topology(net, TOPOLOGY_FILE)
-    else:
-        default_topology_test(net)   
-
-    gui = WifiGUI(net)
-    if os.path.exists(TOPOLOGY_FILE):
-        gui.load_json(TOPOLOGY_FILE)
-    gui.start()
-
-    CLI(net)
-
-    gui.stop()
-    net.stop()
 
 if __name__ == '__main__':
-    topology()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--topology', type=Path, default=TOPOLOGY_FILE)
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument('--validate-connectivity', dest='validate', action='store_true')
+    flags.add_argument('--no-validate-connectivity', dest='validate', action='store_false')
+    parser.set_defaults(validate=None)
+    args = parser.parse_args()
+    topology(args.topology, args.validate)
