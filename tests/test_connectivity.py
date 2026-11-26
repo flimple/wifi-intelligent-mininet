@@ -116,13 +116,15 @@ class ConnectivityTests(unittest.TestCase):
         net.get.return_value = (station, ap)
         links = [{'type': 'wifi', 'node1': 'client', 'node2': 'radio'}]
         with patch.object(connectivity, 'run_command', side_effect=[
-            'Not connected.', 'channel 1 (2412 MHz)', '', '',
+            'Not connected.', 'channel 1 (2412 MHz)',
+            RuntimeError('command failed: Device or resource busy (-16)'),
+            'Not connected.', '', '',
             'Connected to 02:00:00:00:00:01',
-        ]) as command:
+        ]) as command, patch.object(custom_edit.time, 'sleep'):
             custom_edit._retry_wifi_association(net, links)
         self.assertEqual([call.args[0][3] for call in command.call_args_list],
-                         ['link', 'info', 'scan', 'connect', 'link'])
-        self.assertEqual(command.call_args_list[3].args[0][4:],
+                         ['link', 'info', 'scan', 'link', 'scan', 'connect', 'link'])
+        self.assertEqual(command.call_args_list[5].args[0][4:],
                          ['test network', '2412', ap_radio.mac])
         self.assertIs(radio.associatedTo, ap_radio)
         self.assertEqual(ap_radio.associatedStations, [radio])

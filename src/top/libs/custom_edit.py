@@ -1262,7 +1262,7 @@ def script_from_normalized(nd):
 # ----------------------------------------------------------- running ----
 
 def _retry_wifi_association(net, links):
-    """Recover declared open infrastructure links after wmediumd and AP startup."""
+    """Recover declared open infrastructure links after AP startup."""
     if __package__:
         from .connectivity import connected_bssid, run_command
     else:
@@ -1299,10 +1299,30 @@ def _retry_wifi_association(net, links):
                 continue
             frequency = channel[1]
             bssid = ap_radio.mac.lower()
-            run_command(['iw', 'dev', radio.name, 'scan', 'freq', frequency],
-                        min(3, deadline - time.monotonic()), station)
-            run_command(['iw', 'dev', radio.name, 'connect', ap_radio.ssid, frequency, bssid],
-                        min(1, deadline - time.monotonic()), station)
+            operations = [
+                (['scan', 'freq', frequency], 3),
+                (['connect', ap_radio.ssid, frequency, bssid], 1),
+            ]
+            already_joined = False
+            for args, timeout in operations:
+                while not already_joined:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError('iw %s exceeded the startup retry budget' % args[0])
+                    try:
+                        run_command(['iw', 'dev', radio.name, *args],
+                                    min(timeout, remaining), station)
+                        break
+                    except RuntimeError as exc:
+                        if 'Device or resource busy' not in str(exc) and '(-16)' not in str(exc):
+                            raise RuntimeError('iw %s: %s' % (args[0], exc)) from exc
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError('iw %s stayed busy' % args[0]) from exc
+                        already_joined = connected_bssid(run_command(
+                            link_cmd, min(1, remaining), station)) == bssid
+                        if not already_joined:
+                            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
             while time.monotonic() < deadline:
                 observed = connected_bssid(run_command(
                     link_cmd, min(1, deadline - time.monotonic()), station))
@@ -1385,8 +1405,14 @@ def build_network(nd, validate=None):
         c.start()
     for name, cs in (nd.get('start') or {}).items():
         nodes[name].start([nodes[c] for c in cs])
-    if nw.get('wmediumd') and nw.get('interference'):
+    if not nw.get('wmediumd') or nw.get('interference'):
         _retry_wifi_association(net, nd.get('links') or [])
+    # TC can recreate the interface object while the kernel retains its IP.
+    # Mininet's pingall reads the default interface object's cached address.
+    for station in net.stations + net.cars:
+        intf = station.defaultIntf() if station.intfs else None
+        if intf is not None and not intf.IP():
+            intf.updateIP()
     try:
         validate_network(net, nd, validate)
     except Exception as exc:

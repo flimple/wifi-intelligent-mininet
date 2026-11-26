@@ -5,3 +5,8 @@ src/top/data/*
 src/top/libs/profile/*
 src/top/libs/data/*
 src/top/profile/*
+# Mininet-WiFi runtime hostapd configurations
+mn[0-9]*_*.apconf
+
+# Python bytecode caches
+__pycache__/

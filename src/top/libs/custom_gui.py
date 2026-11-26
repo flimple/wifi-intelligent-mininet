@@ -2184,6 +2184,10 @@ class _Window(object):
                 if isinstance(item, dict) and item.get('type') == 'layout':
                     self.layout = item
                     self.pic_src, self.pic_tk = {}, {}
+                    visibility = (item.get('view') or {}).get('visibility') or {}
+                    for key, toggle in (('pictures', self.v_pics), ('walls', self.v_walls)):
+                        if isinstance(visibility.get(key), bool):
+                            toggle.set(visibility[key])
                     if not self.user_view:
                         self.fitted = False
                 elif isinstance(item, dict) and item.get('type') == 'cli_out':
