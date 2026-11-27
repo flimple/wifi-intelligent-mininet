@@ -43,7 +43,21 @@ sudo python3 src/top/check_enterprise.py --office
 ```
 
 Use unused CSV filenames when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
-The enterprise check requires FreeRADIUS 3.x. Add `--gui` to inspect the authenticated network after the access checks. Type `exit` at the Mininet prompt to finish the invalid-password checks.
+The enterprise check requires FreeRADIUS 3.x, `dnsmasq`, and BusyBox with the `udhcpc` applet. Run the expanded office demo through the same entry point.
+
+```bash
+sudo python3 src/top/check_enterprise.py --office --gui --extra-staff 2 --demo-email-account
+```
+
+| VLAN | Subnet | Office assignment |
+| --- | --- | --- |
+| 10 | `192.168.10.0/24` | `Corp-Staff` on `ap1` and `ap4`, with DHCP |
+| 20 | `192.168.20.0/24` | `Corp-Guest` on `ap2` and `ap3`, with DHCP and simulated WAN access |
+| 30 | `192.168.30.0/24` | Wired application and RADIUS servers with fixed addresses |
+| 40 | `192.168.40.0/24` | `Corp-Admin` on a second BSS on `ap1`, with DHCP and management access |
+| 50 | `192.168.50.0/24` | Fixed AP management addresses `.101`–`.104` and switch management address `.110` |
+
+`r1` supplies addresses `.100`–`.199` on the three client VLANs, each with a `.1` gateway. `sta5` uses the generated `admin@example.test` credentials automatically. With `--demo-email-account`, Alice remains a staff account. At the Mininet prompt, `sta1 ip -4 address` shows a staff lease, `sta5 ping -c 2 192.168.50.110` checks admin access, and `sta2 ping -c 2 192.168.30.10` should show guest isolation. Type `exit` to run the bad-password and cross-role rejection checks.
 
 ## How smart channel selection will work
 
