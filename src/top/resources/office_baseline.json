@@ -150,6 +150,7 @@
       "cls": "TCLink",
       "params": {
         "bw": 1000,
+        "use_hfsc": true,
         "delay": "1ms"
       }
     },
@@ -160,6 +161,7 @@
       "cls": "TCLink",
       "params": {
         "bw": 1000,
+        "use_hfsc": true,
         "delay": "1ms"
       }
     },
@@ -170,6 +172,7 @@
       "cls": "TCLink",
       "params": {
         "bw": 1000,
+        "use_hfsc": true,
         "delay": "1ms"
       }
     },
@@ -180,6 +183,7 @@
       "cls": "TCLink",
       "params": {
         "bw": 1000,
+        "use_hfsc": true,
         "delay": "1ms"
       }
     },
@@ -190,6 +194,7 @@
       "cls": "TCLink",
       "params": {
         "bw": 1000,
+        "use_hfsc": true,
         "delay": "1ms"
       }
     },

@@ -79,10 +79,10 @@ These values are the defaults. Durations must be finite numbers greater than zer
 4. For stations and cars, inspect each wireless interface with `iw dev INTERFACE link`. Require both kernel connection evidence and a matching Mininet `associatedTo` AP. Compare observed APs with explicit station-to-AP Wi-Fi definitions. A different/missing association produces FAIL with radio/range/security guidance. Inaccessible state produces UNKNOWN. No reassociation is attempted.
 5. Report graph components.
 6. Probe ordered station/car/host pairs, up to `max_pairs`, with `ping -n -c 1 -W 1 -w 2 ADDRESS` inside the source namespace. Ordered pairs exercise both directions. PASS requires a received packet; nonzero ping exit is FAIL, while missing information/time budget/tool failures may be UNKNOWN. Omitted pairs are explicitly reported UNKNOWN. Fewer than two endpoints also produces UNKNOWN coverage.
-7. Read each AP/switch OVS Bridge controller references and their `is_connected` values. All attached references must be connected for PASS. A disconnected/missing controller with an explicit nonempty start list produces FAIL; absent controller intent yields UNKNOWN. Expected controller names are included in explanations. This does not independently compare live controller targets to configured addresses; those are configured by the existing builder.
-8. Inspect `ovs-ofctl dump-flows` after ping, allowing reactive controllers an opportunity to install rules. Explicit `protocols` is passed through `-O` solely for this inspection. No rules, or only empty/drop actions, produces FAIL. Other rules produce UNKNOWN because their presence does not establish useful forwarding. Endpoint pings remain the forwarding evidence. Inspection failure produces UNKNOWN, never an automatic OpenFlow version/fail-mode change.
+7. Read each AP/switch OVS Bridge controller references and their `is_connected` values. All attached references must be connected for PASS. A disconnected/missing controller with an explicit nonempty start list produces FAIL; standalone bridges without a controller report SKIP, and unspecified controller intent yields UNKNOWN. Expected controller names are included in explanations. This does not independently compare live controller targets to configured addresses; those are configured by the existing builder.
+8. Inspect `ovs-ofctl dump-flows` after ping, allowing reactive controllers an opportunity to install rules. Explicit `protocols` is passed through `-O` solely for this inspection. No rules, or only empty/drop actions, produces FAIL. At least one non-drop rule produces PASS for the flow table check. Endpoint pings remain the forwarding evidence. Inspection failure produces UNKNOWN, never an automatic OpenFlow version/fail-mode change.
 
-Each result is stored as `(status, check, explanation)` and printed as `[PASS]`, `[FAIL]` or `[UNKNOWN]`. `validate_network` returns the result list for programmatic callers. Failures are advisory and do not prevent entering the CLI.
+Each result is stored as `(status, check, explanation)` and printed as `[PASS]`, `[FAIL]` `[UNKNOWN]` or `[SKIP]`. `validate_network` returns the result list for programmatic callers. Failures are advisory and do not prevent entering the CLI.
 
 ### Command bounding (`Validator.command`)
 
@@ -185,3 +185,19 @@ interfaces. `python3 -m unittest discover -s tests -v` passes all **11 tests**.
 These tests require neither root nor a display nor Mininet. Installed Mininet
 source was inspected to confirm the warning path; a privileged topology run
 and interactive GUI/CLI session were not performed.
+
+## Office baseline startup verification
+
+The office baseline uses HFSC on all five wired links at the configured
+1 Gbps rate and 1 ms delay. The association retry handles a scan or connect
+already in progress and checks the station's observed BSSID again before
+reporting a warning. A standalone bridge with no configured controller
+reports `SKIP`. A flow-table `PASS` confirms that a non-drop rule is present.
+Endpoint ping results establish reachability.
+
+In the live office baseline restart on 2026-11-27, all three stations joined
+their expected APs and all 12 directed startup pings passed. All five
+flow-table checks passed and the standalone controller checks reported
+`SKIP`. The startup log showed no HTB or Wi-Fi retry warnings. The live
+verification used the startup output. Direct inspection with
+`sh tc qdisc show dev s1-eth1` remains unrecorded.

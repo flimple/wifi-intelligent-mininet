@@ -118,12 +118,14 @@ class ConnectivityTests(unittest.TestCase):
         with patch.object(connectivity, 'run_command', side_effect=[
             'Not connected.', 'channel 1 (2412 MHz)',
             RuntimeError('command failed: Device or resource busy (-16)'),
-            'Not connected.', '', '',
+            'Not connected.', '',
+            RuntimeError('Operation already in progress (-114)'),
+            'Connected to 02:00:00:00:00:01',
             'Connected to 02:00:00:00:00:01',
         ]) as command, patch.object(custom_edit.time, 'sleep'):
             custom_edit._retry_wifi_association(net, links)
         self.assertEqual([call.args[0][3] for call in command.call_args_list],
-                         ['link', 'info', 'scan', 'link', 'scan', 'connect', 'link'])
+                         ['link', 'info', 'scan', 'link', 'scan', 'connect', 'link', 'link'])
         self.assertEqual(command.call_args_list[5].args[0][4:],
                          ['test network', '2412', ap_radio.mac])
         self.assertIs(radio.associatedTo, ap_radio)
@@ -155,7 +157,16 @@ class ConnectivityTests(unittest.TestCase):
         v.command = command
         results = v.run()
         self.assertIn(('PASS', 's1 controller'), [(s, check) for s, check, _ in results])
-        self.assertIn(('FAIL', 's1 forwarding rules'), [(s, check) for s, check, _ in results])
+        self.assertIn(('FAIL', 's1 flow table'), [(s, check) for s, check, _ in results])
+
+    def test_standalone_bridge_reports_controller_skip_and_flow_presence(self):
+        data = {'switches': [{'name': 's1', 'params': {'failMode': 'standalone'}}],
+                'start': {'s1': []}}
+        validator = c.Validator(Mock(links=[]), data, c.parse_options(data), lambda s: None)
+        validator.command = Mock(side_effect=['[]', '[]', 'actions=NORMAL'])
+        results = validator.run()
+        self.assertIn(('SKIP', 's1 controller'), [(s, check) for s, check, _ in results])
+        self.assertIn(('PASS', 's1 flow table'), [(s, check) for s, check, _ in results])
 
 
 if __name__ == '__main__':

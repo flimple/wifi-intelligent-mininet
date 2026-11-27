@@ -292,6 +292,7 @@ _WLINK = [
 LINK_SCHEMA = {
     'wired': [
         F('bw', 'Bandwidth (Mbit/s)', 'float', 'link', None),
+        F('use_hfsc', 'Use HFSC shaping', 'bool', 'link', False),
         F('delay', 'Delay', 'str', 'link', '', hint="e.g. 5ms"),
         F('jitter', 'Jitter', 'str', 'link', '', hint="e.g. 1ms"),
         F('loss', 'Loss (%)', 'float', 'link', None),
@@ -638,7 +639,7 @@ GROUP_TITLE = {
 }
 
 PROP_KEYS = ('exp', 'sL', 'variance', 'nFloors', 'lF', 'pL')
-TC_KEYS = ('bw', 'delay', 'jitter', 'loss', 'max_queue_size')
+TC_KEYS = ('bw', 'use_hfsc', 'delay', 'jitter', 'loss', 'max_queue_size')
 
 
 def field_map(schema):
@@ -1269,6 +1270,7 @@ def _retry_wifi_association(net, links):
         from connectivity import connected_bssid, run_command
 
     startup_deadline = time.monotonic() + 12
+    pending = []
     for link in links:
         if link.get('type') != 'wifi':
             continue
@@ -1314,7 +1316,9 @@ def _retry_wifi_association(net, links):
                                     min(timeout, remaining), station)
                         break
                     except RuntimeError as exc:
-                        if 'Device or resource busy' not in str(exc) and '(-16)' not in str(exc):
+                        if not any(message in str(exc) for message in (
+                                'Device or resource busy', '(-16)',
+                                'Operation already in progress', '(-114)')):
                             raise RuntimeError('iw %s: %s' % (args[0], exc)) from exc
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
@@ -1328,17 +1332,32 @@ def _retry_wifi_association(net, links):
                     link_cmd, min(1, deadline - time.monotonic()), station))
                 if observed:
                     if observed == bssid:
-                        previous = radio.associatedTo
-                        if previous and previous is not ap_radio:
-                            radio.setDisconnected(previous)
-                        radio.update_client_params(ap_radio)
-                        radio.associatedTo = ap_radio
-                        if radio not in ap_radio.associatedStations:
-                            ap_radio.associatedStations.append(radio)
+                        _record_wifi_association(radio, ap_radio)
                     break
                 time.sleep(min(0.2, max(0, deadline - time.monotonic())))
         except (OSError, RuntimeError) as exc:
-            print('[UNKNOWN] %s Wi-Fi startup retry: %s' % (station.name, exc))
+            pending.append((station, radio, ap_radio, str(exc)))
+
+    # An initial scan or connect may still finish while other stations start.
+    for station, radio, ap_radio, error in pending:
+        try:
+            observed = connected_bssid(run_command(['iw', 'dev', radio.name, 'link'], 1, station))
+            if observed == ap_radio.mac.lower():
+                _record_wifi_association(radio, ap_radio)
+                continue
+        except (OSError, RuntimeError):
+            pass
+        print('[WARN] %s Wi-Fi startup retry: %s' % (station.name, error))
+
+
+def _record_wifi_association(radio, ap_radio):
+    previous = radio.associatedTo
+    if previous and previous is not ap_radio:
+        radio.setDisconnected(previous)
+    radio.update_client_params(ap_radio)
+    radio.associatedTo = ap_radio
+    if radio not in ap_radio.associatedStations:
+        ap_radio.associatedStations.append(radio)
 
 
 def build_network(nd, validate=None):

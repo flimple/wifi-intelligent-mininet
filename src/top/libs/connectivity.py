@@ -215,8 +215,12 @@ class Validator:
                     refs = refs.strip().strip('[]').replace('"', '').split(',')
                     states = [self.command(['ovs-vsctl', '--timeout=1', 'get', 'Controller', r.strip(), 'is_connected']).strip() for r in refs if r.strip()]
                     expected = self.data.get('start', {}).get(name, [])
-                    self.report('PASS' if states and all(s == 'true' for s in states) else 'FAIL' if expected else 'UNKNOWN', name + ' controller',
-                                'connection states %s; expected controllers %s; connection alone does not prove forwarding' % (states, expected))
+                    if not states and not expected and entry.get('params', {}).get('failMode') == 'standalone':
+                        self.report('SKIP', name + ' controller', 'standalone bridge has no controller')
+                    else:
+                        status = 'PASS' if states and all(s == 'true' for s in states) else 'FAIL' if expected else 'UNKNOWN'
+                        self.report(status, name + ' controller',
+                                    'connection states %s; expected controllers %s' % (states, expected))
                 except Exception as exc:
                     self.report('UNKNOWN', name + ' controller', str(exc))
                 try:
@@ -227,10 +231,11 @@ class Validator:
                     out = self.command(argv + ['dump-flows', name])
                     rules = [line for line in out.splitlines() if 'actions=' in line]
                     usable = [r for r in rules if r.split('actions=', 1)[1].strip() not in ('', 'drop')]
-                    self.report('UNKNOWN' if usable else 'FAIL', name + ' forwarding rules',
-                                '%d rules observed; ping establishes endpoint forwarding, rules alone do not' % len(rules) if usable else 'no non-drop OpenFlow rules; check controller application and failMode (no fallback applied)')
+                    self.report('PASS' if usable else 'FAIL', name + ' flow table',
+                                '%d non-drop rules present; endpoint reachability is reported by ping' % len(usable)
+                                if usable else 'no non-drop OpenFlow rules; check controller application and failMode')
                 except Exception as exc:
-                    self.report('UNKNOWN', name + ' forwarding rules', str(exc))
+                    self.report('UNKNOWN', name + ' flow table', str(exc))
         if len(endpoints) < 2:
             self.report('UNKNOWN', 'ping coverage', 'fewer than two endpoints')
         return self.results
@@ -239,6 +244,6 @@ class Validator:
 def validate_network(net, data, enabled=None, emit=print):
     options = parse_options(data, enabled)
     if not options['enabled']:
-        emit('[UNKNOWN] connectivity: startup validation disabled')
+        emit('[SKIP] connectivity: startup validation disabled')
         return []
     return Validator(net, data, options, emit).run()

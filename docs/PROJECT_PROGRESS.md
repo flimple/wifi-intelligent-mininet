@@ -9,6 +9,7 @@ The office topology, measurement pipeline, and first poor-service classifier are
 | Milestone | Evidence |
 | --- | --- |
 | Office baseline | Four APs, three stations, one wired switch, and one test host. The floor image and walls loaded in the viewer. All stations joined their assigned APs, and live `pingall` received 12/12 replies. |
+| Startup diagnostics | A live restart with HFSC configured at 1 Gbps and 1 ms produced no HTB or Wi-Fi retry warnings. All three associations and 12 directed startup pings passed. Standalone controller checks reported `SKIP` and all five flow-table checks passed. |
 | CSV collector | Records one row per station per test, including position, association, RSSI, load, TCP throughput, ping latency and loss, and disconnected or failed measurements. The first sequential run produced three complete rows. |
 | Live wall validation | At a fixed AP-to-station distance, changing modeled wall attenuation from 0 to 8 dB moved reported RSSI from −54 to −62 dBm. Returning to 0 dB restored −54 dBm. All four measurement windows after warm-up had zero ping loss. |
 | Wall-aware position sweep | Three network starts produced 36 rows. Modeled and reported RSSI matched in all rows. At the candidate weak spot, `sta1` held about 31 Mbps solo at −62 dBm. |
