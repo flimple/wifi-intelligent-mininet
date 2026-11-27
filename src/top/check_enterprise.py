@@ -5,9 +5,11 @@ import argparse
 from contextlib import ExitStack
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import pwd
+import random
 import re
 from secrets import token_hex
 import shutil
@@ -24,6 +26,7 @@ from libs.custom_edit import _record_wifi_association, build_network
 RADIUS_IP = '192.168.30.20'
 RADIUS_NAME = 'radius.office.test'
 ADMIN_AP = 'ap5'
+STAFF_5GHZ_AP = 'ap6'
 ADMIN_STATION = 'sta5'
 ADMIN_IDENTITY = 'admin@example.test'
 SWITCH_IP = '192.168.50.110'
@@ -177,7 +180,7 @@ def configure_management(bridge, address, stack, radius_client=False):
         stack.callback(run_command, ['ip', 'rule', 'del', *rule], 3)
 
 
-def configure_ap(net, name, ap_ip, secret, work, stack):
+def prepare_ap(net, name, ap_ip, secret, work, ft_config):
     ap = net.get(name)
     radio = ap.wintfs[0].name
     ssid, vlan = ('Corp-Admin', 40) if name == ADMIN_AP else ('Corp-Staff', 10)
@@ -199,7 +202,7 @@ def configure_ap(net, name, ap_ip, secret, work, stack):
     path = work / f'{name}-hostapd.conf'
     auth = f"""ieee8021x=1
 wpa=2
-wpa_key_mgmt=WPA-EAP
+wpa_key_mgmt={"WPA-EAP FT-EAP" if ft_config else "WPA-EAP"}
 rsn_pairwise=CCMP
 own_ip_addr={ap_ip}
 radius_client_addr={ap_ip}
@@ -208,23 +211,46 @@ auth_server_port=1812
 auth_server_shared_secret={secret}
 """
     control = work / f'{name}-control'
+    hw_mode = 'a' if name == STAFF_5GHZ_AP else 'g'
     config = f"""interface={radio}
 driver=nl80211
 ssid={ssid}
-hw_mode=g
+hw_mode={hw_mode}
 channel={ap.wintfs[0].channel}
 ctrl_interface={control}
-{auth}"""
+{auth}{ft_config}"""
     path.write_text(config)
-    log = work / f'{name}-hostapd.log'
-    process = start_process(stack, ap, ['hostapd', str(path)], log)
-    wait_for(process, log, lambda: (control / radio).is_socket()
-             and f'{radio}: AP-ENABLED' in log.read_text(), f'{name} enterprise AP')
-    ovs_port(name, radio, vlan)
+    return ap, radio, vlan, path, control
+
+
+def start_aps(stack, aps, log):
+    node = aps[0][0]
+    # FT peers share the emulated AP namespace. A single hostapd instance
+    # delivers key-holder messages internally between its AP interfaces.
+    process = start_process(stack, node, ['hostapd', *(str(ap[3]) for ap in aps)], log)
+    for ap, radio, vlan, _, control in aps:
+        wait_for(process, log, lambda: (control / radio).is_socket()
+                 and f'{radio}: AP-ENABLED' in log.read_text(), f'{ap.name} enterprise AP')
+        ovs_port(ap.name, radio, vlan)
+
+
+def ft_settings(net, names):
+    bssids = {name: Path(f'/sys/class/net/{net.get(name).wintfs[0].name}/address')
+              .read_text().strip().lower() for name in names}
+    key = token_hex(32)
+    settings = {}
+    for name, own_bssid in bssids.items():
+        lines = ['mobility_domain=a1b2', f'nas_identifier={name}',
+                 f'r1_key_holder={own_bssid.replace(":", "")}', 'ft_over_ds=0']
+        for peer, bssid in bssids.items():
+            if peer != name:
+                lines.extend((f'r0kh={bssid} {peer} {key}', f'r1kh={bssid} {bssid} {key}'))
+        settings[name] = '\n'.join(lines) + '\n'
+    return settings
 
 
 def authenticate(staff, ap, work, ca, password, valid, stack, *,
-                 admin_network=False, identity='staff'):
+                 admin_network=False, identity='staff', ft=False):
     ssid = 'Corp-Admin' if admin_network else 'Corp-Staff'
     ap_interface = ap.wintfs[0].name
     # Read the BSSID after hostapd has configured the live interfaces.
@@ -238,7 +264,7 @@ def authenticate(staff, ap, work, ca, password, valid, stack, *,
 network={{
     ssid="{ssid}"
     bssid={bssid}
-    key_mgmt=WPA-EAP
+    key_mgmt={"FT-EAP" if ft else "WPA-EAP"}
     proto=RSN
     eap=PEAP
     identity="{identity}"
@@ -249,12 +275,17 @@ network={{
 }}
 ''')
     log = work / f'{label}.log'
-    process = start_process(stack, staff, ['wpa_supplicant', '-i', radio.name, '-c', str(path)], log)
+    command = ['wpa_supplicant', '-t', '-i', radio.name, '-c', str(path)]
+    if ft:
+        command.append('-d')
+    process = start_process(stack, staff, command, log)
     event = 'CTRL-EVENT-CONNECTED' if valid else 'CTRL-EVENT-EAP-FAILURE'
     try:
         wait_for(process, log, lambda: event in log.read_text(),
                  f'{label} authentication on {ssid} ({ap.name})',
-                 related_logs=(work / f'{ap.name}-hostapd.log', work / 'radius.log'))
+                 related_logs=tuple(path for path in (work / f'{ap.name}-hostapd.log',
+                                    work / 'staff-ft-hostapd.log', work / 'radius.log')
+                                    if path.is_file()))
     except RuntimeError as exc:
         try:
             scan = run_command(['iw', 'dev', radio.name, 'scan', 'dump'], 3, staff)
@@ -275,6 +306,7 @@ network={{
         _record_wifi_association(radio, ap.wintfs[0])
         stack.callback(radio.setDisconnected, ap.wintfs[0])
     print(f'[PASS] {label} {ssid} credentials {"accepted" if valid else "rejected"} on {ap.name}')
+    return process
 
 
 def start_dhcp(router, work, stack):
@@ -339,6 +371,384 @@ def acquire_lease(station, vlan, work, hook, stack, leases):
     print(f'[PASS] {station.name} got DHCP {address}/24 via {gateway}')
 
 
+def measure_staff_bands(net, mode):
+    from collect_wifi import measure_group, start_server
+
+    stations = net.get('sta1', 'sta6')
+    links = [('ap1', 2412), (STAFF_5GHZ_AP, 5180) if mode == 'split' else ('ap1', 2412)]
+    ap_radios = {}
+    for station, (name, frequency) in zip(stations, links):
+        ap = net.get(name)
+        radio = ap.wintfs[0]
+        ap_radios[radio.mac.lower()] = (ap, radio)
+        link = run_command(['iw', 'dev', station.wintfs[0].name, 'link'], 3, station)
+        observed = re.search(r'^\s*freq:\s*(\d+)', link, re.MULTILINE)
+        if (connected_bssid(link) != radio.mac.lower()
+                or not observed or int(observed[1]) != frequency):
+            raise RuntimeError(f'{station.name} expected {name} on {frequency} MHz:\n{link}')
+        print(f'[PASS] {station.name} uses {name} on {frequency} MHz')
+    ports = {'sta1': 5201, 'sta6': 5202}
+    with ExitStack() as traffic:
+        for port in ports.values():
+            start_server(traffic, net.get('h1'), SERVER_IP, port)
+        results = measure_group(stations, ap_radios, SERVER_IP, 5,
+                                {'tcp_streams_per_client': 1}, ports, sweep=True)
+    for row, (name, _) in zip(results, links):
+        if row['status'] != 'ok' or row.get('ap') != name or row['traffic_clients'] != 2:
+            raise RuntimeError(f'Band test failed for {row["station"]}: {row}')
+        print(f'{row["station"]} via {name}: {row["tcp_mbps"]:.2f} Mbps TCP, '
+              f'{row["ping_loss_pct"]:.0f}% ping loss under load')
+    total = sum(row['tcp_mbps'] for row in results)
+    print(f'Total TCP throughput ({mode}): {total:.2f} Mbps')
+
+
+ROAM_SCENARIOS = {
+    'across-office': ('ap4', '38,17,0'),
+    'cross-band': (STAFF_5GHZ_AP, '9,18,0'),
+}
+
+
+def position_candidate(current, signals, prefer_5ghz=False):
+    """Select one eligible AP from {name: (modeled dBm, frequency MHz)}."""
+    if not signals:
+        return current
+    strongest = max(signals, key=lambda name: signals[name][0])
+    best_signal = signals[strongest][0]
+    if prefer_5ghz:
+        preferred = {name: signal for name, (signal, freq) in signals.items()
+                     if freq >= 5000 and signal >= -55 and signal >= best_signal - 8}
+        if preferred:
+            return max(preferred, key=preferred.get)
+    if current in signals and best_signal < signals[current][0] + 5:
+        return current
+    return strongest
+
+
+def walk_positions(start, end, seed):
+    rng = random.Random(seed)
+    bend = rng.uniform(-2.0, 2.0)
+    length = math.hypot(end[0] - start[0], end[1] - start[1])
+    lateral = ((start[1] - end[1]) / length, (end[0] - start[0]) / length, 0) if length else (0, 0, 0)
+    for frame in range(1, 61):
+        progress = frame / 60
+        offset = bend * math.sin(math.pi * progress)
+        yield tuple(a + (b - a) * progress + direction * offset
+                    for a, b, direction in zip(start, end, lateral))
+
+
+def modeled_signals(station, aps):
+    radio = station.wintfs[0]
+    signals = {}
+    for ap in aps:
+        ap_radio = ap.wintfs[0]
+        distance = math.dist(station.position, ap.position)
+        if distance <= ap_radio.range:
+            freq = int(round(ap_radio.freq * 1000))
+            # Mininet's log-distance model uses the station's current frequency.
+            signal = radio.get_rssi(ap_radio, distance) - 20 * math.log10(ap_radio.freq / radio.freq)
+            signals[ap.name] = (signal, freq)
+    return signals
+
+
+def move_staff_link(station, target, work, lease, process, ft):
+    radio = station.wintfs[0]
+    target_radio = target.wintfs[0]
+    bssid = Path(f'/sys/class/net/{target_radio.name}/address').read_text().strip().lower()
+    expected_freq = str(int(round(target_radio.freq * 1000)))
+    cli = ['wpa_cli', '-p', str(work / f'wpa-{station.name}-valid'), '-i', radio.name]
+    log = work / f'{station.name}-valid.log'
+
+    def status():
+        return dict(line.split('=', 1) for line in
+                    run_command([*cli, 'status'], 3, station).splitlines() if '=' in line)
+
+    def command(*args):
+        result = run_command([*cli, *args], 3, station).strip()
+        if result != 'OK':
+            raise RuntimeError(f'wpa_cli {" ".join(args)} returned {result}')
+
+    def target_cached():
+        return f'bssid={bssid}' in run_command([*cli, 'bss', bssid], 3, station).splitlines()
+
+    before = status()
+    if before.get('wpa_state') != 'COMPLETED' or before.get('ip_address') != str(lease):
+        raise RuntimeError(f'{station.name} has no active staff association with its lease: {before}')
+    if not target_cached():
+        command('set_network', before['id'], 'bssid', before['bssid'])
+        command('scan', f'freq={expected_freq}')
+        wait_for(process, log, target_cached, f'{station.name} scan for {target.name}', seconds=8)
+
+    offset = log.stat().st_size
+    command('set_network', before['id'], 'bssid', 'any')
+    requested_at = time.time()
+    command('roam', bssid)
+
+    def joined():
+        current = status()
+        return (current.get('bssid') == bssid and current.get('freq') == expected_freq
+                and current.get('wpa_state') == 'COMPLETED')
+
+    wait_for(process, log, joined, f'{station.name} handoff to {target.name}')
+    with log.open('rb') as stream:
+        stream.seek(offset)
+        events = stream.read().decode(errors='replace')
+    completed_at = roam_completion_time(events, bssid, requested_at)
+    after = status()
+    if completed_at is None or (ft and (after.get('key_mgmt') != 'FT-EAP'
+                                        or 'FT: Completed successfully' not in events)):
+        raise RuntimeError(f'{station.name} handoff to {target.name} lacks protocol evidence')
+    if after.get('ip_address') != str(lease):
+        raise RuntimeError(f'{station.name} did not retain {lease}')
+    command('set_network', before['id'], 'bssid', bssid)
+    target_radio.mac = bssid
+    _record_wifi_association(radio, target_radio)
+    ping(station, SERVER_IP, allowed=True)
+    return (completed_at - requested_at) * 1000
+
+
+def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft):
+    from mininet.log import output
+    from mn_wifi.cli import CLI
+
+    class OfficeCLI(CLI):
+        def do_random_move(self, line):
+            """Move a station smoothly to a random office position: random_move sta1"""
+            station = self.find_station(line.strip())
+            if station is None:
+                output('Usage: random_move <station>\n')
+                return
+            xs, ys = zip(*(ap.position[:2] for ap in net.aps))
+            rng = random.SystemRandom()
+            self.move_station(station, rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys)),
+                              seed=rng.getrandbits(32))
+
+        def do_move_to(self, line):
+            """Walk to a chosen position with the roaming policy: move_to sta1 9 18"""
+            parts = line.split()
+            if len(parts) == 3:
+                station = self.find_station(parts[0])
+                try:
+                    x, y = map(float, parts[1:])
+                    if station is not None and math.isfinite(x) and math.isfinite(y):
+                        self.move_station(station, x, y)
+                        return
+                except ValueError:
+                    pass
+            output('Usage: move_to <station> <x> <y>\n')
+
+        def find_station(self, name):
+            return next((sta for sta in net.stations if sta.name == name), None)
+
+        def move_station(self, station, x, y, seed=0):
+            name = station.name
+            start = tuple(station.position)
+            destination = (x, y, start[2])
+            output(f'Moving {name} to ({destination[0]:.1f}, {destination[1]:.1f})\n')
+            viewer.show_roam(name, f'{name} moving to ({x:.1f}, {y:.1f})')
+            process = staff_processes.get(name)
+            radio = station.wintfs[0]
+            staff_bssids = {
+                Path(f'/sys/class/net/{ap.wintfs[0].name}/address').read_text().strip().lower(): ap.name
+                for ap in staff_aps
+            } if process else {}
+            current = None
+            for frame, position in enumerate(walk_positions(start, destination, seed), 1):
+                station.setPosition(','.join(f'{coordinate:.3f}' for coordinate in position))
+                time.sleep(0.05)
+                if process is None or frame % 10:
+                    continue
+                bssid = connected_bssid(run_command(['iw', 'dev', radio.name, 'link'], 3, station))
+                current = staff_bssids.get(bssid)
+                if current is None:
+                    output(f'{name}: no active staff link at waypoint {frame // 10}\n')
+                    viewer.show_roam(name, f'{name} has no active staff link')
+                    return
+                signals = modeled_signals(station, staff_aps)
+                selected = position_candidate(current, signals)
+                readings = ', '.join(f'{ap}={signal:.0f} dBm' for ap, (signal, _) in signals.items())
+                decision = f'stay on {current}' if selected == current else f'roam {current} -> {selected}'
+                output(f'{name}: {readings or "no AP in range"} | {decision}\n')
+                viewer.show_roam(name, f'{name} | {decision} | {readings}',
+                                 [(ap, signal) for ap, (signal, _) in signals.items()])
+                if selected != current:
+                    target = net.get(selected)
+                    try:
+                        elapsed = move_staff_link(station, target, work, leases[name], process, ft)
+                    except (OSError, RuntimeError, TimeoutError) as exc:
+                        output(f'{name}: {exc}\n')
+                        viewer.show_roam(name, f'{name} handoff to {selected} failed')
+                        return
+                    output(f'{name}: {"FT-EAP" if ft else "WPA-EAP"} {current} -> {selected}, '
+                           f'channel {target.wintfs[0].channel}, {elapsed:.1f} ms, IP retained\n')
+                    current = selected
+            association = f' | connected to {current}' if current else ''
+            viewer.show_roam(name, f'{name} reached ({destination[0]:.1f}, {destination[1]:.1f}){association}')
+
+    OfficeCLI(net)
+
+
+def walk_for_roam(net, station, source, destination, prefer_5ghz, viewer=None, seed=None):
+    aps = net.get('ap1', 'ap4', STAFF_5GHZ_AP)
+    start = tuple(station.position)
+    end = tuple(map(float, destination.split(',')))
+    print(f'[ROAM] walk seed: {seed}', flush=True)
+    for frame, position in enumerate(walk_positions(start, end, seed), start=1):
+        time.sleep(0.12 if viewer else 0.025)
+        station.setPosition(','.join(f'{coordinate:.3f}' for coordinate in position))
+        if frame % 10:
+            continue
+        step = frame // 10
+        signals = modeled_signals(station, aps)
+        selected = position_candidate(source.name, signals, prefer_5ghz)
+        readings = ', '.join(f'{name}={signal:.0f} dBm' for name, (signal, _) in signals.items())
+        print(f'[ROAM] waypoint {station.position}: {readings or "no AP in range"}, selected {selected}',
+              flush=True)
+        if viewer:
+            decision = f'stay on {source.name}' if selected == source.name else f'roam to {selected}'
+            viewer.show_roam(station.name, f'{station.name} waypoint {step}/6 | {decision} | {readings}',
+                             [(name, signal) for name, (signal, _) in signals.items()])
+        if selected != source.name:
+            return net.get(selected)
+    return source
+
+
+def roam_completion_time(log, target_bssid, requested_at):
+    event = re.compile(
+        rf'^([0-9]+\.[0-9]+): [^\r\n]*CTRL-EVENT-CONNECTED\s+- Connection to '
+        rf'{re.escape(target_bssid)} completed\b', re.MULTILINE | re.IGNORECASE)
+    return next((timestamp for timestamp in map(float, event.findall(log))
+                 if timestamp >= requested_at), None)
+
+
+def check_staff_handoff(net, work, lease, stack, scenario=None, method='reconnect',
+                        position_policy=False, viewer=None, seed=None):
+    target_name, position = ROAM_SCENARIOS[scenario] if scenario else (STAFF_5GHZ_AP, None)
+    station, source = net.get('sta6', 'ap1')
+    radio = station.wintfs[0]
+    control = work / 'wpa-sta6-valid'
+    supplicant = ['wpa_cli', '-p', str(control), '-i', radio.name]
+
+    def status():
+        return dict(line.split('=', 1) for line in
+                    run_command([*supplicant, 'status'], 3, station).splitlines() if '=' in line)
+
+    before = status()
+    if (before.get('bssid') != source.wintfs[0].mac.lower() or before.get('freq') != '2412'
+            or before.get('wpa_state') != 'COMPLETED' or before.get('ip_address') != str(lease)):
+        raise RuntimeError(f'sta6 did not start on ap1 at 2412 MHz with its DHCP lease: {before}')
+
+    log = work / 'sta6-handoff-ping.log'
+    client_log = work / 'sta6-valid.log'
+
+    def control_command(*command):
+        result = run_command([*supplicant, *command], 3, station).strip()
+        if result != 'OK':
+            raise RuntimeError(f'wpa_cli {" ".join(command)} returned {result}')
+
+    def replies():
+        return [(float(timestamp), int(sequence)) for timestamp, sequence in re.findall(
+            r'^\[(\d+\.\d+)\].*icmp_seq=(\d+).*time[=<]', log.read_text(), re.MULTILINE)]
+
+    with ExitStack() as probe:
+        process = start_process(probe, station,
+                                ['ping', '-n', '-D', '-O', '-i', '0.1', '-w', '45', SERVER_IP], log)
+        wait_for(process, log, lambda: len(replies()) >= 3, 'sta6 ping before handoff', seconds=5)
+        target = net.get(target_name)
+        if position_policy:
+            target = walk_for_roam(net, station, source, position,
+                                   prefer_5ghz=scenario == 'cross-band', viewer=viewer, seed=seed)
+            position = None
+            if target == source:
+                after = status()
+                if after.get('bssid') != before['bssid'] or after.get('ip_address') != str(lease):
+                    raise RuntimeError(f'sta6 changed its link or address during the walk: {after}')
+                ping(station, SERVER_IP, allowed=True)
+                print(f'[PASS] sta6 stayed on {source.name}; the policy found no better eligible AP')
+                if viewer:
+                    viewer.show_roam(station.name, f'{station.name} stayed connected to {source.name}')
+                return
+        target_name = target.name
+        target_radio = target.wintfs[0]
+        target_freq = str(int(round(target_radio.freq * 1000)))
+        target_bssid = Path(f'/sys/class/net/{target_radio.name}/address').read_text().strip().lower()
+        ap_log = work / ('staff-ft-hostapd.log' if method == 'ft' else f'{target_name}-hostapd.log')
+        if method != 'reconnect':
+            control_command('scan', f'freq={target_freq}')
+
+            def target_cached():
+                result = run_command([*supplicant, 'bss', target_bssid], 3, station)
+                return f'bssid={target_bssid}' in result.splitlines()
+
+            wait_for(process, log, target_cached, f'scan discovery of {target_name}',
+                     seconds=8, related_logs=(client_log, ap_log))
+            if status().get('bssid') != before['bssid']:
+                raise RuntimeError('sta6 left the source AP before the roam request')
+
+        with client_log.open('rb') as evidence:
+            evidence.seek(0, os.SEEK_END)
+            evidence_start = evidence.tell()
+        triggered = time.time()
+        requested_at = None
+        if position:
+            station.setPosition(position)
+        if method == 'reconnect':
+            control_command('disconnect')
+            control_command('set_network', before['id'], 'bssid', target_bssid)
+            control_command('set_network', before['id'], 'scan_freq', target_freq)
+            control_command('reconnect')
+        else:
+            control_command('set_network', before['id'], 'bssid', 'any')
+            requested_at = time.time()
+            control_command('roam', target_bssid)
+
+        def joined_target():
+            current = status()
+            return (current.get('bssid') == target_bssid and current.get('freq') == target_freq
+                    and current.get('wpa_state') == 'COMPLETED')
+
+        wait_for(process, log, joined_target, f'sta6 handoff to {target_name} on {target_freq} MHz',
+                 related_logs=(client_log, ap_log))
+        confirmed = time.time()
+        wait_for(process, log, lambda: any(t >= confirmed for t, _ in replies()),
+                 'sta6 ping after handoff', seconds=5)
+        after = status()
+        if after.get('ip_address') != str(lease) or not joined_target():
+            raise RuntimeError(f'sta6 did not retain its association and DHCP lease: {after}')
+
+        if requested_at is not None:
+            with client_log.open('rb') as evidence:
+                evidence.seek(evidence_start)
+                events = evidence.read().decode(errors='replace')
+            completed_at = roam_completion_time(events, target_bssid, requested_at)
+            if completed_at is None:
+                raise RuntimeError(f'No timestamped completion event for the roam to {target_name}')
+        if method == 'ft':
+            if after.get('key_mgmt') != 'FT-EAP' or 'FT: Completed successfully' not in events:
+                raise RuntimeError(f'sta6 reached {target_name} without verified FT-EAP: {after}')
+            print(f'[PASS] sta6 completed an FT-EAP reassociation to {target_name}')
+
+        samples = replies()
+        last_before = max(sample for sample in samples if sample[0] < triggered)
+        first_confirmed = min(sample for sample in samples if sample[0] >= confirmed)
+        window = sorted(sample for sample in samples if last_before <= sample <= first_confirmed)
+        longest_gap = max(right[0] - left[0] for left, right in zip(window, window[1:]))
+        first_seq, last_seq = last_before[1], first_confirmed[1]
+        received = {seq for _, seq in window if first_seq <= seq <= last_seq}
+        missed = max(0, last_seq - first_seq + 1 - len(received))
+
+    target_radio.mac = target_bssid
+    _record_wifi_association(radio, target_radio)
+    if viewer and position_policy:
+        viewer.show_roam(station.name, f'{station.name} connected to {target_name} | '
+                         f'{target_freq} MHz | channel {target_radio.channel} | IP retained')
+    stack.callback(radio.setDisconnected, target_radio)
+    print(f'[PASS] sta6 moved from ap1 (2412 MHz) to {target_name} ({target_freq} MHz) and kept {lease}')
+    if requested_at is not None:
+        print(f'Roam request to completed reassociation: {(completed_at - requested_at) * 1000:.1f} ms')
+    print(f'Longest ping reply gap during handoff: {longest_gap * 1000:.0f} ms '
+          f'(100 ms probe interval), {missed} missed replies')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--radius-config', type=Path, default=Path('/etc/freeradius/3.0'))
@@ -348,13 +758,48 @@ def main():
                         help='enable the example email login for the simulated staff network')
     parser.add_argument('--extra-staff', type=int, default=0,
                         help='number of additional staff stations to join ap1')
+    parser.add_argument('--band-test', choices=('2.4-only', 'split', 'handoff'),
+                        help='measure fixed band assignments or a live 2.4-to-5 GHz handoff')
+    parser.add_argument('--roam-scenario', choices=ROAM_SCENARIOS,
+                        help='move a staff station and measure its scripted reassociation')
+    parser.add_argument('--roam-method', choices=('reconnect', 'wpa-eap', 'ft'),
+                        help='choose authentication and trigger (defaults: ft for position, reconnect for directed)')
+    parser.add_argument('--roam-policy', choices=('directed', 'position'),
+                        help='select from modeled signal (default) or use a fixed target')
+    parser.add_argument('--roam-only', action='store_true',
+                        help='bring clients online and defer the full security regression')
+    parser.add_argument('--roam-seed', type=int,
+                        help='replay a position-driven walk using its printed seed')
     args = parser.parse_args()
-    if not 0 <= args.extra_staff <= (98 if args.office else 99):
+    if (args.roam_policy or args.roam_only) and not args.roam_scenario:
+        parser.error('--roam-policy and --roam-only require --roam-scenario')
+    position_policy = bool(args.roam_scenario and args.roam_policy != 'directed')
+    if args.roam_seed is not None and not position_policy:
+        parser.error('--roam-seed requires --roam-policy position')
+    roam_seed = args.roam_seed
+    if position_policy and roam_seed is None:
+        roam_seed = random.SystemRandom().getrandbits(32)
+    if position_policy and args.roam_method == 'reconnect':
+        parser.error('--roam-policy position requires wpa-eap or ft')
+    if args.roam_method and not args.roam_scenario:
+        parser.error('--roam-method requires --roam-scenario')
+    roam_method = args.roam_method or ('ft' if position_policy else 'reconnect')
+    ft = roam_method == 'ft'
+    if args.roam_scenario and (not args.office or args.band_test):
+        parser.error('--roam-scenario requires --office and cannot be combined with --band-test')
+    dual_band = args.band_test in ('split', 'handoff') or (args.office and not args.band_test)
+    second_staff = dual_band or args.band_test == '2.4-only'
+    staff_slots = 100 - (2 if args.office else 1) - int(second_staff)
+    if not 0 <= args.extra_staff <= staff_slots:
         parser.error('--extra-staff exceeds the staff DHCP pool or is negative')
     for tool in ('ovs-vsctl', 'ip', 'iw', 'iptables', 'sysctl', 'ping', 'ss', 'openssl',
                  'freeradius', 'hostapd', 'wpa_supplicant', 'dnsmasq', 'busybox'):
         if not shutil.which(tool):
             parser.error(f'{tool} is required')
+    if args.band_test in ('2.4-only', 'split') and not shutil.which('iperf3'):
+        parser.error('iperf3 is required for --band-test')
+    if (args.band_test == 'handoff' or args.roam_scenario or args.gui) and not shutil.which('wpa_cli'):
+        parser.error('wpa_cli is required for handoff, roaming scenarios, and interactive moves')
     if 'udhcpc' not in run_command(['busybox', '--list'], 3).splitlines():
         parser.error('BusyBox must include the udhcpc applet')
     if not (args.radius_config / 'radiusd.conf').is_file():
@@ -375,8 +820,28 @@ def main():
     topology['stations'].append({
         'name': ADMIN_STATION, 'params': {'position': '36,13,0', 'wlans': 1},
     })
+    if dual_band:
+        # Keep the original radio placement in the fixed benchmark configurations.
+        params = topology['accessPoints'][0]['params'].copy()
+        params.update(band='5', mode='a', channel='36', dpid='0000000000000007')
+        topology['accessPoints'].append({'name': STAFF_5GHZ_AP, 'params': params, 'band': '5'})
+        topology['start'][STAFF_5GHZ_AP] = []
+        topology['links'].append({'type': 'wired', 'node1': STAFF_5GHZ_AP, 'node2': 's1'})
+        if args.office and not args.band_test and args.roam_policy != 'directed':
+            topology['accessPoints'][0]['params']['position'] = '13,19,0'
+    if args.office and not args.band_test:
+        # This plan had the lowest observed packet loss in the fixed-plan runs.
+        for ap in topology['accessPoints'][:4]:
+            ap['params']['channel'] = '1'
+    if second_staff:
+        topology['stations'].append({
+            'name': 'sta6', 'params': {'position': '10,16,0', 'wlans': 1},
+        })
+        starts_on_5ghz = dual_band and args.band_test != 'handoff' and not args.roam_scenario
+        staff_links.append(('sta6', STAFF_5GHZ_AP if starts_on_5ghz else 'ap1'))
+    first_extra = 7 if second_staff else 6
     for index in range(args.extra_staff):
-        name = f'sta{index + 6}'
+        name = f'sta{index + first_extra}'
         position = f'{10 + index % 10 / 4},{16 + index // 10 / 4},0'
         topology['stations'].append({'name': name, 'params': {'position': position, 'wlans': 1}})
         staff_links.append((name, 'ap1'))
@@ -391,6 +856,8 @@ def main():
               for ap in topology['accessPoints']}
     radius_clients = {ap: ap_ips[ap] for _, ap in staff_links}
     radius_clients[ADMIN_AP] = ap_ips[ADMIN_AP]
+    if dual_band:
+        radius_clients[STAFF_5GHZ_AP] = ap_ips[STAFF_5GHZ_AP]
     ap_trunks = {ap: '20,50' for ap in ap_ips}
     ap_trunks.update({ap: '10,50' for ap in radius_clients})
     ap_trunks[ADMIN_AP] = '40,50'
@@ -425,8 +892,18 @@ def main():
         server = start_process(stack, radius, command + ['-f', '-l', 'stdout'], log)
         wait_for(server, log, lambda: bool(run_command(
             ['ss', '-Hlun', 'sport', '=', ':1812'], 2, radius).strip()), 'FreeRADIUS')
+        ft_config = ft_settings(net, (name for name in radius_clients if name != ADMIN_AP)) if ft else {}
+        ft_aps = []
         for name, ip in radius_clients.items():
-            configure_ap(net, name, ip, secret, work, stack)
+            ap = prepare_ap(net, name, ip, secret, work, ft_config.get(name, ''))
+            if name in ft_config:
+                ft_aps.append(ap)
+            else:
+                start_aps(stack, [ap], work / f'{name}-hostapd.log')
+        if ft_aps:
+            start_aps(stack, ft_aps, work / 'staff-ft-hostapd.log')
+            print(f'[PASS] FT-EAP enabled on {", ".join(ft_config)}')
+        viewer = None
         if args.gui:
             from libs.custom_gui import WifiGUI, read_layout
 
@@ -438,7 +915,7 @@ def main():
                 for node in topology[group] if node['params'].get('position')
             }
             layout['devices'].update(h_radius=('host', (40, 8.2, 0)), hwan=('host', (55, 5, 0)))
-            viewer = WifiGUI(net, title='Office Wi-Fi | WPA2-Enterprise and VLANs',
+            viewer = WifiGUI(net, refresh=0.1 if position_policy else 0.3, title='Office Wi-Fi | WPA2-Enterprise and VLANs',
                              allow_move=False, exit_on_close=False)
             viewer.load_layout(layout)
             stack.callback(viewer.stop)
@@ -446,18 +923,22 @@ def main():
         admin = net.get(ADMIN_STATION)
         with ExitStack() as clients:
             leases = {}
+            staff_processes = {}
             for sta, ap in staff_links:
                 staff = net.get(sta)
-                authenticate(staff, net.get(ap), work, ca, password, valid=True, stack=clients)
+                staff_processes[sta] = authenticate(
+                    staff, net.get(ap), work, ca, password, valid=True, stack=clients,
+                    ft=ft and (sta == 'sta6' or args.gui))
                 acquire_lease(staff, 10, work, hook, clients, leases)
                 ping(staff, SERVER_IP, allowed=True)
             authenticate(admin, net.get(ADMIN_AP), work, ca, admin_password, valid=True,
                          stack=clients, admin_network=True, identity=ADMIN_IDENTITY)
             acquire_lease(admin, 40, work, hook, clients, leases)
             ping(admin, SWITCH_IP, allowed=True)
-            for ip in ap_ips.values():
-                ping(admin, ip, allowed=True)
-            ping(net.get('sta1'), SWITCH_IP, allowed=False)
+            if not args.roam_only:
+                for ip in ap_ips.values():
+                    ping(admin, ip, allowed=True)
+                ping(net.get('sta1'), SWITCH_IP, allowed=False)
             for sta, ap in guest_links:
                 guest = net.get(sta)
                 acquire_lease(guest, 20, work, hook, clients, leases)
@@ -467,16 +948,28 @@ def main():
                 if observed != net.get(ap).wintfs[0].mac.lower():
                     raise RuntimeError(f'{sta} did not join its assigned AP {ap}')
                 _record_wifi_association(guest.wintfs[0], net.get(ap).wintfs[0])
-                protected = [leases[name] for name in ('sta1', ADMIN_STATION)]
-                if args.office:
-                    protected.append(leases['sta3'])
-                for destination in (*protected, SERVER_IP, SWITCH_IP):
-                    ping(guest, str(destination), allowed=False)
+                if not args.roam_only:
+                    protected = [leases[name] for name in ('sta1', ADMIN_STATION)]
+                    if args.office:
+                        protected.append(leases['sta3'])
+                    for destination in (*protected, SERVER_IP, SWITCH_IP):
+                        ping(guest, str(destination), allowed=False)
+            if args.band_test == 'handoff' or args.roam_scenario:
+                check_staff_handoff(net, work, leases['sta6'], clients, args.roam_scenario,
+                                    roam_method, position_policy, viewer, roam_seed)
+            elif args.band_test:
+                measure_staff_bands(net, args.band_test)
             if args.gui:
-                from mn_wifi.cli import CLI
-
-                print('Inspect the active DHCP leases. Type exit to run the credential rejection checks.')
-                CLI(net)
+                if args.roam_only:
+                    print('Inspect the live topology. Type exit to stop the simulation.')
+                else:
+                    print('Inspect the active DHCP leases. Type exit to run the credential rejection checks.')
+                print('Move a station with random_move <station> or move_to <station> <x> <y>.')
+                staff_aps = [net.get(name) for name in radius_clients if name != ADMIN_AP]
+                office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft)
+        if args.roam_only:
+            print('[SKIP] full security regression checks were deferred')
+            return
         for sta, ap in staff_links:
             with ExitStack() as rejection:
                 authenticate(net.get(sta), net.get(ap), work, ca, token_hex(16),
@@ -485,7 +978,7 @@ def main():
             authenticate(admin, net.get(ADMIN_AP), work, ca, password, valid=False,
                          stack=rejection, admin_network=True)
         with ExitStack() as rejection:
-            authenticate(net.get('sta1'), net.get(ADMIN_AP), work, ca, admin_password,
+            authenticate(net.get('sta1'), net.get('ap1'), work, ca, admin_password,
                          valid=False, stack=rejection, identity=ADMIN_IDENTITY)
 
 

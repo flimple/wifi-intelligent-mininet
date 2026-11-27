@@ -757,6 +757,7 @@ class WifiGUI(object):
         self.overrides = {}          # positions for nodes without setPosition
         self.fallback = {}           # positions from the editor's file
         self.layout = None           # walls + pictures
+        self.roam = None
         self.meter = TrafficMeter(net)
         self._cli, self._cli_thread = None, None
         self._cli_q = queue.Queue()
@@ -836,11 +837,16 @@ class WifiGUI(object):
 
     def _data(self):
         data = snapshot(self.net, self.overrides, self.fallback)
+        if self.roam:
+            data['roam'] = self.roam
         try:
             data['traffic'] = self.meter.rates()
         except Exception:
             data['traffic'] = []
         return data
+
+    def show_roam(self, station, message, candidates=()):
+        self.roam = {'station': station, 'message': message, 'candidates': tuple(candidates)}
 
     def _notice(self, text):
         print('\n*** custom_gui: %s' % text)
@@ -2673,6 +2679,16 @@ class _Window(object):
         anim = self.v_anim.get()
         pos = self.positions()
         nodes = {n['name']: n for n in self.data['nodes']}
+        projected = {name: self.project(*p) for name, p in pos.items()}
+        colocated = {}
+        for name, p in pos.items():
+            if nodes[name]['kind'] == 'ap':
+                colocated.setdefault(tuple(p), []).append(name)
+        # Separate co-located radio icons in screen space only.
+        for names in colocated.values():
+            for index, name in enumerate(sorted(names)):
+                x, y, depth = projected[name]
+                projected[name] = (x + 60 * (index - (len(names) - 1) / 2), y, depth)
 
         self.pic_hits = []
         if self.v_pics.get():                      # pictures under all
@@ -2747,11 +2763,24 @@ class _Window(object):
         # links
         labels = self.v_labels.get()
         show_links = self.v_links.get()
+        roam = self.data.get('roam')
+        if show_links and roam and roam['station'] in pos:
+            station = roam['station']
+            x1, y1, _ = projected[station]
+            for ap, signal in roam['candidates']:
+                if ap not in pos or ap == nodes[station]['ap']:
+                    continue
+                x2, y2, _ = projected[ap]
+                cv.create_line(x1, y1, x2, y2, fill=C['peer'], dash=(3, 5))
+                if labels:
+                    cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 10,
+                                   text=f'{ap} {signal:.0f} dBm', fill=C['peer'],
+                                   font=('TkDefaultFont', 8))
         for link in (self.data['links'] if show_links else ()):
             a, b, kind = link[0], link[1], link[2]
             if a in pos and b in pos:
-                x1, y1, _ = self.project(*pos[a])
-                x2, y2, _ = self.project(*pos[b])
+                x1, y1, _ = projected[a]
+                x2, y2, _ = projected[b]
                 if kind == 'wired':
                     cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
                 elif kind in ('adhoc', 'mesh'):
@@ -2777,7 +2806,8 @@ class _Window(object):
                 ok = d <= max(nodes[n['ap']]['range'], 1e-9)
                 wl, hit = wall_loss(self.walls(), pos[name], pos[n['ap']])
                 self.draw_rf(pos[name], pos[n['ap']], t if anim else 0, ok,
-                             n.get('rssi'), len(hit), wl)
+                             n.get('rssi'), len(hit), wl,
+                             screen_points=(projected[name], projected[n['ap']]))
         if self.v_pkts.get():
             self.draw_packets(pos)
         if self.v_rates.get():
@@ -2786,8 +2816,7 @@ class _Window(object):
         # nodes and 3D wall faces, far ones first (painter's algorithm)
         self.hits = []
         items = list(wall_items)
-        for name, p in pos.items():
-            sx, sy, dd = self.project(*p)
+        for name, (sx, sy, dd) in projected.items():
             items.append((dd, 'node', name, sx, sy))
         items.sort(key=lambda it: -it[0])
         for it in items:
@@ -3113,11 +3142,10 @@ class _Window(object):
             cv.create_text(end[0] + 8, end[1] - 6, text=label, fill=col,
                            font=('TkDefaultFont', 9, 'bold'))
 
-    def draw_rf(self, a, b, t, ok, rssi=None, nwalls=0, wl=0.0):
+    def draw_rf(self, a, b, t, ok, rssi=None, nwalls=0, wl=0.0, screen_points=None):
         """A radio link: soft glow + a travelling sine wave."""
         cv = self.canvas
-        x1, y1, _ = self.project(*a)
-        x2, y2, _ = self.project(*b)
+        (x1, y1, _), (x2, y2, _) = screen_points or (self.project(*a), self.project(*b))
         L = math.hypot(x2 - x1, y2 - y1)
         if L < 2:
             return
@@ -3365,6 +3393,9 @@ class _Window(object):
 
     def update_status(self, pos, nodes):
         lines, warn = [], False
+        roam = self.data.get('roam')
+        if roam:
+            lines.append(roam['message'])
         txt, until = self.notice
         if txt and until > time.time():
             lines.append('>  ' + txt)

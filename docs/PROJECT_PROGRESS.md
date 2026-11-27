@@ -2,7 +2,11 @@
 
 Updated 2026-11-27.
 
-The office topology, measurement pipeline, and first poor-service classifier are working. The four-AP enterprise run verified staff and guest separation and WPA2-Enterprise authentication. Channel selection and its before-and-after evaluation are the next milestone.
+The enterprise office now supports dual-band staff access, live 802.11r handoffs, and position-driven roaming in the viewer. The fixed benchmark remains available for matched WPA-EAP and FT-EAP comparisons.
+
+- Staff use VLAN 10, guests use VLAN 20, and the dedicated `Corp-Admin` SSID on `ap5` uses VLAN 40. Interactive runs place `ap1` and `ap6` five metres apart. The viewer separates co-located radio icons in the fixed benchmark layout.
+- The interactive demo animates the moving station and shows candidate signal strengths and the verified association. `random_move` and `move_to` apply the staff roaming policy during a walk. `--roam-only` provisions all clients and defers the full security regression.
+- The live directed pilot passed all 20 runs, including FT on both paths. The live across-office position scenario also passed before the AP placement change. Interactive return handoffs and the new AP placement still need live verification.
 
 ## Verified milestones
 
@@ -51,27 +55,112 @@ sudo python3 src/top/check_enterprise.py --office --gui --extra-staff 2 --demo-e
 
 | VLAN | Subnet | Office assignment |
 | --- | --- | --- |
-| 10 | `192.168.10.0/24` | `Corp-Staff` on `ap1` and `ap4`, with DHCP |
+| 10 | `192.168.10.0/24` | `Corp-Staff` on `ap1`, `ap4`, and the full-office 5 GHz radio `ap6`, with DHCP |
 | 20 | `192.168.20.0/24` | `Corp-Guest` on `ap2` and `ap3`, with DHCP and simulated WAN access |
 | 30 | `192.168.30.0/24` | Wired application and RADIUS servers with fixed addresses |
 | 40 | `192.168.40.0/24` | `Corp-Admin` on the dedicated `ap5`, with DHCP and management access |
-| 50 | `192.168.50.0/24` | Fixed AP management addresses `.101`–`.105` and switch management address `.110` |
+| 50 | `192.168.50.0/24` | Fixed AP management addresses `.101`–`.106` in the full office and switch management address `.110` |
 
 `r1` supplies addresses `.100`–`.199` on the three client VLANs, each with a `.1` gateway. `sta5` uses the generated `admin@example.test` credentials automatically. With `--demo-email-account`, Alice remains a staff account. At the Mininet prompt, `sta1 ip -4 address` shows a staff lease, `sta5 ping -c 2 192.168.50.110` checks admin access, and `sta2 ping -c 2 192.168.30.10` should show guest isolation. Type `exit` to run the bad-password and cross-role rejection checks.
 
 ## How smart channel selection will work
 
+The enterprise demo can compare two staff clients on channel 1 with a split between channels 1 and 36. The split uses a co-located simulated AP, `ap6`, as the 5 GHz radio at `ap1`. Both serve `Corp-Staff` on VLAN 10. The test checks the actual station frequencies and runs simultaneous TCP and ping traffic to `h1`.
+
+```bash
+sudo python3 src/top/check_enterprise.py --office --band-test 2.4-only
+sudo python3 src/top/check_enterprise.py --office --band-test split
+```
+
+These runs require `iperf3` and use the enterprise demo's default wireless model. They test dual-band operation separately from the four-AP `wmediumd` channel experiment.
+
+Run the controlled handoff with `sudo python3 src/top/check_enterprise.py --office --band-test handoff`. The test holds `sta6` stationary, establishes traffic to `h1`, and uses `wpa_cli` to disconnect and reconnect from `ap1` at 2412 MHz to `ap6` at 5180 MHz. It checks that the same DHCP address is usable afterward and reports the longest reply gap and missed pings at a 100 ms probe interval. The handoff is triggered by the test script.
+
 1. **Measure service.** Use the collector to record RSSI, AP associations, client load, throughput, and packet loss. The existing decision tree flags links at risk of poor service from modeled RSSI and requested load.
 2. **Choose a channel plan.** Use Python to rank a small set of valid channel assignments based on active APs and their load. Apply the selected plan before starting the next simulation run.
 3. **Measure the effect.** In `wmediumd` interference mode, first compare all APs on channel 1 with the fixed `1/6/11/1` plan. Keep positions and offered traffic constant. Once the experiment shows a repeatable difference, compare the selection policy with the fixed plan on new load scenarios. Report per-client throughput, packet loss, and the worst-served station.
 
+The saved concurrent channel-plan runs use the four-AP office baseline in `wmediumd` interference mode. The current collector does not expose the fixed-plan overrides used for these runs.
+
+| Channel plan | Complete three-client runs | Mean total TCP per complete run | Missed pings in complete runs |
+| --- | ---: | ---: | ---: |
+| All channel 1 | 3 of 3 | 26.77 Mbps | 6 of 90 |
+| 1/6/11/1 | 3 of 3 | 27.58 Mbps | 14 of 90 |
+| 1/1/6/11 | 2 of 3 | 27.19 Mbps | 7 of 60 |
+
+The spread plan gained about 3% in average throughput while missing more probes. These runs support the provisional interactive default and leave the best plan under different traffic conditions open.
+
 The wall-aware experiments used `wmediumd` SNR mode. Their measurements validate the wall model and inform poor-service prediction. The interference experiment provides the evidence for channel selection.
+
+## Full-office dual-band and roaming scenarios
+
+The interactive enterprise office places `ap1` at (13, 19) and `ap6` at (8, 19) on channel 36. The directed and band benchmarks keep the original co-located placement for comparability. Both radios serve `Corp-Staff` on VLAN 10. In a normal office run `sta1` starts on `ap1` and `sta6` starts on `ap6`. The original four office APs use channel 1 in this run because the fixed-plan comparison observed the fewest missed pings with that assignment. The benchmark used `wmediumd` interference mode and the enterprise office uses its existing wireless model. The dedicated `Corp-Admin` radio keeps channel 6.
+
+```bash
+sudo python3 src/top/check_enterprise.py --office --gui
+sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-policy directed
+sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed
+```
+
+Both scenarios start `sta6` on `ap1`, move it to a fixed waypoint, and request reassociation. `across-office` moves it toward `ap4` on 2.4 GHz. `cross-band` moves it near `ap6` on 5 GHz. The script checks the destination BSSID and frequency, confirms that the original DHCP address still reaches `h1`, and reports the longest ping reply gap and the missed reply count.
+
+## 802.11r comparison
+
+Use `--roam-policy directed` for a fixed target. Directed mode uses disconnect/reconnect unless you select another roam method. To isolate the effect of 802.11r, use the same directed `wpa_cli roam` trigger with both authentication modes.
+
+```bash
+sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-policy directed --roam-method wpa-eap
+sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-policy directed --roam-method ft
+sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed --roam-method wpa-eap
+sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed --roam-method ft
+```
+
+FT mode enables over-the-air FT-EAP on the three staff radios using one mobility domain. The emulated radios share one hostapd process in this mode so it can exchange key-holder messages internally. The station performs its initial enterprise authentication on `ap1`. After the directed roam, an FT pass requires the expected target BSSID and frequency, a completed connection using FT-EAP, and a new FT completion message in the station log. The test also checks that the DHCP address and connectivity to `h1` survive.
+
+Directed runs also report milliseconds from issuing `wpa_cli roam` to the timestamped connection event for the target BSSID. Compare this with the separately reported ping reply gap and missed replies to distinguish reassociation timing from traffic interruption.
+
+The original reconnect baselines reported reply gaps of 1,127 ms across the office and 1,149 ms cross-band. Use the paired `wpa-eap` and `ft` runs to estimate FT's effect because they use the same trigger.
+
+## Position-driven roaming prototype
+
+```bash
+sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-only --gui
+sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-only --gui
+```
+
+Position-driven roaming is the default for `--roam-scenario`. The station moves in small steps along a randomly curved route while the probe runs. The policy evaluates up to six waypoints. Pass the printed seed back as `--roam-seed` to replay a route. Directed benchmark routes remain fixed. At each waypoint the policy ranks the in-range staff radios by modeled RSSI. It keeps the current radio unless another offers at least 5 dB more signal. The cross-band scenario prefers 5 GHz when its modeled signal is at least −55 dBm and within 8 dB of the strongest candidate. These thresholds are prototype defaults. The walk stops at the first handoff decision and reports each evaluated waypoint.
+
+The position policy picks the target. The open-source supplicant executes the handoff using `wpa_cli roam` and FT-EAP by default. The test verifies the resulting BSSID and frequency, IP retention, traffic recovery, and FT evidence. Each AP keeps its configured channel. A roam changes the client channel when the target uses a different one. `--roam-only` brings staff, guest, and admin clients online on their assigned VLANs and defers the full security regression. The existing viewer displays the run. Editing and saving the route in the topology editor is a later step. At the Mininet prompt, use `random_move sta1` (or another station name) to animate that station to a randomly selected floor position. During a staff move, the command recalculates modeled RSSI and applies the same 5 dB hysteresis as the across-office walk. It can perform multiple handoffs along the move and confirms the target channel, retained address, and reachability after each. Staff use FT-EAP when the demo runs in FT mode. To reproduce a return to the ap1 area, start across-office and run `move_to sta6 14 19` at the prompt. The command reports both ends of every handoff. Guest and admin moves do not use the staff roaming policy.
+
+## Repeatable roaming benchmark
+
+Start with one pair on each path to verify the new timing output, then collect five pairs per path for a pilot comparison. Use a fresh output directory for each run.
+
+```bash
+sudo python3 src/top/benchmark_roaming.py --pairs 1 --output roaming-smoke
+sudo python3 src/top/benchmark_roaming.py --pairs 5 --output roaming-pilot
+```
+
+Each pair runs the WPA-EAP control and FT-EAP sequentially with the same scenario and traffic. The method order alternates across pairs. The runner saves one log per attempt and one row per attempt in `results.csv`, including failures. Read the root-owned results with `sudo cat roaming-pilot/results.csv`.
+
+Evaluate pass counts first. Then compare the median paired difference in reassociation time and in ping reply gap, check the worst observed gap, and review missed replies and failures. A negative FT-minus-WPA-EAP difference favors FT on that metric. Five pairs are a pilot. Judge operational feasibility against the interruption and reliability requirements of the intended application, and add runs before making claims about rare failures or tail performance.
+
+### Live pilot results
+
+Each path had five paired runs. All 20 runs passed. The table reports median paired changes, calculated as FT minus WPA-EAP. Negative values indicate shorter times with FT.
+
+| Path | Reassociation time | Ping reply gap | Missed replies |
+| --- | ---: | ---: | ---: |
+| Across-office | −26.3 ms | −1 ms | +1 |
+| Cross-band | +27.9 ms | −916 ms | 0 |
+
+The worst cross-band reply gap was 1,215 ms with FT and 1,214 ms with WPA-EAP. The pilot verifies handoff feasibility in the simulator. Per-probe send and receive timing would help explain the recurring gaps near 1.15 seconds.
 
 ## Remaining project work
 
-1. Run the fixed-plan interference comparison and verify that the setup produces a measurable channel effect.
+1. Verify live interactive return handoffs with the new AP placement. Then integrate and verify 802.11k and 802.11v.
 2. Test the classifier on new positions and load levels. Use complete runs or scenarios as evaluation groups.
 3. Compare the channel-selection policy with the fixed plan across repeated runs and summarize coverage, capacity, segmentation, and before-and-after performance.
-4. The blueprint also calls for dual SSIDs on each AP and WPA3-Enterprise. These remain future extensions to the verified WPA2-Enterprise deployment.
+4. Add unique employee identities and role memberships in the RADIUS-backed directory. Expand the employee and guest SSIDs across office APs, then verify access retention while roaming. The current demo retains the dedicated admin SSID and the verified WPA2-Enterprise configuration.
 
 See the [office blueprint](office_wi_fi_mininet_wifi_topology_blueprint.md) and [Mininet-WiFi command guide](MININET_WIFI_COMMANDS.md).
