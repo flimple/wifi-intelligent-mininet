@@ -1,0 +1,10 @@
+run_id,scenario,load,requested_clients,traffic_clients,tcp_streams_per_client,timestamp_utc,wireless_mode,station,x,y,z,status,ap,bssid,channel,ap_clients,reported_rssi_dbm,target_ap,wall_loss_db,modeled_rssi_dbm,sent_snr_db,tcp_mbps,ping_avg_ms,ping_sent,ping_received,ping_loss_pct,error
+c58130cf6d25424dbeafb3182c9dda3b,start,concurrent,3,3,1,2026-11-27T15:21:27.579951+00:00,wmediumd_interference,sta1,10.0,17.0,0.0,ok,ap1,02:00:00:00:03:00,1,1,-29.0,,,,,11.245,6.613,10,10,0.0,
+c58130cf6d25424dbeafb3182c9dda3b,start,concurrent,3,3,1,2026-11-27T15:21:27.609657+00:00,wmediumd_interference,sta2,29.0,5.0,0.0,ok,ap3,02:00:00:00:05:00,6,1,-30.0,,,,,10.884,6.793,10,10,0.0,
+c58130cf6d25424dbeafb3182c9dda3b,start,concurrent,3,3,1,2026-11-27T15:21:27.635997+00:00,wmediumd_interference,sta3,38.0,15.0,0.0,ok,ap4,02:00:00:00:06:00,11,1,-29.0,,,,,5.647,6.732,10,8,20.0,
+a1aca371040e407188a13b67010db6ef,start,concurrent,3,2,1,2026-11-27T15:22:04.509720+00:00,wmediumd_interference,sta1,10.0,17.0,0.0,disconnected,,,,,,,,,,,,,,,
+a1aca371040e407188a13b67010db6ef,start,concurrent,3,2,1,2026-11-27T15:22:04.517974+00:00,wmediumd_interference,sta2,29.0,5.0,0.0,ok,ap3,02:00:00:00:05:00,6,1,-30.0,,,,,12.56,7.19,10,5,50.0,
+a1aca371040e407188a13b67010db6ef,start,concurrent,3,2,1,2026-11-27T15:22:04.550684+00:00,wmediumd_interference,sta3,38.0,15.0,0.0,ok,ap4,02:00:00:00:06:00,11,1,-29.0,,,,,13.823,7.22,10,5,50.0,
+dafc339966e944e4a1071368ff73fe1a,start,concurrent,3,3,1,2026-11-27T15:22:41.434183+00:00,wmediumd_interference,sta1,10.0,17.0,0.0,ok,ap1,02:00:00:00:03:00,1,1,-29.0,,,,,6.493,7.377,10,10,0.0,
+dafc339966e944e4a1071368ff73fe1a,start,concurrent,3,3,1,2026-11-27T15:22:41.481787+00:00,wmediumd_interference,sta2,29.0,5.0,0.0,ok,ap3,02:00:00:00:05:00,6,1,-30.0,,,,,11.098,7.682,10,8,20.0,
+dafc339966e944e4a1071368ff73fe1a,start,concurrent,3,3,1,2026-11-27T15:22:41.520960+00:00,wmediumd_interference,sta3,38.0,15.0,0.0,ok,ap4,02:00:00:00:06:00,11,1,-29.0,,,,,9.006,6.637,10,7,30.0,
