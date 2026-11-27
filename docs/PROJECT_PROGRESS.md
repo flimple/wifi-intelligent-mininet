@@ -2,7 +2,7 @@
 
 Updated 2026-11-27.
 
-The office topology, measurement pipeline, and first poor-service classifier are working. The classifier predicts service degradation in the simulated office. Channel optimization and enterprise segmentation remain to be implemented and evaluated.
+The office topology, measurement pipeline, and first poor-service classifier are working. The four-AP enterprise run verified staff and guest separation and WPA2-Enterprise authentication. Channel selection and its before-and-after evaluation are the next milestone.
 
 ## Verified milestones
 
@@ -15,6 +15,9 @@ The office topology, measurement pipeline, and first poor-service classifier are
 | Wall-aware position sweep | Three network starts produced 36 rows. Modeled and reported RSSI matched in all rows. At the candidate weak spot, `sta1` held about 31 Mbps solo at −62 dBm. |
 | Stress sweep | Three network starts produced 84 rows, including 75 completed measurements and nine disconnections. All disconnections were for `sta1` at the synthetic 44 dB wall setting. At 32 dB, its mean solo throughput fell to 9.54 Mbps, compared with 31.13 Mbps at 8 dB. |
 | First classifier | A depth-limited decision tree used modeled RSSI and requested traffic load to predict poor service. The evaluation held out one complete network start at a time. |
+| Staff and guest segmentation | The four-AP enterprise run passed all 14 live checks. Staff on VLAN 10 reached `h1` on VLAN 30. Guests on VLAN 20 reached the simulated WAN and were blocked from both staff stations and `h1`. |
+| WPA2-Enterprise | FreeRADIUS ran as `h_radius` on VLAN 30. Valid staff credentials were accepted and invalid passwords were rejected on both staff APs. Each AP currently broadcasts one SSID. |
+| Enterprise viewer | `--office --gui` opens the floor plan and pauses in the Mininet CLI while the staff stations remain authenticated. Automated checks passed. A live preview of this mode is pending. |
 
 ## Classifier results
 
@@ -36,15 +39,25 @@ sudo python3 src/top/check_wall_effect.py
 sudo python3 src/top/collect_wifi.py --sweep --wall-snr --output office_wall_sweep.csv
 sudo python3 src/top/collect_wifi.py --stress --output office_stress.csv
 python3 src/ai/main.py office_stress.csv
+sudo python3 src/top/check_enterprise.py --office
 ```
 
 Use unused CSV filenames when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
+The enterprise check requires FreeRADIUS 3.x. Add `--gui` to inspect the authenticated network after the access checks. Type `exit` at the Mininet prompt to finish the invalid-password checks.
+
+## How smart channel selection will work
+
+1. **Measure service.** Use the collector to record RSSI, AP associations, client load, throughput, and packet loss. The existing decision tree flags links at risk of poor service from modeled RSSI and requested load.
+2. **Choose a channel plan.** Use Python to rank a small set of valid channel assignments based on active APs and their load. Apply the selected plan before starting the next simulation run.
+3. **Measure the effect.** In `wmediumd` interference mode, first compare all APs on channel 1 with the fixed `1/6/11/1` plan. Keep positions and offered traffic constant. Once the experiment shows a repeatable difference, compare the selection policy with the fixed plan on new load scenarios. Report per-client throughput, packet loss, and the worst-served station.
+
+The wall-aware experiments used `wmediumd` SNR mode. Their measurements validate the wall model and inform poor-service prediction. The interference experiment provides the evidence for channel selection.
 
 ## Remaining project work
 
-1. Test the classifier on new positions and load levels. Use complete runs or scenarios as evaluation groups.
-2. Configure staff and guest VLANs and verify allowed and blocked access. Validate WPA3/RADIUS in a one-AP test before extending it to all APs.
-3. Compare a channel-selection policy with fixed channel plans in interference mode. Keep positions and traffic constant and measure end-to-end results across repeated runs. Current wall-aware results come from SNR mode.
-4. Summarize the coverage, capacity, segmentation, and before/after performance results in the final report.
+1. Run the fixed-plan interference comparison and verify that the setup produces a measurable channel effect.
+2. Test the classifier on new positions and load levels. Use complete runs or scenarios as evaluation groups.
+3. Compare the channel-selection policy with the fixed plan across repeated runs and summarize coverage, capacity, segmentation, and before-and-after performance.
+4. The blueprint also calls for dual SSIDs on each AP and WPA3-Enterprise. These remain future extensions to the verified WPA2-Enterprise deployment.
 
 See the [office blueprint](office_wi_fi_mininet_wifi_topology_blueprint.md) and [Mininet-WiFi command guide](MININET_WIFI_COMMANDS.md).
