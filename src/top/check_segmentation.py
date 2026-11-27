@@ -52,15 +52,20 @@ def pilot_topology(office=False):
     return config
 
 
-def configure_policy(net, radius=None):
+def configure_policy(net, radius=None, ap_trunks=None):
     s1, router, h1 = net.get('s1', 'r1', 'h1')
     if not router.inNamespace:
         raise RuntimeError('r1 must run in its own network namespace')
+    enterprise = ap_trunks is not None
+    vlans = (10, 20, 30, 40, 50) if enterprise else (10, 20, 30)
     command = ['ovs-vsctl', '--timeout=3']
     access = [(ap, 10 if ap.name in ('ap1', 'ap4') else 20) for ap in net.aps]
     for peer, vlan in [*access, (h1, 30)]:
         port = s1.connectionsTo(peer)[0][0].name
-        if radius is not None and vlan == 10:
+        if enterprise and peer.name in ap_trunks:
+            command += ['--', 'set', 'Port', port, 'vlan_mode=trunk',
+                        f'trunks={ap_trunks[peer.name]}']
+        elif radius is not None and vlan == 10:
             command += ['--', 'set', 'Port', port, 'vlan_mode=trunk', 'trunks=10,30']
         else:
             command += ['--', 'set', 'Port', port, 'vlan_mode=access', f'tag={vlan}']
@@ -68,13 +73,13 @@ def configure_policy(net, radius=None):
         port = s1.connectionsTo(radius)[0][0].name
         command += ['--', 'set', 'Port', port, 'vlan_mode=access', 'tag=30']
     port = s1.connectionsTo(router)[0][0].name
-    command += ['--', 'set', 'Port', port, 'vlan_mode=trunk', 'trunks=10,20,30']
+    command += ['--', 'set', 'Port', port, 'vlan_mode=trunk', 'trunks=' + ','.join(map(str, vlans))]
     run_command(command, 4)
 
     def router_command(*args):
         return run_command(list(args), 3, router)
 
-    for vlan in (10, 20, 30):
+    for vlan in vlans:
         interface = f'r1-lan.{vlan}'
         router_command('ip', 'link', 'add', 'link', 'r1-lan', 'name', interface,
                        'type', 'vlan', 'id', str(vlan))
@@ -92,9 +97,20 @@ def configure_policy(net, radius=None):
     ):
         router_command('iptables', '-A', 'FORWARD', '-i', inbound, '-o', outbound,
                        '-s', source, '-d', destination, '-j', 'ACCEPT')
-    router_command('iptables', '-A', 'INPUT', '-i', 'r1-lan.20', '-d', '192.168.20.1',
-                   '-p', 'icmp', '--icmp-type', 'echo-request', '-j', 'ACCEPT')
-    router_command('iptables', '-A', 'INPUT', '-i', 'r1-lan.20', '-j', 'DROP')
+    if enterprise:
+        router_command('iptables', '-A', 'FORWARD', '-i', 'r1-lan.40', '-o', 'r1-lan.50',
+                       '-s', '192.168.40.0/24', '-d', '192.168.50.0/24', '-j', 'ACCEPT')
+        router_command('iptables', '-A', 'FORWARD', '-i', 'r1-lan.50', '-o', 'r1-lan.30',
+                       '-s', '192.168.50.0/24', '-d', f'{radius.IP()}/32',
+                       '-p', 'udp', '--dport', '1812', '-j', 'ACCEPT')
+    for vlan in ((10, 20, 40) if enterprise else (20,)):
+        interface = f'r1-lan.{vlan}'
+        if enterprise:
+            router_command('iptables', '-A', 'INPUT', '-i', interface,
+                           '-p', 'udp', '--sport', '68', '--dport', '67', '-j', 'ACCEPT')
+        router_command('iptables', '-A', 'INPUT', '-i', interface, '-d', f'192.168.{vlan}.1',
+                       '-p', 'icmp', '--icmp-type', 'echo-request', '-j', 'ACCEPT')
+        router_command('iptables', '-A', 'INPUT', '-i', interface, '-j', 'DROP')
     router_command('sysctl', '-w', 'net.ipv4.ip_forward=1')
 
 
