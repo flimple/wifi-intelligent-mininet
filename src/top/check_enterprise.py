@@ -14,9 +14,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from check_segmentation import STAFF_IP, SERVER_IP, WAN_IP, configure_policy, pilot_topology, ping
+from check_segmentation import OFFICE, STAFF_IP, SERVER_IP, WAN_IP, configure_policy, pilot_topology, ping
 from libs.connectivity import connected_bssid, run_command
-from libs.custom_edit import build_network
+from libs.custom_edit import _record_wifi_association, build_network
 
 
 RADIUS_IP = '192.168.30.20'
@@ -180,7 +180,7 @@ ctrl_interface={work / f"{name}-control"}
 
 
 def authenticate(staff, ap, work, ca, password, valid, stack):
-    radio = staff.wintfs[0].name
+    radio = staff.wintfs[0]
     label = f'{staff.name}-{"valid" if valid else "invalid"}'
     control = work / f'wpa-{label}'
     path = work / f'{label}.conf'
@@ -199,13 +199,17 @@ network={{
 }}
 ''')
     log = work / f'{label}.log'
-    process = start_process(stack, staff, ['wpa_supplicant', '-i', radio, '-c', str(path)], log)
+    process = start_process(stack, staff, ['wpa_supplicant', '-i', radio.name, '-c', str(path)], log)
     event = 'CTRL-EVENT-CONNECTED' if valid else 'CTRL-EVENT-EAP-FAILURE'
     wait_for(process, log, lambda: event in log.read_text(), f'{label} staff authentication on {ap.name}')
     if not valid and 'CTRL-EVENT-CONNECTED' in log.read_text():
         raise RuntimeError('invalid credentials unexpectedly connected')
-    if valid and connected_bssid(run_command(['iw', 'dev', radio, 'link'], 3, staff)) != ap.wintfs[0].mac.lower():
-        raise RuntimeError(f'{staff.name} authenticated on an unexpected BSSID')
+    if valid:
+        observed = connected_bssid(run_command(['iw', 'dev', radio.name, 'link'], 3, staff))
+        if observed != ap.wintfs[0].mac.lower():
+            raise RuntimeError(f'{staff.name} authenticated on an unexpected BSSID')
+        _record_wifi_association(radio, ap.wintfs[0])
+        stack.callback(radio.setDisconnected, ap.wintfs[0])
     print(f'[PASS] {label} staff credentials {"accepted" if valid else "rejected"} on {ap.name}')
 
 
@@ -213,6 +217,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--radius-config', type=Path, default=Path('/etc/freeradius/3.0'))
     parser.add_argument('--office', action='store_true', help='test all four office APs')
+    parser.add_argument('--gui', action='store_true', help='show the topology and pause in the CLI after access checks')
     args = parser.parse_args()
     for tool in ('ovs-vsctl', 'ip', 'iw', 'iptables', 'sysctl', 'ping', 'ss', 'openssl',
                  'freeradius', 'hostapd', 'wpa_supplicant'):
@@ -251,6 +256,22 @@ def main():
             ['ss', '-Hlun', 'sport', '=', ':1812'], 2, radius).strip()), 'FreeRADIUS')
         for name, ip in ap_ips.items():
             configure_ap(net, name, ip, secret, work, stack)
+        if args.gui:
+            from libs.custom_gui import WifiGUI, read_layout
+
+            layout = read_layout(OFFICE)
+            layout['devices'] = {
+                node['name']: (kind, tuple(map(float, node['params']['position'].split(','))))
+                for group, kind in (('accessPoints', 'ap'), ('stations', 'sta'),
+                                    ('hosts', 'host'), ('switches', 'switch'))
+                for node in topology[group] if node['params'].get('position')
+            }
+            layout['devices'].update(h_radius=('host', (40, 8.2, 0)), hwan=('host', (55, 5, 0)))
+            viewer = WifiGUI(net, title='Office Wi-Fi | WPA2-Enterprise and VLANs',
+                             allow_move=False, exit_on_close=False)
+            viewer.load_layout(layout)
+            stack.callback(viewer.stop)
+            viewer.start()
         with ExitStack() as staff_session:
             for sta, ap, _ in staff_links:
                 staff = net.get(sta)
@@ -263,9 +284,15 @@ def main():
                 observed = connected_bssid(run_command(['iw', 'dev', radio, 'link'], 3, guest))
                 if observed != net.get(ap).wintfs[0].mac.lower():
                     raise RuntimeError(f'{sta} did not join its assigned AP {ap}')
+                _record_wifi_association(guest.wintfs[0], net.get(ap).wintfs[0])
                 for _, _, ip in staff_links:
                     ping(guest, ip, allowed=False)
                 ping(guest, SERVER_IP, allowed=False)
+            if args.gui:
+                from mn_wifi.cli import CLI
+
+                print('Inspect the authenticated network. Type exit to run the invalid-password checks.')
+                CLI(net)
         for sta, ap, _ in staff_links:
             with ExitStack() as rejection:
                 authenticate(net.get(sta), net.get(ap), work, ca, token_hex(16),
