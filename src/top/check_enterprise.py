@@ -23,8 +23,7 @@ from libs.custom_edit import _record_wifi_association, build_network
 
 RADIUS_IP = '192.168.30.20'
 RADIUS_NAME = 'radius.office.test'
-ADMIN_AP = 'ap1'
-ADMIN_RADIO = 'ap1-admin'
+ADMIN_AP = 'ap5'
 ADMIN_STATION = 'sta5'
 ADMIN_IDENTITY = 'admin@example.test'
 SWITCH_IP = '192.168.50.110'
@@ -129,7 +128,7 @@ def start_process(stack, node, command, log):
     return process
 
 
-def wait_for(process, log, ready, description, seconds=20):
+def wait_for(process, log, ready, description, seconds=20, related_logs=()):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -137,7 +136,13 @@ def wait_for(process, log, ready, description, seconds=20):
         if ready():
             return
         time.sleep(0.25)
-    raise RuntimeError(f'{description} failed:\n{log.read_text(errors="replace")[-1800:]}')
+    excerpts = []
+    for path in (log, *related_logs):
+        contents = path.read_text(errors='replace')[-1800:].strip()
+        if contents:
+            excerpts.append(f'{path.name}:\n{contents}')
+    details = '\n\n'.join(excerpts)
+    raise RuntimeError(f'{description} failed:\n{details}')
 
 
 def ovs_port(bridge, interface, vlan, internal=False):
@@ -175,6 +180,7 @@ def configure_management(bridge, address, stack, radius_client=False):
 def configure_ap(net, name, ap_ip, secret, work, stack):
     ap = net.get(name)
     radio = ap.wintfs[0].name
+    ssid, vlan = ('Corp-Admin', 40) if name == ADMIN_AP else ('Corp-Staff', 10)
     # Replace only the open hostapd instance created for this emulated AP.
     pid_file = work / f'initial-{name}.pid'
     pid = int(pid_file.read_text().strip())
@@ -204,32 +210,27 @@ auth_server_shared_secret={secret}
     control = work / f'{name}-control'
     config = f"""interface={radio}
 driver=nl80211
-ssid=Corp-Staff
+ssid={ssid}
 hw_mode=g
 channel={ap.wintfs[0].channel}
 ctrl_interface={control}
 {auth}"""
-    if name == ADMIN_AP:
-        config += f'\nbss={ADMIN_RADIO}\nssid=Corp-Admin\nctrl_interface={control}\n{auth}'
     path.write_text(config)
     log = work / f'{name}-hostapd.log'
     process = start_process(stack, ap, ['hostapd', str(path)], log)
-    radios = (radio, ADMIN_RADIO) if name == ADMIN_AP else (radio,)
-    wait_for(process, log,
-             lambda: all((control / device).is_socket() for device in radios)
-             and f'{radio}: AP-ENABLED' in log.read_text(),
-             f'{name} enterprise AP')
-    ovs_port(name, radio, 10)
-    if name == ADMIN_AP:
-        ovs_port(name, ADMIN_RADIO, 40)
+    wait_for(process, log, lambda: (control / radio).is_socket()
+             and f'{radio}: AP-ENABLED' in log.read_text(), f'{name} enterprise AP')
+    ovs_port(name, radio, vlan)
 
 
 def authenticate(staff, ap, work, ca, password, valid, stack, *,
                  admin_network=False, identity='staff'):
     ssid = 'Corp-Admin' if admin_network else 'Corp-Staff'
-    bssid = (Path(f'/sys/class/net/{ADMIN_RADIO}/address').read_text().strip()
-             if admin_network else ap.wintfs[0].mac)
+    ap_interface = ap.wintfs[0].name
+    # Read the BSSID after hostapd has configured the live interfaces.
+    bssid = Path(f'/sys/class/net/{ap_interface}/address').read_text().strip().lower()
     radio = staff.wintfs[0]
+    run_command(['ip', 'link', 'set', 'dev', radio.name, 'up'], 3, staff)
     label = f'{staff.name}-{"valid" if valid else "invalid"}'
     control = work / f'wpa-{label}'
     path = work / f'{label}.conf'
@@ -250,16 +251,29 @@ network={{
     log = work / f'{label}.log'
     process = start_process(stack, staff, ['wpa_supplicant', '-i', radio.name, '-c', str(path)], log)
     event = 'CTRL-EVENT-CONNECTED' if valid else 'CTRL-EVENT-EAP-FAILURE'
-    wait_for(process, log, lambda: event in log.read_text(), f'{label} authentication on {ssid} ({ap.name})')
+    try:
+        wait_for(process, log, lambda: event in log.read_text(),
+                 f'{label} authentication on {ssid} ({ap.name})',
+                 related_logs=(work / f'{ap.name}-hostapd.log', work / 'radius.log'))
+    except RuntimeError as exc:
+        try:
+            scan = run_command(['iw', 'dev', radio.name, 'scan', 'dump'], 3, staff)
+            bss_list = [line.strip() for line in scan.splitlines()
+                        if line.startswith('BSS ') or line.lstrip().startswith('SSID:')]
+            summary = '\n'.join(bss_list) or '(no BSS entries in the station scan cache)'
+        except (OSError, RuntimeError, TimeoutError) as scan_error:
+            summary = str(scan_error)
+        raise RuntimeError(f'{exc}\n\n{radio.name} expected {ssid} at {bssid}. '
+                           f'Station scan cache:\n{summary}') from None
     if not valid and 'CTRL-EVENT-CONNECTED' in log.read_text():
         raise RuntimeError('invalid credentials unexpectedly connected')
     if valid:
         observed = connected_bssid(run_command(['iw', 'dev', radio.name, 'link'], 3, staff))
         if observed != bssid.lower():
             raise RuntimeError(f'{staff.name} authenticated on an unexpected BSSID')
-        if not admin_network:
-            _record_wifi_association(radio, ap.wintfs[0])
-            stack.callback(radio.setDisconnected, ap.wintfs[0])
+        ap.wintfs[0].mac = bssid
+        _record_wifi_association(radio, ap.wintfs[0])
+        stack.callback(radio.setDisconnected, ap.wintfs[0])
     print(f'[PASS] {label} {ssid} credentials {"accepted" if valid else "rejected"} on {ap.name}')
 
 
@@ -352,8 +366,14 @@ def main():
     if args.office:
         staff_links.append(('sta3', 'ap4'))
         guest_links.append(('sta4', 'ap2'))
+    admin_params = topology['accessPoints'][0]['params'].copy()
+    admin_params.update(ssid='Corp-Admin', position='35,12,0', channel='6',
+                        dpid='0000000000000006')
+    topology['accessPoints'].append({'name': ADMIN_AP, 'params': admin_params})
+    topology['start'][ADMIN_AP] = []
+    topology['links'].append({'type': 'wired', 'node1': ADMIN_AP, 'node2': 's1'})
     topology['stations'].append({
-        'name': ADMIN_STATION, 'params': {'position': '9,18,0', 'wlans': 1},
+        'name': ADMIN_STATION, 'params': {'position': '36,13,0', 'wlans': 1},
     })
     for index in range(args.extra_staff):
         name = f'sta{index + 6}'
@@ -370,9 +390,10 @@ def main():
     ap_ips = {ap['name']: f'192.168.50.{100 + int(ap["name"][2:])}'
               for ap in topology['accessPoints']}
     radius_clients = {ap: ap_ips[ap] for _, ap in staff_links}
+    radius_clients[ADMIN_AP] = ap_ips[ADMIN_AP]
     ap_trunks = {ap: '20,50' for ap in ap_ips}
     ap_trunks.update({ap: '10,50' for ap in radius_clients})
-    ap_trunks[ADMIN_AP] = '10,40,50'
+    ap_trunks[ADMIN_AP] = '40,50'
     topology['hosts'].append({'name': 'h_radius', 'params': {
         'ip': f'{RADIUS_IP}/24', 'defaultRoute': 'via 192.168.30.1',
     }})

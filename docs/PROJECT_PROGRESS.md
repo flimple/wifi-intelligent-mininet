@@ -54,8 +54,8 @@ sudo python3 src/top/check_enterprise.py --office --gui --extra-staff 2 --demo-e
 | 10 | `192.168.10.0/24` | `Corp-Staff` on `ap1` and `ap4`, with DHCP |
 | 20 | `192.168.20.0/24` | `Corp-Guest` on `ap2` and `ap3`, with DHCP and simulated WAN access |
 | 30 | `192.168.30.0/24` | Wired application and RADIUS servers with fixed addresses |
-| 40 | `192.168.40.0/24` | `Corp-Admin` on a second BSS on `ap1`, with DHCP and management access |
-| 50 | `192.168.50.0/24` | Fixed AP management addresses `.101`–`.104` and switch management address `.110` |
+| 40 | `192.168.40.0/24` | `Corp-Admin` on the dedicated `ap5`, with DHCP and management access |
+| 50 | `192.168.50.0/24` | Fixed AP management addresses `.101`–`.105` and switch management address `.110` |
 
 `r1` supplies addresses `.100`–`.199` on the three client VLANs, each with a `.1` gateway. `sta5` uses the generated `admin@example.test` credentials automatically. With `--demo-email-account`, Alice remains a staff account. At the Mininet prompt, `sta1 ip -4 address` shows a staff lease, `sta5 ping -c 2 192.168.50.110` checks admin access, and `sta2 ping -c 2 192.168.30.10` should show guest isolation. Type `exit` to run the bad-password and cross-role rejection checks.
 
