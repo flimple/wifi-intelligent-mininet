@@ -40,13 +40,13 @@ From the repository root, with Mininet-WiFi and `iperf3` available, run:
 
 ```bash
 sudo python3 src/top/check_wall_effect.py
-sudo python3 src/top/collect_wifi.py --sweep --wall-snr --output office_wall_sweep.csv
-sudo python3 src/top/collect_wifi.py --stress --output office_stress.csv
-python3 src/ai/main.py office_stress.csv
+sudo python3 src/top/collect_wifi.py --sweep --wall-snr --output data/results/my_wall_sweep.csv
+sudo python3 src/top/collect_wifi.py --stress --output data/results/my_stress.csv
+python3 src/ai/main.py data/results/office_stress.csv
 sudo python3 src/top/check_enterprise.py --office
 ```
 
-Use unused CSV filenames when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
+The saved datasets are in `data/results/` (`office_stress.csv` is the classifier dataset above). The collector refuses to overwrite a file, so use a new filename when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
 The enterprise check requires FreeRADIUS 3.x, `dnsmasq`, and BusyBox with the `udhcpc` applet. Run the expanded office demo through the same entry point.
 
 ```bash
@@ -166,7 +166,7 @@ sudo python3 src/top/benchmark_roaming.py --pairs 1 --output roaming-smoke
 sudo python3 src/top/benchmark_roaming.py --pairs 5 --output roaming-pilot
 ```
 
-Each pair runs the WPA-EAP control and FT-EAP sequentially with the same scenario and traffic. The method order alternates across pairs. The runner saves one log per attempt and one row per attempt in `results.csv`, including failures. Read the root-owned results with `sudo cat roaming-pilot/results.csv`.
+Each pair runs the WPA-EAP control and FT-EAP sequentially with the same scenario and traffic. The method order alternates across pairs. The runner saves one log per attempt and one row per attempt in `results.csv`, including failures. The output directory and its files belong to the user who ran `sudo`, so `cat roaming-pilot/results.csv` works without `sudo`.
 
 Evaluate pass counts first. Then compare the median paired difference in reassociation time and in ping reply gap, check the worst observed gap, and review missed replies and failures. A negative FT-minus-WPA-EAP difference favors FT on that metric. Five pairs are a pilot. Judge operational feasibility against the interruption and reliability requirements of the intended application, and add runs before making claims about rare failures or tail performance.
 

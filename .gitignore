@@ -1,4 +1,3 @@
-launcher.py
 src/top/libs/mininet-wifi
 src/top/libs/__pycache__/
 src/top/data/*
@@ -10,3 +9,11 @@ mn[0-9]*_*.apconf
 
 # Python bytecode caches
 __pycache__/
+
+# Editor / viewer temporary and backup files
+*.tmp
+*.bak
+
+# Default collector output and benchmark runs (keep finished results in data/results/)
+wifi_measurements.csv
+roaming-*/

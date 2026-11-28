@@ -10,6 +10,8 @@ from statistics import median
 import subprocess
 import sys
 
+from libs.fsutil import match_owner
+
 
 METHODS = ('wpa-eap', 'ft')
 SCENARIOS = ('across-office', 'cross-band')
@@ -65,10 +67,12 @@ def main():
         args.output.mkdir(mode=0o700)
     except OSError as exc:
         parser.error(str(exc))
+    match_owner(str(args.output))          # results readable without sudo
 
     script = Path(__file__).with_name('check_enterprise.py')
     rows = []
     with (args.output / 'results.csv').open('x', newline='') as output:
+        match_owner(str(args.output / 'results.csv'))
         writer = csv.DictWriter(output, fieldnames=FIELDS)
         writer.writeheader()
         for scenario in ((args.scenario,) if args.scenario else SCENARIOS):
@@ -82,6 +86,7 @@ def main():
                                scenario, '--roam-policy', 'directed', '--roam-method', method]
                     log = args.output / name
                     with log.open('x') as stream:
+                        match_owner(str(log))
                         result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
                     metrics = extract_metrics(log.read_text(errors='replace'))
                     status = 'failed' if result.returncode else ('pass' if metrics else 'missing_metrics')
