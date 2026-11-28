@@ -570,6 +570,17 @@ def modeled_signals(station, aps):
     return signals
 
 
+def startup_ap(station, aps, fallback):
+    signals = modeled_signals(station, aps)
+    selected = position_candidate(None, signals)
+    if selected is None:
+        print(f'[START] {station.name}: no modeled AP in range; trying {fallback}')
+        return fallback
+    signal, frequency = signals[selected]
+    print(f'[START] {station.name}: {selected} ({signal:.0f} dBm modeled, {frequency} MHz)')
+    return selected
+
+
 def move_staff_link(station, target, work, lease, process, ft):
     radio = station.wintfs[0]
     target_radio = target.wintfs[0]
@@ -632,6 +643,37 @@ def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft, accoun
     from mn_wifi.cli import CLI
 
     class OfficeCLI(CLI):
+        def do_pingall(self, line):
+            """Ping every host and station with a one-second timeout by default: pingall [seconds]"""
+            timeout = line.strip() or '1'
+            if not timeout.isascii() or not timeout.isdecimal() or int(timeout) < 1:
+                output('Usage: pingall [positive timeout in seconds]\n')
+                return
+
+            addresses = {'h1': SERVER_IP, 'hwan': WAN_IP, 'h_radius': RADIUS_IP, **leases}
+            nodes = net.hosts + net.stations
+            sent = received = 0
+            output('*** Ping: testing ping reachability\n')
+            for source in nodes:
+                output(f'{source.name} -> ')
+                for destination in nodes:
+                    if source is destination:
+                        continue
+                    if destination.name == 'r1':
+                        # Use the router address on the source's own subnet.
+                        subnet = str(addresses[source.name]).rsplit('.', 1)[0]
+                        address = f'{subnet}.1'
+                    else:
+                        address = addresses[destination.name]
+                    result = source.cmd(f'ping -n -c 1 -W {timeout} {address}')
+                    _, replies = net._parsePing(result)
+                    sent += 1
+                    received += replies
+                    output(f'{destination.name} ' if replies else 'X ')
+                output('\n')
+            output(f'*** Results: {100 * (sent - received) // sent}% dropped '
+                   f'({received}/{sent} received)\n')
+
         def do_wifi_xterm(self, line):
             """Open a station xterm with Wi-Fi shortcuts: wifi_xterm sta1"""
             station = self.find_station(line.strip())
@@ -1100,6 +1142,16 @@ def main():
         if ft_aps:
             start_aps(stack, ft_aps, work / 'staff-ft-hostapd.log')
             print(f'[PASS] FT-EAP enabled on {", ".join(ft_config)}')
+        staff_aps = [net.get(name) for name in radius_clients if name != ADMIN_AP]
+        if shared_office:
+            staff_links = [
+                (sta, ap if sta == 'sta6' and args.roam_scenario
+                 else startup_ap(net.get(sta), staff_aps, ap))
+                for sta, ap in staff_links
+            ]
+            guest_aps = [net.get(name) for name in guest_radios]
+            guest_links = [(sta, startup_ap(net.get(sta), guest_aps, ap))
+                           for sta, ap in guest_links]
         viewer = None
         if args.gui:
             from libs.custom_gui import WifiGUI, read_layout
@@ -1159,8 +1211,8 @@ def main():
                     if args.office:
                         protected.append(leases['sta3'])
                     if shared_office:
-                        colocated_staff = next(name for name, staff_ap in staff_links if staff_ap == ap)
-                        protected.append(leases[colocated_staff])
+                        protected.extend(leases[name] for name, staff_ap in staff_links
+                                         if staff_ap == ap and leases[name] not in protected)
                     for destination in (*protected, SERVER_IP, SWITCH_IP):
                         ping(guest, str(destination), allowed=False)
             if args.band_test == 'handoff' or args.roam_scenario:
@@ -1176,7 +1228,6 @@ def main():
                 print('Move a station with random_move <station> or move_to <station> <x> <y>.')
                 print('Use random_walk <staff-station> [legs] [seed] for a multi-leg roaming simulation.')
                 print('Use wifi_xterm <station> for a terminal with Wi-Fi shortcuts.')
-                staff_aps = [net.get(name) for name in radius_clients if name != ADMIN_AP]
                 office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft, accounts)
         if args.roam_only:
             print('[SKIP] full security regression checks were deferred')
