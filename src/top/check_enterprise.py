@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import dataclass, field
 import ipaddress
 import json
 import math
@@ -12,6 +13,7 @@ import pwd
 import random
 import re
 from secrets import token_hex
+import shlex
 import shutil
 import signal
 import subprocess
@@ -31,9 +33,50 @@ ADMIN_STATION = 'sta5'
 ADMIN_IDENTITY = 'admin@example.test'
 SWITCH_IP = '192.168.50.110'
 CLIENT_VLANS = (10, 20, 40)
+SHARED_OFFICE_STATIONS = (
+    ('sta7', '12,7,0', 'ap2'),
+    ('sta8', '25,5,0', 'ap3'),
+    ('sta9', '33,10,0', 'ap3'),
+    ('sta10', '43,19,0', 'ap4'),
+)
+EMPLOYEE_PROFILES = {
+    'sta1': ('Sales', 'Employee'),
+    'sta3': ('HR', 'Employee'),
+    'sta6': ('Operations', 'Manager'),
+    'sta7': ('Sales', 'Manager'),
+    'sta8': ('Operations', 'Employee'),
+    'sta9': ('HR', 'Manager'),
+    'sta10': ('Sales', 'Employee'),
+}
 
 
-def radius_config(work, source, password, secret, ap_ips, admin_password, demo_email_account=False):
+@dataclass(frozen=True)
+class OfficeAccount:
+    identity: str
+    wifi_role: str
+    password: str = field(repr=False)
+    department: str = '—'
+    job_level: str = '—'
+
+def office_accounts(staff_names, demo_email_account=False):
+    accounts = {
+        name: OfficeAccount(f'{name}@example.test', 'staff', token_hex(16),
+                            *EMPLOYEE_PROFILES.get(name, ('Operations', 'Employee')))
+        for name in staff_names
+    }
+    accounts[ADMIN_STATION] = OfficeAccount(ADMIN_IDENTITY, 'admin', token_hex(16))
+    if demo_email_account:
+        accounts['demo'] = OfficeAccount('alice@example.test', 'staff', 'Demo-Wifi-42', 'Sales', 'Employee')
+    return accounts
+
+
+def radius_users(accounts):
+    return ''.join(f'{account.identity} Cleartext-Password := "{account.password}", '
+                   f'Tmp-String-0 := "{account.wifi_role}"\n'
+                   for account in accounts.values())
+
+
+def radius_config(work, source, accounts, secret, ap_ips):
     config = work / 'radius'
     shutil.copytree(source, config, symlinks=True)
     for name in ('mods-enabled', 'sites-enabled'):
@@ -43,11 +86,9 @@ def radius_config(work, source, password, secret, ap_ips, admin_password, demo_e
     (config / 'clients.conf').write_text(
         ''.join(f'client {name} {{\n ipaddr = {ip}\n secret = {secret}\n}}\n'
                 for name, ip in ap_ips.items()))
-    users = f'staff Cleartext-Password := "{password}"\n'
-    users += f'{ADMIN_IDENTITY} Cleartext-Password := "{admin_password}"\n'
-    if demo_email_account:
-        users += 'alice@example.test Cleartext-Password := "Demo-Wifi-42"\n'
-    (config / 'users-pilot').write_text(users)
+    users_file = config / 'users-pilot'
+    users_file.touch(mode=0o600, exist_ok=False)
+    users_file.write_text(radius_users(accounts))
     key, ca = config / 'pilot.key', config / 'pilot.pem'
     run_command(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                  '-days', '1', '-sha256', '-subj', f'/CN={RADIUS_NAME}',
@@ -90,20 +131,23 @@ def radius_config(work, source, password, secret, ap_ips, admin_password, demo_e
 }}
 server pilot-inner {{
     authorize {{
+        files
+        if (!&control:Tmp-String-0) {{
+            reject
+        }}
         if (&outer.request:Called-Station-Id =~ /:Corp-Admin$/) {{
-            if (&User-Name != "{ADMIN_IDENTITY}") {{
+            if (&control:Tmp-String-0 != "admin") {{
                 reject
             }}
         }}
         elsif (&outer.request:Called-Station-Id =~ /:Corp-Staff$/) {{
-            if (&User-Name == "{ADMIN_IDENTITY}") {{
+            if (&control:Tmp-String-0 != "staff") {{
                 reject
             }}
         }}
         else {{
             reject
         }}
-        files
         mschap
         eap
     }}
@@ -180,6 +224,20 @@ def configure_management(bridge, address, stack, radius_client=False):
         stack.callback(run_command, ['ip', 'rule', 'del', *rule], 3)
 
 
+def add_guest_radios(topology):
+    guest_names = {}
+    for ap in tuple(topology['accessPoints']):
+        if ap['name'] == ADMIN_AP:
+            continue
+        name = f'{ap["name"]}g'
+        params = ap['params'].copy()
+        params.update(ssid='Corp-Guest', dpid=f'{0x10 + int(ap["name"][2:]):016x}')
+        topology['accessPoints'].append({'name': name, 'params': params, 'band': ap.get('band', '2.4')})
+        topology['start'][name] = []
+        guest_names[ap['name']] = name
+    return guest_names
+
+
 def prepare_ap(net, name, ap_ip, secret, work, ft_config):
     ap = net.get(name)
     radio = ap.wintfs[0].name
@@ -219,6 +277,7 @@ hw_mode={hw_mode}
 channel={ap.wintfs[0].channel}
 ctrl_interface={control}
 {auth}{ft_config}"""
+    path.touch(mode=0o600, exist_ok=False)
     path.write_text(config)
     return ap, radio, vlan, path, control
 
@@ -232,6 +291,53 @@ def start_aps(stack, aps, log):
         wait_for(process, log, lambda: (control / radio).is_socket()
                  and f'{radio}: AP-ENABLED' in log.read_text(), f'{ap.name} enterprise AP')
         ovs_port(ap.name, radio, vlan)
+
+
+def attach_guest_radios(net, guest_names):
+    radios = {}
+    for ap, guest in guest_names.items():
+        node = net.get(guest)
+        radio = node.wintfs[0]
+        run_command(['ovs-vsctl', '--timeout=3', '--if-exists', 'del-port', guest, radio.name], 4)
+        ovs_port(ap, radio.name, 20)
+        radios[ap] = radio
+    return radios
+
+
+def scan_bssids(scan):
+    return {bssid.lower() for bssid in re.findall(
+        r'^BSS ((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\b', scan, re.MULTILINE | re.IGNORECASE)}
+
+
+def discover_shared_bss(station, ap, interface, ssid, bssid):
+    radio = station.wintfs[0].name
+    frequency = str(round(ap.wintfs[0].freq * 1000))
+    link = ''
+    for _ in range(3):
+        try:
+            scan = run_command(['iw', 'dev', radio, 'scan', 'freq', frequency, 'ssid', ssid],
+                               4, station)
+            if bssid in scan_bssids(scan):
+                return
+            link = ', '.join(sorted(scan_bssids(scan))) or 'no BSSIDs'
+        except (RuntimeError, TimeoutError) as exc:
+            link = str(exc)
+        time.sleep(0.25)
+    state = run_command(['iw', 'dev', interface, 'info'], 3, ap)
+    raise RuntimeError(f'{station.name} could not discover {ssid} at {bssid} on {frequency} MHz '
+                       f'before authentication. Scan returned {link}.\nAP interface:\n{state}')
+
+
+def join_guest(station, ap, guest_radio=None):
+    radio = station.wintfs[0]
+    if guest_radio is None:
+        return ap.wintfs[0].mac.lower()
+    bssid = Path(f'/sys/class/net/{guest_radio.name}/address').read_text().strip().lower()
+    freq = str(round(guest_radio.freq * 1000))
+    run_command(['ip', 'link', 'set', 'dev', radio.name, 'up'], 3, station)
+    discover_shared_bss(station, guest_radio.node, guest_radio.name, 'Corp-Guest', bssid)
+    run_command(['iw', 'dev', radio.name, 'connect', '-w', 'Corp-Guest', freq, bssid], 12, station)
+    return bssid
 
 
 def ft_settings(net, names):
@@ -250,20 +356,24 @@ def ft_settings(net, names):
 
 
 def authenticate(staff, ap, work, ca, password, valid, stack, *,
-                 admin_network=False, identity='staff', ft=False):
+                 identity, admin_network=False, ft=False, shared_staff=False):
     ssid = 'Corp-Admin' if admin_network else 'Corp-Staff'
     ap_interface = ap.wintfs[0].name
     # Read the BSSID after hostapd has configured the live interfaces.
     bssid = Path(f'/sys/class/net/{ap_interface}/address').read_text().strip().lower()
     radio = staff.wintfs[0]
     run_command(['ip', 'link', 'set', 'dev', radio.name, 'up'], 3, staff)
-    label = f'{staff.name}-{"valid" if valid else "invalid"}'
+    if shared_staff:
+        discover_shared_bss(staff, ap, ap_interface, ssid, bssid)
+    label = f'{staff.name}-valid' if valid else f'{staff.name}-invalid-{ap.name}'
     control = work / f'wpa-{label}'
     path = work / f'{label}.conf'
+    path.touch(mode=0o600, exist_ok=False)
     path.write_text(f'''ctrl_interface={control}
 network={{
     ssid="{ssid}"
     bssid={bssid}
+    scan_ssid={int(shared_staff)}
     key_mgmt={"FT-EAP" if ft else "WPA-EAP"}
     proto=RSN
     eap=PEAP
@@ -436,6 +546,16 @@ def walk_positions(start, end, seed):
                     for a, b, direction in zip(start, end, lateral))
 
 
+def random_walk_targets(aps, legs, rng):
+    """Sample near different APs to exercise more than one coverage area."""
+    previous = None
+    for _ in range(legs):
+        candidates = [ap for ap in aps if ap is not previous] or aps
+        previous = rng.choice(candidates)
+        x, y, _ = previous.position
+        yield previous.name, x + rng.uniform(-2, 2), y + rng.uniform(-2, 2), rng.getrandbits(32)
+
+
 def modeled_signals(station, aps):
     radio = station.wintfs[0]
     signals = {}
@@ -506,11 +626,49 @@ def move_staff_link(station, target, work, lease, process, ft):
     return (completed_at - requested_at) * 1000
 
 
-def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft):
+def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft, accounts):
     from mininet.log import output
+    from mininet.term import makeTerm
     from mn_wifi.cli import CLI
 
     class OfficeCLI(CLI):
+        def do_wifi_xterm(self, line):
+            """Open a station xterm with Wi-Fi shortcuts: wifi_xterm sta1"""
+            station = self.find_station(line.strip())
+            if station is None:
+                output('Usage: wifi_xterm <station>\n')
+                return
+            interface = station.wintfs[0].name
+            rcfile = work / f'{station.name}-xterm.bashrc'
+            if station.name in accounts:
+                control = work / f'wpa-{station.name}-valid'
+                client = shlex.join(['wpa_cli', '-p', str(control), '-i', interface])
+                shell = (f'wifi() {{ {client} "$@"; }}\n'
+                         'status() { wifi status; }\n'
+                         "printf '%s\\n' 'Use status for Wi-Fi state or wifi for the supplicant prompt.'\n")
+            else:
+                link = shlex.join(['iw', 'dev', interface, 'link'])
+                shell = (f'status() {{ {link}; }}\n'
+                         "printf '%s\\n' 'Use status for the current guest Wi-Fi link.'\n")
+            rcfile.write_text(shell)
+            self.mn.terms += makeTerm(station, title='Office Wi-Fi',
+                                      cmd=shlex.join(['bash', '--rcfile', str(rcfile), '-i']))
+
+        def do_accounts(self, line):
+            """Show the simulated office accounts and their group memberships."""
+            if line.strip():
+                output('Usage: accounts\n')
+                return
+            output(f'{"Station":<10} {"Identity":<26} {"Department":<12} {"Job level":<12} Wi-Fi role\n')
+            for name in sorted({sta.name for sta in net.stations} | accounts.keys(),
+                               key=lambda name: int(name[3:]) if name.startswith('sta') else math.inf):
+                account = accounts.get(name)
+                if account:
+                    output(f'{name:<10} {account.identity:<26} {account.department:<12} '
+                           f'{account.job_level:<12} {account.wifi_role}\n')
+                else:
+                    output(f'{name:<10} {"—":<26} {"—":<12} {"—":<12} guest\n')
+
         def do_random_move(self, line):
             """Move a station smoothly to a random office position: random_move sta1"""
             station = self.find_station(line.strip())
@@ -521,6 +679,30 @@ def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft):
             rng = random.SystemRandom()
             self.move_station(station, rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys)),
                               seed=rng.getrandbits(32))
+
+        def do_random_walk(self, line):
+            """Walk a staff station through random AP coverage areas: random_walk sta6 [legs] [seed]"""
+            parts = line.split()
+            if not 1 <= len(parts) <= 3 or parts[0] not in staff_processes:
+                output('Usage: random_walk <staff-station> [legs] [seed]\n')
+                return
+            try:
+                legs = int(parts[1]) if len(parts) >= 2 else 6
+                seed = int(parts[2]) if len(parts) == 3 else random.SystemRandom().getrandbits(32)
+                if not 1 <= legs <= 20:
+                    raise ValueError
+            except ValueError:
+                output('Legs must be an integer from 1 to 20, and the seed must be an integer.\n')
+                return
+            station = self.find_station(parts[0])
+            output(f'{station.name}: random walk, {legs} legs, seed {seed}\n')
+            for leg, (area, x, y, bend_seed) in enumerate(
+                    random_walk_targets(staff_aps, legs, random.Random(seed)), 1):
+                output(f'Leg {leg}/{legs}: walking toward the {area} area\n')
+                if not self.move_station(station, x, y, seed=bend_seed):
+                    output(f'{station.name}: walk stopped on leg {leg}/{legs}\n')
+                    return
+            output(f'{station.name}: completed {legs} legs\n')
 
         def do_move_to(self, line):
             """Walk to a chosen position with the roaming policy: move_to sta1 9 18"""
@@ -562,7 +744,7 @@ def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft):
                 if current is None:
                     output(f'{name}: no active staff link at waypoint {frame // 10}\n')
                     viewer.show_roam(name, f'{name} has no active staff link')
-                    return
+                    return False
                 signals = modeled_signals(station, staff_aps)
                 selected = position_candidate(current, signals)
                 readings = ', '.join(f'{ap}={signal:.0f} dBm' for ap, (signal, _) in signals.items())
@@ -577,18 +759,19 @@ def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft):
                     except (OSError, RuntimeError, TimeoutError) as exc:
                         output(f'{name}: {exc}\n')
                         viewer.show_roam(name, f'{name} handoff to {selected} failed')
-                        return
+                        return False
                     output(f'{name}: {"FT-EAP" if ft else "WPA-EAP"} {current} -> {selected}, '
                            f'channel {target.wintfs[0].channel}, {elapsed:.1f} ms, IP retained\n')
                     current = selected
             association = f' | connected to {current}' if current else ''
             viewer.show_roam(name, f'{name} reached ({destination[0]:.1f}, {destination[1]:.1f}){association}')
+            return True
 
     OfficeCLI(net)
 
 
 def walk_for_roam(net, station, source, destination, prefer_5ghz, viewer=None, seed=None):
-    aps = net.get('ap1', 'ap4', STAFF_5GHZ_AP)
+    aps = [ap for ap in net.aps if ap.wintfs[0].ssid == 'Corp-Staff']
     start = tuple(station.position)
     end = tuple(map(float, destination.split(',')))
     print(f'[ROAM] walk seed: {seed}', flush=True)
@@ -789,7 +972,9 @@ def main():
         parser.error('--roam-scenario requires --office and cannot be combined with --band-test')
     dual_band = args.band_test in ('split', 'handoff') or (args.office and not args.band_test)
     second_staff = dual_band or args.band_test == '2.4-only'
-    staff_slots = 100 - (2 if args.office else 1) - int(second_staff)
+    shared_office = args.office and not args.band_test and args.roam_policy != 'directed'
+    office_staff = SHARED_OFFICE_STATIONS if shared_office else ()
+    staff_slots = 100 - (2 if args.office else 1) - int(second_staff) - len(office_staff)
     if not 0 <= args.extra_staff <= staff_slots:
         parser.error('--extra-staff exceeds the staff DHCP pool or is negative')
     for tool in ('ovs-vsctl', 'ip', 'iw', 'iptables', 'sysctl', 'ping', 'ss', 'openssl',
@@ -827,8 +1012,13 @@ def main():
         topology['accessPoints'].append({'name': STAFF_5GHZ_AP, 'params': params, 'band': '5'})
         topology['start'][STAFF_5GHZ_AP] = []
         topology['links'].append({'type': 'wired', 'node1': STAFF_5GHZ_AP, 'node2': 's1'})
-        if args.office and not args.band_test and args.roam_policy != 'directed':
-            topology['accessPoints'][0]['params']['position'] = '13,19,0'
+    if shared_office:
+        # Cover the open area west of the office partition while keeping ap6
+        # in the northwest and ap2 in the southwest.
+        topology['accessPoints'][0]['params']['position'] = '17,18,0'
+        for ap in topology['accessPoints']:
+            if ap['name'] != ADMIN_AP:
+                ap['params']['ssid'] = 'Corp-Staff'
     if args.office and not args.band_test:
         # This plan had the lowest observed packet loss in the fixed-plan runs.
         for ap in topology['accessPoints'][:4]:
@@ -839,7 +1029,10 @@ def main():
         })
         starts_on_5ghz = dual_band and args.band_test != 'handoff' and not args.roam_scenario
         staff_links.append(('sta6', STAFF_5GHZ_AP if starts_on_5ghz else 'ap1'))
-    first_extra = 7 if second_staff else 6
+    for name, position, ap in office_staff:
+        topology['stations'].append({'name': name, 'params': {'position': position, 'wlans': 1}})
+        staff_links.append((name, ap))
+    first_extra = (7 if second_staff else 6) + len(office_staff)
     for index in range(args.extra_staff):
         name = f'sta{index + first_extra}'
         position = f'{10 + index % 10 / 4},{16 + index // 10 / 4},0'
@@ -860,6 +1053,8 @@ def main():
         radius_clients[STAFF_5GHZ_AP] = ap_ips[STAFF_5GHZ_AP]
     ap_trunks = {ap: '20,50' for ap in ap_ips}
     ap_trunks.update({ap: '10,50' for ap in radius_clients})
+    if shared_office:
+        ap_trunks.update({ap: '10,20,50' for ap in ap_ips if ap != ADMIN_AP})
     ap_trunks[ADMIN_AP] = '40,50'
     topology['hosts'].append({'name': 'h_radius', 'params': {
         'ip': f'{RADIUS_IP}/24', 'defaultRoute': 'via 192.168.30.1',
@@ -867,12 +1062,13 @@ def main():
     topology['links'].append({'type': 'wired', 'node1': 'h_radius', 'node2': 's1'})
     topology['links'] = [link for link in topology['links']
                          if link['type'] != 'wifi' or link['node2'] not in radius_clients]
-    password, admin_password, secret = token_hex(16), token_hex(16), token_hex(24)
+    guest_names = add_guest_radios(topology) if shared_office else {}
+    accounts = office_accounts((sta for sta, _ in staff_links), args.demo_email_account)
+    admin_account = accounts[ADMIN_STATION]
+    secret = token_hex(24)
     with TemporaryDirectory(prefix='office-enterprise-') as tmp, ExitStack() as stack:
         work = Path(tmp)
-        config, ca = radius_config(work, args.radius_config, password, secret, radius_clients,
-                                   admin_password,
-                                   demo_email_account=args.demo_email_account)
+        config, ca = radius_config(work, args.radius_config, accounts, secret, radius_clients)
         for ap in topology['accessPoints']:
             if ap['name'] in radius_clients:
                 ap['params']['hostapd_flags'] = f'-P {work / ("initial-" + ap["name"] + ".pid")}'
@@ -884,6 +1080,7 @@ def main():
             configure_management(name, ip, stack, radius_client=name in radius_clients)
             if name not in radius_clients:
                 ovs_port(name, net.get(name).wintfs[0].name, 20)
+        guest_radios = attach_guest_radios(net, guest_names)
         configure_management('s1', SWITCH_IP, stack)
         hook = start_dhcp(net.get('r1'), work, stack)
         command = ['freeradius', '-d', str(config)]
@@ -913,10 +1110,12 @@ def main():
                 for group, kind in (('accessPoints', 'ap'), ('stations', 'sta'),
                                     ('hosts', 'host'), ('switches', 'switch'))
                 for node in topology[group] if node['params'].get('position')
+                and node['name'] not in guest_names.values()
             }
             layout['devices'].update(h_radius=('host', (40, 8.2, 0)), hwan=('host', (55, 5, 0)))
             viewer = WifiGUI(net, refresh=0.1 if position_policy else 0.3, title='Office Wi-Fi | WPA2-Enterprise and VLANs',
-                             allow_move=False, exit_on_close=False)
+                             allow_move=False, exit_on_close=False,
+                             hidden_nodes=guest_names.values())
             viewer.load_layout(layout)
             stack.callback(viewer.stop)
             viewer.start()
@@ -926,13 +1125,15 @@ def main():
             staff_processes = {}
             for sta, ap in staff_links:
                 staff = net.get(sta)
+                account = accounts[sta]
                 staff_processes[sta] = authenticate(
-                    staff, net.get(ap), work, ca, password, valid=True, stack=clients,
-                    ft=ft and (sta == 'sta6' or args.gui))
+                    staff, net.get(ap), work, ca, account.password, valid=True, stack=clients,
+                    identity=account.identity, ft=ft and (sta == 'sta6' or args.gui),
+                    shared_staff=shared_office)
                 acquire_lease(staff, 10, work, hook, clients, leases)
                 ping(staff, SERVER_IP, allowed=True)
-            authenticate(admin, net.get(ADMIN_AP), work, ca, admin_password, valid=True,
-                         stack=clients, admin_network=True, identity=ADMIN_IDENTITY)
+            authenticate(admin, net.get(ADMIN_AP), work, ca, admin_account.password, valid=True,
+                         stack=clients, admin_network=True, identity=admin_account.identity)
             acquire_lease(admin, 40, work, hook, clients, leases)
             ping(admin, SWITCH_IP, allowed=True)
             if not args.roam_only:
@@ -941,17 +1142,25 @@ def main():
                 ping(net.get('sta1'), SWITCH_IP, allowed=False)
             for sta, ap in guest_links:
                 guest = net.get(sta)
+                guest_ap = net.get(ap)
+                expected_bssid = join_guest(guest, guest_ap, guest_radios.get(ap))
                 acquire_lease(guest, 20, work, hook, clients, leases)
                 ping(guest, WAN_IP, allowed=True)
                 radio = guest.wintfs[0].name
                 observed = connected_bssid(run_command(['iw', 'dev', radio, 'link'], 3, guest))
-                if observed != net.get(ap).wintfs[0].mac.lower():
+                if observed != expected_bssid:
                     raise RuntimeError(f'{sta} did not join its assigned AP {ap}')
-                _record_wifi_association(guest.wintfs[0], net.get(ap).wintfs[0])
+                _record_wifi_association(guest.wintfs[0], guest_ap.wintfs[0])
+                guest.wintfs[0].ssid = 'Corp-Guest'
+                if shared_office:
+                    print(f'[PASS] {sta} joined Corp-Guest on {ap} via {guest_radios[ap].name}')
                 if not args.roam_only:
                     protected = [leases[name] for name in ('sta1', ADMIN_STATION)]
                     if args.office:
                         protected.append(leases['sta3'])
+                    if shared_office:
+                        colocated_staff = next(name for name, staff_ap in staff_links if staff_ap == ap)
+                        protected.append(leases[colocated_staff])
                     for destination in (*protected, SERVER_IP, SWITCH_IP):
                         ping(guest, str(destination), allowed=False)
             if args.band_test == 'handoff' or args.roam_scenario:
@@ -965,21 +1174,24 @@ def main():
                 else:
                     print('Inspect the active DHCP leases. Type exit to run the credential rejection checks.')
                 print('Move a station with random_move <station> or move_to <station> <x> <y>.')
+                print('Use random_walk <staff-station> [legs] [seed] for a multi-leg roaming simulation.')
+                print('Use wifi_xterm <station> for a terminal with Wi-Fi shortcuts.')
                 staff_aps = [net.get(name) for name in radius_clients if name != ADMIN_AP]
-                office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft)
+                office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft, accounts)
         if args.roam_only:
             print('[SKIP] full security regression checks were deferred')
             return
         for sta, ap in staff_links:
             with ExitStack() as rejection:
                 authenticate(net.get(sta), net.get(ap), work, ca, token_hex(16),
-                             valid=False, stack=rejection)
+                             valid=False, stack=rejection, identity=accounts[sta].identity)
+        employee = accounts['sta1']
         with ExitStack() as rejection:
-            authenticate(admin, net.get(ADMIN_AP), work, ca, password, valid=False,
-                         stack=rejection, admin_network=True)
+            authenticate(net.get('sta1'), net.get(ADMIN_AP), work, ca, employee.password,
+                         valid=False, stack=rejection, admin_network=True, identity=employee.identity)
         with ExitStack() as rejection:
-            authenticate(net.get('sta1'), net.get('ap1'), work, ca, admin_password,
-                         valid=False, stack=rejection, identity=ADMIN_IDENTITY)
+            authenticate(admin, net.get('ap1'), work, ca, admin_account.password,
+                         valid=False, stack=rejection, identity=admin_account.identity)
 
 
 if __name__ == '__main__':
