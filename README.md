@@ -1,23 +1,38 @@
-# Projet wifi intelligent 
+# Projet Wi-Fi intelligent
 
-An intelligent Wi-Fi project in a startup model environment that will use multiple protocols and measurement emulation to calculate and determine the optimized locations for each device during their routine.
+A Mininet-WiFi enterprise office lab for testing coverage, capacity, VLAN
+segmentation, and roaming. The office demo includes WPA2-Enterprise with
+FreeRADIUS, DHCP, a routed firewall, a simulated WAN, and a floor-plan viewer.
 
-## Features :
+## Current status
 
-* A simulation of devices and routines + daynight cycle
-* A database to include the sign in informations of each device
-* Multi-program intercommunication API
-* AI models trained to predict bad service and traffic times.
+- **Enterprise network.** Live runs verified Staff, Guest, and Admin access
+  rules, cross-band Staff roaming, and Staff ↔ Guest network switching.
+- **Measurements.** The office survey records coverage and capacity. A separate
+  collector measures matched AP choices under controlled Staff traffic.
+- **ML steering pilot.** A scikit-learn decision tree steers `sta1` between
+  `ap1` and `ap6` during movement. On 30 saved holdout pairs, its choices
+  produced 3 poor-service outcomes versus 11 for strongest signal and 5 for
+  always choosing `ap6`. These are offline results for this AP pair. Live
+  model-driven handoff verification and office-wide validation are pending.
 
-## Requirements :
+Read the [critical project assessment](docs/PROJECT_ASSESSMENT.md) for the
+evidence, collection costs, and work needed to validate office-wide steering.
 
-* Ubuntu (Preferably LTS) with a valid `mac80211_hwsim ` module.
-* Python 3.8+
+## Setup
 
-## Installation :
+Run on a Linux host with Mininet-WiFi, Open vSwitch, `mac80211_hwsim`, Python 3,
+and administrative access for Mininet. The enterprise demo also uses FreeRADIUS
+3.x, hostapd, wpa_supplicant, dnsmasq, and BusyBox with `udhcpc`. TCP collection
+requires `iperf3`. Training requires scikit-learn in the training environment.
+The live CLI loads exported JSON rules.
 
-1. Open your terminal and type ; `git clone https://github.com/flimple/wifi-intelligent-mininet`
-2. Then use `./install_deps.sh` inside your installed folder to check the installation of requirements and dependencies.
+Clone the repository and inspect [install_deps.sh](install_deps.sh) for the
+base Mininet-WiFi setup. From the repository root, run the unit tests with:
+
+```sh
+python3 -m unittest discover -s tests
+```
 
 ## Office Wi-Fi demo
 
