@@ -4,7 +4,7 @@ Updated 2026-11-27.
 
 The enterprise office now supports dual-band staff access, live 802.11r handoffs, and position-driven roaming in the viewer. The fixed benchmark remains available for matched WPA-EAP and FT-EAP comparisons.
 
-- Staff use VLAN 10, guests use VLAN 20, and the dedicated `Corp-Admin` SSID on `ap5` uses VLAN 40. Interactive runs place `ap1` and `ap6` five metres apart. The viewer separates co-located radio icons in the fixed benchmark layout.
+- Staff use VLAN 10, guests use VLAN 20, and the dedicated `Corp-Admin` SSID on `ap5` uses VLAN 40. Interactive runs put `ap1` near the central office area and keep `ap6` in the northwest. The viewer separates co-located radio icons in the fixed benchmark layout.
 - The interactive demo animates the moving station and shows candidate signal strengths and the verified association. `random_move` and `move_to` apply the staff roaming policy during a walk. `--roam-only` provisions all clients and defers the full security regression.
 - The live directed pilot passed all 20 runs, including FT on both paths. The live across-office position scenario also passed before the AP placement change. Interactive return handoffs and the new AP placement still need live verification.
 
@@ -55,13 +55,34 @@ sudo python3 src/top/check_enterprise.py --office --gui --extra-staff 2 --demo-e
 
 | VLAN | Subnet | Office assignment |
 | --- | --- | --- |
-| 10 | `192.168.10.0/24` | `Corp-Staff` on `ap1`, `ap4`, and the full-office 5 GHz radio `ap6`, with DHCP |
-| 20 | `192.168.20.0/24` | `Corp-Guest` on `ap2` and `ap3`, with DHCP and simulated WAN access |
+| 10 | `192.168.10.0/24` | `Corp-Staff` at the five shared office AP locations, with DHCP |
+| 20 | `192.168.20.0/24` | `Corp-Guest` on a separate guest radio at the same five AP locations, with DHCP and simulated WAN access |
 | 30 | `192.168.30.0/24` | Wired application and RADIUS servers with fixed addresses |
 | 40 | `192.168.40.0/24` | `Corp-Admin` on the dedicated `ap5`, with DHCP and management access |
 | 50 | `192.168.50.0/24` | Fixed AP management addresses `.101`–`.106` in the full office and switch management address `.110` |
 
 `r1` supplies addresses `.100`–`.199` on the three client VLANs, each with a `.1` gateway. `sta5` uses the generated `admin@example.test` credentials automatically. With `--demo-email-account`, Alice remains a staff account. At the Mininet prompt, `sta1 ip -4 address` shows a staff lease, `sta5 ping -c 2 192.168.50.110` checks admin access, and `sta2 ping -c 2 192.168.30.10` should show guest isolation. Type `exit` to run the bad-password and cross-role rejection checks.
+
+## Full office layout and accounts
+
+The full office starts ten stations by default. `ap1` covers the area west of the central office partition from (17, 18). `ap6` remains at (8, 19) on 5 GHz. The fixed benchmark and band comparisons retain their original layout and station counts.
+
+`ap1`, `ap2`, `ap3`, `ap4`, and `ap6` serve both `Corp-Staff` and `Corp-Guest`. In the emulator, each office AP uses a staff radio and a co-located guest radio on the same OVS bridge. The radios use separate BSSIDs and bridge access ports on VLANs 10 and 20 respectively. `ap5` serves the dedicated `Corp-Admin` SSID. When FT is enabled, the five staff BSSIDs share the same mobility domain. Full access checks include a guest trying to reach a staff station served at the same AP location.
+
+| Station | Department | Job level | Wi-Fi role |
+| --- | --- | --- | --- |
+| `sta1` | Sales | Employee | Staff |
+| `sta2` | — | — | Guest |
+| `sta3` | HR | Employee | Staff |
+| `sta4` | — | — | Guest |
+| `sta5` | — | — | Network admin |
+| `sta6` | Operations | Manager | Staff |
+| `sta7` | Sales | Manager | Staff |
+| `sta8` | Operations | Employee | Staff |
+| `sta9` | HR | Manager | Staff |
+| `sta10` | Sales | Employee | Staff |
+
+At the Mininet prompt, `accounts` shows identities, departments, job levels, and Wi-Fi roles. Use `wifi_xterm sta1` to open a station shell where `status` reports its Wi-Fi state and `wifi` opens its supplicant console. Guest shells expose `status` through `iw`. Staff authenticate with unique identities such as `sta1@example.test` and fresh per-run passwords stored in temporary authentication files. FreeRADIUS checks the Wi-Fi role for SSID authorization. Department and job level are directory fields for later application access rules. The full regression tests the wrong SSID in each direction with valid credentials.
 
 ## How smart channel selection will work
 
@@ -94,7 +115,7 @@ The wall-aware experiments used `wmediumd` SNR mode. Their measurements validate
 
 ## Full-office dual-band and roaming scenarios
 
-The interactive enterprise office places `ap1` at (13, 19) and `ap6` at (8, 19) on channel 36. The directed and band benchmarks keep the original co-located placement for comparability. Both radios serve `Corp-Staff` on VLAN 10. In a normal office run `sta1` starts on `ap1` and `sta6` starts on `ap6`. The original four office APs use channel 1 in this run because the fixed-plan comparison observed the fewest missed pings with that assignment. The benchmark used `wmediumd` interference mode and the enterprise office uses its existing wireless model. The dedicated `Corp-Admin` radio keeps channel 6.
+The interactive enterprise office places `ap1` at (17, 18) and `ap6` at (8, 19) on channel 36. The directed and band benchmarks keep the original co-located placement for comparability. Both radios serve `Corp-Staff` on VLAN 10. In a normal office run `sta1` starts on `ap1` and `sta6` starts on `ap6`. The original four office APs use channel 1 in this run because the fixed-plan comparison observed the fewest missed pings with that assignment. The benchmark used `wmediumd` interference mode and the enterprise office uses its existing wireless model. The dedicated `Corp-Admin` radio keeps channel 6.
 
 ```bash
 sudo python3 src/top/check_enterprise.py --office --gui
@@ -132,6 +153,10 @@ Position-driven roaming is the default for `--roam-scenario`. The station moves 
 
 The position policy picks the target. The open-source supplicant executes the handoff using `wpa_cli roam` and FT-EAP by default. The test verifies the resulting BSSID and frequency, IP retention, traffic recovery, and FT evidence. Each AP keeps its configured channel. A roam changes the client channel when the target uses a different one. `--roam-only` brings staff, guest, and admin clients online on their assigned VLANs and defers the full security regression. The existing viewer displays the run. Editing and saving the route in the topology editor is a later step. At the Mininet prompt, use `random_move sta1` (or another station name) to animate that station to a randomly selected floor position. During a staff move, the command recalculates modeled RSSI and applies the same 5 dB hysteresis as the across-office walk. It can perform multiple handoffs along the move and confirms the target channel, retained address, and reachability after each. Staff use FT-EAP when the demo runs in FT mode. To reproduce a return to the ap1 area, start across-office and run `move_to sta6 14 19` at the prompt. The command reports both ends of every handoff. Guest and admin moves do not use the staff roaming policy.
 
+### Watch a random multi-leg walk
+
+At the Mininet prompt, run `random_walk sta6 6`. Each leg walks toward a randomly selected staff coverage area, with consecutive legs targeting different areas where possible. The route chooses destinations and the signal policy chooses whether to stay or roam. The viewer shows the active link and modeled candidate strengths, and the terminal records each confirmed AP transition, channel, reassociation time, and retained IP. Use a seed such as `random_walk sta6 6 42` to replay the destinations and curves from the same starting position. The walk stops if link verification fails.
+
 ## Repeatable roaming benchmark
 
 Start with one pair on each path to verify the new timing output, then collect five pairs per path for a pilot comparison. Use a fresh output directory for each run.
@@ -161,6 +186,6 @@ The worst cross-band reply gap was 1,215 ms with FT and 1,214 ms with WPA-EAP. T
 1. Verify live interactive return handoffs with the new AP placement. Then integrate and verify 802.11k and 802.11v.
 2. Test the classifier on new positions and load levels. Use complete runs or scenarios as evaluation groups.
 3. Compare the channel-selection policy with the fixed plan across repeated runs and summarize coverage, capacity, segmentation, and before-and-after performance.
-4. Add unique employee identities and role memberships in the RADIUS-backed directory. Expand the employee and guest SSIDs across office APs, then verify access retention while roaming. The current demo retains the dedicated admin SSID and the verified WPA2-Enterprise configuration.
+4. Verify the shared employee and guest SSIDs, per-station accounts, and cross-role rejections live. Add department-specific application permissions and verify that roaming preserves them. The current demo retains the dedicated admin SSID and the verified WPA2-Enterprise configuration.
 
 See the [office blueprint](office_wi_fi_mininet_wifi_topology_blueprint.md) and [Mininet-WiFi command guide](MININET_WIFI_COMMANDS.md).

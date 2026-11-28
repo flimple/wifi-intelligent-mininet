@@ -60,8 +60,19 @@ def configure_policy(net, radius=None, ap_trunks=None):
     vlans = (10, 20, 30, 40, 50) if enterprise else (10, 20, 30)
     command = ['ovs-vsctl', '--timeout=3']
     access = [(ap, 10 if ap.name in ('ap1', 'ap4') else 20) for ap in net.aps]
+
+    def uplink_port(peer):
+        links = s1.connectionsTo(peer)
+        if not links:
+            raise RuntimeError(f'{peer.name} has no direct wired link to {s1.name}')
+        return links[0][0].name
+
     for peer, vlan in [*access, (h1, 30)]:
-        port = s1.connectionsTo(peer)[0][0].name
+        # Companion guest radios attach to the parent AP bridge, not to s1.
+        if (enterprise and peer is not h1 and peer.name not in ap_trunks
+                and not s1.connectionsTo(peer)):
+            continue
+        port = uplink_port(peer)
         if enterprise and peer.name in ap_trunks:
             command += ['--', 'set', 'Port', port, 'vlan_mode=trunk',
                         f'trunks={ap_trunks[peer.name]}']
@@ -70,9 +81,9 @@ def configure_policy(net, radius=None, ap_trunks=None):
         else:
             command += ['--', 'set', 'Port', port, 'vlan_mode=access', f'tag={vlan}']
     if radius is not None:
-        port = s1.connectionsTo(radius)[0][0].name
+        port = uplink_port(radius)
         command += ['--', 'set', 'Port', port, 'vlan_mode=access', 'tag=30']
-    port = s1.connectionsTo(router)[0][0].name
+    port = uplink_port(router)
     command += ['--', 'set', 'Port', port, 'vlan_mode=trunk', 'trunks=' + ','.join(map(str, vlans))]
     run_command(command, 4)
 

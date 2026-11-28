@@ -745,8 +745,9 @@ class WifiGUI(object):
 
     def __init__(self, net, refresh=0.3, size=(1100, 780),
                  title='Mininet-WiFi 3D View', allow_move=True, theme=None,
-                 exit_on_close=True):
+                 exit_on_close=True, hidden_nodes=()):
         self.net = net
+        self.hidden_nodes = set(hidden_nodes)
         self.exit_on_close = exit_on_close
         self._exiting = False
         self.closed = threading.Event()      # set when the window is gone
@@ -797,7 +798,7 @@ class WifiGUI(object):
                 ours.update(n.name for n in getattr(self.net, attr, None)
                             or [])
             missing = sorted(set(devices) - ours)
-            extra = sorted(ours - set(devices))
+            extra = sorted(ours - set(devices) - self.hidden_nodes)
             if missing:
                 warnings.append('In the file but not in your net: ' +
                                 ', '.join(missing))
@@ -837,6 +838,9 @@ class WifiGUI(object):
 
     def _data(self):
         data = snapshot(self.net, self.overrides, self.fallback)
+        if self.hidden_nodes:
+            data['nodes'] = [node for node in data['nodes'] if node['name'] not in self.hidden_nodes]
+            data['links'] = [link for link in data['links'] if self.hidden_nodes.isdisjoint(link[:2])]
         if self.roam:
             data['roam'] = self.roam
         try:
