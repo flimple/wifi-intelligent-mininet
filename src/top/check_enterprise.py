@@ -661,18 +661,23 @@ def office_cli(net, viewer, work, leases, staff_processes, staff_aps, ft, accoun
                         continue
                     if destination.name == 'r1':
                         # Use the router address on the source's own subnet.
-                        subnet = str(addresses[source.name]).rsplit('.', 1)[0]
-                        address = f'{subnet}.1'
+                        own = addresses.get(source.name)
+                        address = f'{str(own).rsplit(".", 1)[0]}.1' if own else None
                     else:
-                        address = addresses[destination.name]
+                        address = addresses.get(destination.name)
+                    if address is None:
+                        # No address (e.g. a client whose lease failed).
+                        output('? ')
+                        continue
                     result = source.cmd(f'ping -n -c 1 -W {timeout} {address}')
                     _, replies = net._parsePing(result)
                     sent += 1
                     received += replies
                     output(f'{destination.name} ' if replies else 'X ')
                 output('\n')
-            output(f'*** Results: {100 * (sent - received) // sent}% dropped '
-                   f'({received}/{sent} received)\n')
+            dropped = 100 * (sent - received) // sent if sent else 0
+            output(f'*** Results: {dropped}% dropped ({received}/{sent} received)'
+                   f'; ? = no address to test\n')
 
         def do_wifi_xterm(self, line):
             """Open a station xterm with Wi-Fi shortcuts: wifi_xterm sta1"""

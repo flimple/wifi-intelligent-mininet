@@ -1,0 +1,1377 @@
+"""Shared UI toolkit for the editor (custom_edit.py) and the viewer
+(custom_gui.py): themes (light / dark), Word-like collapsible ribbon,
+git-graph device tree, picture adjustments, device icons and small drawing
+helpers. Tkinter and Pillow are imported only inside the functions that
+need them, so importing this module never requires a display.
+"""
+import json
+import math
+import os
+import time
+
+try:
+    from .fsutil import match_owner, makedirs_owned
+except ImportError:
+    from fsutil import match_owner, makedirs_owned
+
+
+THEMES = {
+    'light': {
+        'bg': '#f6f6f3', 'grid': '#dedfd9', 'grid_major': '#c9cbc3',
+        'axis': '#8a8b85', 'text': '#26272a', 'muted': '#6d6e69',
+        'ap': '#2563c9', 'ap_fill': '#e1eafa', 'ap_ring': '#7fa3e3',
+        'sta': '#e0761a', 'sta_ring': '#eaa66a', 'car': '#b9461a',
+        'ctrl': '#7b3fc4', 'switch': '#4a4d55', 'host': '#6b6e74',
+        'rf': '#16a05a', 'rf_glow': '#cdebd9', 'rf_bad': '#cc3a2f',
+        'wired': '#4a4d55', 'control': '#7b3fc4', 'peer': '#0f9b8e',
+        'shadow': '#d4d5cf', 'select': '#111111', 'warn': '#b3261e',
+        'tip_bg': '#26272a', 'tip_fg': '#ffffff', 'bar': '#ebebe7',
+        'halo': '#a9c1ee', 'bad_entry': '#fbe3e0', 'btn': 'white',
+        'tabs': '#dcdcd6', 'x': '#c0392b', 'y': '#1e8449', 'z': '#2457a6',
+        'pkt_wifi': '#11a85a', 'pkt_wired': '#2563c9', 'pkt_peer': '#0f9b8e',
+        'wall': '#b4583d', 'outline': 'white',
+    },
+    'dark': {
+        'bg': '#1d1e21', 'grid': '#2c2e33', 'grid_major': '#3a3d43',
+        'axis': '#7e818a', 'text': '#e4e4e0', 'muted': '#9a9ca3',
+        'ap': '#4f86f0', 'ap_fill': '#1c2740', 'ap_ring': '#335a9e',
+        'sta': '#f28c3a', 'sta_ring': '#8a5226', 'car': '#e0602a',
+        'ctrl': '#9a63e0', 'switch': '#a3a7b0', 'host': '#8e9299',
+        'rf': '#2ec472', 'rf_glow': '#1c3b2b', 'rf_bad': '#ff5a4d',
+        'wired': '#a3a7b0', 'control': '#9a63e0', 'peer': '#2ec4a0',
+        'shadow': '#2a2b2f', 'select': '#f2f2f2', 'warn': '#ff6b5e',
+        'tip_bg': '#eeeeea', 'tip_fg': '#1d1e21', 'bar': '#26282c',
+        'halo': '#3d5a8f', 'bad_entry': '#5b2b2b', 'btn': '#34373d',
+        'tabs': '#18191c', 'x': '#e05a4a', 'y': '#3cbf6a', 'z': '#5a8de0',
+        'pkt_wifi': '#3ee08a', 'pkt_wired': '#6fa0ff', 'pkt_peer': '#3ee0c0',
+        'wall': '#c96a4f', 'outline': '#1d1e21',
+    },
+}
+
+
+C = dict(THEMES['light'])
+
+
+_BG_KEYS = ('bg', 'bar', 'btn', 'tabs', 'grid', 'grid_major', 'ap', 'ap_ring',
+            'halo', 'bad_entry', 'select', 'tip_bg', 'axis')
+
+
+_FG_KEYS = ('text', 'muted', 'warn', 'ap', 'tip_fg')
+
+
+_BG_OPTS = ('background', 'activebackground', 'highlightbackground',
+            'troughcolor', 'selectcolor', 'disabledbackground',
+            'readonlybackground', 'selectbackground')
+
+
+_FG_OPTS = ('foreground', 'activeforeground', 'insertbackground',
+            'disabledforeground', 'highlightcolor', 'selectforeground')
+
+
+PREFS_PATH = os.path.expanduser('~/.config/mininet_custom_ui.json')
+
+
+def load_prefs():
+    try:
+        with open(PREFS_PATH) as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def save_prefs(**kw):
+    p = load_prefs()
+    p.update(kw)
+    try:
+        makedirs_owned(os.path.dirname(PREFS_PATH))
+        with open(PREFS_PATH, 'w') as fh:
+            json.dump(p, fh, indent=2)
+        match_owner(PREFS_PATH)
+    except Exception:
+        pass
+
+
+def _norm_col(root, c):
+    try:
+        r, g, b = root.winfo_rgb(c)
+        return '#%02x%02x%02x' % (r // 256, g // 256, b // 256)
+    except Exception:
+        return str(c).lower()
+
+
+def style_ttk(root):
+    """ttk widgets (comboboxes) follow the palette."""
+    from tkinter import ttk
+    st = ttk.Style(root)
+    try:
+        st.theme_use('clam')
+    except Exception:
+        pass
+    st.configure('TCombobox', fieldbackground=C['btn'], background=C['bar'],
+                 foreground=C['text'], arrowcolor=C['text'],
+                 bordercolor=C['grid_major'], lightcolor=C['bar'],
+                 darkcolor=C['bar'], selectbackground=C['ap'],
+                 selectforeground='white')
+    st.map('TCombobox',
+           fieldbackground=[('readonly', C['btn']), ('disabled', C['bar'])],
+           foreground=[('readonly', C['text']), ('disabled', C['muted'])],
+           background=[('readonly', C['bar'])])
+    root.option_add('*TCombobox*Listbox.background', C['btn'])
+    root.option_add('*TCombobox*Listbox.foreground', C['text'])
+    root.option_add('*TCombobox*Listbox.selectBackground', C['ap'])
+    return st
+
+
+def apply_theme(root, name):
+    """Switch palette and recolour every Tk widget already on screen."""
+    old = dict(C)
+    C.clear()
+    C.update(THEMES[name])
+    bgmap, fgmap = {}, {}
+    for keys, m in ((_BG_KEYS, bgmap), (_FG_KEYS, fgmap)):
+        for k in keys:
+            m[_norm_col(root, old[k])] = C[k]
+
+    def walk(w):
+        for opts, m in ((_BG_OPTS, bgmap), (_FG_OPTS, fgmap)):
+            for o in opts:
+                try:
+                    v = w.cget(o)
+                except Exception:
+                    continue
+                if not v:
+                    continue
+                nv = m.get(_norm_col(root, v))
+                if nv:
+                    try:
+                        w.configure(**{o: nv})
+                    except Exception:
+                        pass
+        for ch in w.winfo_children():
+            walk(ch)
+    walk(root)
+    style_ttk(root)
+
+
+def _app_dir():
+    """Folder for profile/ and data/. Next to this file when it runs as
+    a script; for a compiled program (Nuitka / PyInstaller), which may run
+    from a temporary or read-only place, a per-user folder."""
+    import sys
+    compiled = '__compiled__' in globals() or getattr(sys, 'frozen', False)
+    if not compiled:
+        return os.path.dirname(os.path.abspath(__file__))
+    if sys.platform.startswith('win'):
+        base = os.environ.get('APPDATA') or os.path.expanduser('~')
+        return os.path.join(base, 'MiniEdit-WiFi')
+    if sys.platform == 'darwin':
+        return os.path.expanduser('~/Library/Application Support/'
+                                  'MiniEdit-WiFi')
+    base = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser(
+        '~/.config')
+    return os.path.join(base, 'miniedit-wifi')
+
+
+APP_DIR = _app_dir()
+
+
+class Properties(object):
+    """profile/<app>.ini next to the program: options that are not part of a
+    topology file (theme, toggles, window size, recent files...)."""
+
+    def __init__(self, app):
+        import configparser
+        self.path = os.path.join(APP_DIR, 'profile', '%s.ini' % app)
+        self.cp = configparser.ConfigParser(interpolation=None)
+        try:
+            self.cp.read(self.path)
+        except Exception:
+            pass
+
+    def get(self, sec, key, default=None):
+        try:
+            v = self.cp.get(sec, key)
+        except Exception:
+            return default
+        try:
+            if isinstance(default, bool):
+                return v.strip().lower() in ('1', 'true', 'yes', 'on')
+            if isinstance(default, int):
+                return int(float(v))
+            if isinstance(default, float):
+                return float(v)
+        except ValueError:
+            return default
+        return v
+
+    def set(self, sec, key, value):
+        if not self.cp.has_section(sec):
+            self.cp.add_section(sec)
+        self.cp.set(sec, key, str(value))
+
+    def items(self, sec):
+        try:
+            return self.cp.items(sec)
+        except Exception:
+            return []
+
+    def clear(self, sec):
+        if self.cp.has_section(sec):
+            self.cp.remove_section(sec)
+
+    def save(self):
+        try:
+            makedirs_owned(os.path.dirname(self.path))
+            tmp = self.path + '.tmp'
+            with open(tmp, 'w') as fh:
+                self.cp.write(fh)
+            match_owner(tmp, like=self.path)
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    def bind(self, sec, pairs):
+        """Load tk variables from the file, and save them on every change."""
+        for key, var in pairs:
+            cur = var.get()
+            var.set(self.get(sec, key, cur))
+
+            def store(*a, k=key, v=var):
+                try:
+                    self.set(sec, k, v.get())
+                    self.save()
+                except Exception:
+                    pass
+            var.trace_add('write', store)
+
+
+def camera_state(win):
+    """Camera as plain data, independent of the window size."""
+    w, h = win.size()
+    s = max(win.scale, 1e-9)
+    return {'yaw': round(win.yaw, 5), 'pitch': round(win.pitch, 5),
+            'target': [round(float(v), 3) for v in win.target],
+            'span': round(min(w, h) / s, 4),
+            'pan': [round(win.pan[0] / s, 4), round(win.pan[1] / s, 4)]}
+
+
+def apply_camera(win, cam):
+    try:
+        w, h = win.size()
+        win.scale = min(w, h) / max(float(cam.get('span') or 100), 1e-6)
+        win.yaw = float(cam.get('yaw', win.yaw))
+        win.pitch = float(cam.get('pitch', win.pitch))
+        t = cam.get('target') or win.target
+        win.target = (float(t[0]), float(t[1]), float(t[2]))
+        p = cam.get('pan') or [0, 0]
+        win.pan = [float(p[0]) * win.scale, float(p[1]) * win.scale]
+        win.user_view = True
+        return True
+    except (TypeError, ValueError, IndexError, AttributeError):
+        return False
+
+
+class _FlowBar(object):
+    """A frame whose child groups flow left-to-right and wrap to new rows."""
+
+    def __init__(self, tk, parent, bg, gap=10, vgap=4):
+        self.tk, self.bg, self.gap, self.vgap = tk, bg, gap, vgap
+        self.frame = tk.Frame(parent, bg=bg, height=40)
+        self.groups = []
+        self.frame.bind('<Configure>', lambda e: self.layout())
+        self.frame.after_idle(self.layout)
+
+    def group(self):
+        g = self.tk.Frame(self.frame, bg=self.bg)
+        self.groups.append(g)
+        return g
+
+    def layout(self):
+        W = self.frame.winfo_width()
+        if W <= 1:
+            W = self.frame.winfo_toplevel().winfo_width()
+        x, y, row_h = 6, self.vgap, 0
+        for g in self.groups:
+            w, h = g.winfo_reqwidth(), g.winfo_reqheight()
+            if x > 6 and x + w > W - 6:            # wrap to a new row
+                x, y, row_h = 6, y + row_h + self.vgap, 0
+            g.place(x=x, y=y)
+            x += w + self.gap
+            row_h = max(row_h, h)
+        total = y + row_h + self.vgap
+        if int(self.frame.cget('height')) != total:
+            self.frame.config(height=total)
+
+
+class _Ribbon(object):
+    """Word-like ribbon: tabs (categories) with captioned groups.
+    Collapse with the button on the right, double-click on a tab, or
+    Ctrl+F1; clicking a tab while collapsed opens it again."""
+
+    def __init__(self, tk, parent):
+        self.tk = tk
+        self.frame = tk.Frame(parent, bg=C['bar'])
+        self.head = tk.Frame(self.frame, bg=C['tabs'])
+        self.head.pack(fill='x')
+        self.body = tk.Frame(self.frame, bg=C['bar'])
+        self.body.pack(fill='x')
+        self.tabs, self.current, self.collapsed = {}, None, False
+        self.btn = tk.Label(self.head, text='Collapse ribbon', bg=C['tabs'],
+                            fg=C['muted'], cursor='hand2',
+                            font=('TkDefaultFont', 8))
+        self.btn.pack(side='right', padx=10)
+        self.btn.bind('<Button-1>', lambda e: self.toggle())
+        self.extra = tk.Frame(self.head, bg=C['tabs'])  # right side widgets
+        self.extra.pack(side='right')
+
+    def tab(self, name):
+        tk = self.tk
+        lb = tk.Label(self.head, text=name, padx=14, pady=4, bg=C['tabs'],
+                      fg=C['muted'], cursor='hand2',
+                      font=('TkDefaultFont', 9, 'bold'))
+        lb.pack(side='left')
+        lb.bind('<Button-1>', lambda e, n=name: self.select(n))
+        lb.bind('<Double-Button-1>', lambda e: self.toggle())
+        page = _FlowBar(tk, self.body, C['bar'])
+        self.tabs[name] = (lb, page)
+        if self.current is None:
+            self.select(name)
+        return page
+
+    def group(self, page, caption):
+        """Captioned group inside a tab page (caption under it, like Word)."""
+        tk = self.tk
+        outer = page.group()
+        tk.Frame(outer, width=1, bg=C['grid_major']).pack(side='right',
+                                                          fill='y', padx=(8, 0))
+        col = tk.Frame(outer, bg=C['bar'])
+        col.pack(side='left', fill='y')
+        tk.Label(col, text=caption, bg=C['bar'], fg=C['muted'],
+                 font=('TkDefaultFont', 7, 'bold')).pack(side='bottom')
+        body = tk.Frame(col, bg=C['bar'])
+        body.pack(side='top', expand=True)
+        return body
+
+    def select(self, name):
+        if self.collapsed:
+            self.toggle()
+        for n, (lb, page) in self.tabs.items():
+            if n == name:
+                lb.config(bg=C['bar'], fg=C['ap'])
+                page.frame.pack(fill='x')
+                page.frame.after_idle(page.layout)
+            else:
+                lb.config(bg=C['tabs'], fg=C['muted'])
+                page.frame.pack_forget()
+        self.current = name
+
+    def toggle(self):
+        self.collapsed = not self.collapsed
+        if self.collapsed:
+            self.body.pack_forget()
+            self.btn.config(text='Expand ribbon')
+        else:
+            self.body.pack(fill='x')
+            self.btn.config(text='Collapse ribbon')
+
+
+LANE_COL = {'wifi': 'rf', 'auto': 'rf', 'wired': 'wired',
+            'control': 'control', 'adhoc': 'peer', 'mesh': 'peer'}
+
+
+KIND_RANK = {'ctrl': 0, 'switch': 1, 'ap': 2, 'host': 3, 'sta': 3, 'car': 3}
+
+
+def build_tree(nodes, edges):
+    """Turn devices + links into git-graph rows.
+    nodes: [(name, kind)]; edges: [(a, b, link_type, text)].
+    Each device appears once; parents are higher in the hierarchy
+    (controller > switch > AP > host / station). Extra links of an already
+    placed device are listed in its 'also' field."""
+    kind = dict(nodes)
+    kids, also = {}, {}
+    for a, b, lt, txt in edges:
+        if a not in kind or b not in kind:
+            continue
+        ra, rb = KIND_RANK.get(kind[a], 9), KIND_RANK.get(kind[b], 9)
+        if (rb, b) < (ra, a):
+            a, b = b, a
+        kids.setdefault(a, []).append((b, lt, txt))
+    order = sorted(kind, key=lambda n: (KIND_RANK.get(kind[n], 9), n))
+    rows, placed = [], {}
+
+    def visit(n, depth, parent, lt, txt):
+        placed[n] = len(rows)
+        rows.append({'name': n, 'kind': kind[n], 'depth': depth,
+                     'parent': parent, 'link': lt, 'link_text': txt,
+                     'also': []})
+        me = placed[n]
+        for c, clt, ctxt in sorted(kids.get(n, []),
+                                   key=lambda k: (KIND_RANK.get(kind[k[0]], 9),
+                                                  k[0])):
+            if c in placed:
+                rows[placed[c]]['also'].append('%s %s' % (clt, n))
+                rows[me]['also'].append('%s %s' % (clt, c))
+                continue
+            visit(c, depth + 1, me, clt, ctxt)
+    for n in order:
+        if n not in placed:
+            visit(n, 0, None, None, '')
+    return rows
+
+
+class _TreePanel(object):
+    """Device / connection list drawn like `git log --graph`.
+    provider must offer: tree_rows() -> rows (see build_tree, plus
+    optional 'detail'), tree_menu(menu, row), tree_activate(row),
+    tree_select(row), draw_kind_icon(canvas, kind, x, y)."""
+    ROW = 30
+
+    def __init__(self, tk, root, provider, title='Devices & connections'):
+        self.tk, self.p = tk, provider
+        top = self.top = tk.Toplevel(root)
+        top.title(title)
+        top.configure(bg=C['bg'])
+        top.geometry('460x620')
+        head = tk.Frame(top, bg=C['bar'], padx=8, pady=6)
+        head.pack(fill='x')
+        tk.Label(head, text=title, bg=C['bar'], fg=C['text'],
+                 font=('TkDefaultFont', 11, 'bold')).pack(side='left')
+        self.filter = tk.StringVar()
+        e = tk.Entry(head, textvariable=self.filter, width=14, relief='flat',
+                     bg=C['btn'], fg=C['text'], insertbackground=C['text'],
+                     highlightthickness=1, highlightbackground=C['grid_major'])
+        e.pack(side='right')
+        tk.Label(head, text='filter', bg=C['bar'], fg=C['muted']).pack(
+            side='right', padx=4)
+        self.filter.trace_add('write', lambda *a: self.refresh())
+        tk.Label(top, text='click: select   double-click: go to + inspect   '
+                 'right-click: actions', bg=C['bg'], fg=C['muted'],
+                 font=('TkDefaultFont', 8)).pack(fill='x')
+        wrap = tk.Frame(top, bg=C['bg'])
+        wrap.pack(fill='both', expand=True)
+        self.cv = tk.Canvas(wrap, bg=C['bg'], highlightthickness=0)
+        sb = tk.Scrollbar(wrap, orient='vertical', command=self.cv.yview)
+        self.cv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.cv.pack(side='left', fill='both', expand=True)
+        self.cv.bind('<Button-1>', self.on_click)
+        self.cv.bind('<Double-Button-1>', self.on_double)
+        self.cv.bind('<Button-3>', self.on_menu)
+        for ev, d in (('<Button-4>', -1), ('<Button-5>', 1)):
+            self.cv.bind(ev, lambda e, d=d: self.cv.yview_scroll(d * 2, 'units'))
+        self.cv.bind('<MouseWheel>', lambda e: self.cv.yview_scroll(
+            -1 if e.delta > 0 else 1, 'units'))
+        top.protocol('WM_DELETE_WINDOW', self.close)
+        self.rows, self.sel = [], None
+        self.alive = True
+        self.refresh()
+
+    def close(self):
+        self.alive = False
+        self.top.destroy()
+
+    def row_at(self, y):
+        i = int(self.cv.canvasy(y) // self.ROW)
+        return self.rows[i] if 0 <= i < len(self.rows) else None
+
+    def on_click(self, e):
+        r = self.row_at(e.y)
+        if r:
+            self.sel = r['name']
+            self.p.tree_select(r)
+            self.refresh()
+
+    def on_double(self, e):
+        r = self.row_at(e.y)
+        if r:
+            self.p.tree_activate(r)
+
+    def on_menu(self, e):
+        r = self.row_at(e.y)
+        if not r:
+            return
+        self.sel = r['name']
+        self.refresh()
+        m = self.tk.Menu(self.top, tearoff=0, bg=C['btn'], fg=C['text'],
+                         activebackground=C['ap'], activeforeground='white')
+        self.p.tree_menu(m, r)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def refresh(self):
+        if not self.alive or not self.top.winfo_exists():
+            return
+        rows = self.p.tree_rows()
+        f = self.filter.get().strip().lower()
+        if f:
+            keep = set()
+            for i, r in enumerate(rows):
+                if f in (r['name'] + ' ' + r.get('detail', '')).lower():
+                    j = i
+                    while j is not None:               # keep the branch
+                        keep.add(j)
+                        j = rows[j]['parent']
+            remap, out = {}, []
+            for i, r in enumerate(rows):
+                if i in keep:
+                    remap[i] = len(out)
+                    out.append(dict(r))
+            for r in out:
+                r['parent'] = remap.get(r['parent'])
+            rows = out
+        self.rows = rows
+        cv, R = self.cv, self.ROW
+        cv.delete('all')
+        cv.configure(bg=C['bg'])
+        maxd = max([r['depth'] for r in rows] or [0])
+        tx = 22 + (maxd + 1) * 22
+        for i, r in enumerate(rows):
+            y = i * R + R / 2
+            if r['name'] == self.sel:
+                cv.create_rectangle(0, i * R + 1, 2000, (i + 1) * R - 1,
+                                    fill=C['halo'], outline='')
+        for i, r in enumerate(rows):                       # branches
+            if r['parent'] is None:
+                continue
+            p = r['parent']
+            px, py = 18 + rows[p]['depth'] * 22, p * R + R / 2
+            cx, cy = 18 + r['depth'] * 22, i * R + R / 2
+            col = C.get(LANE_COL.get(r['link'] or '', ''), C['axis'])
+            cv.create_line(px, py + 7, px, cy - 12, px, cy - 2, px + 4, cy,
+                           cx - 7, cy, fill=col, width=2.5, smooth=True,
+                           dash=(4, 3) if r['link'] in ('control', 'auto',
+                                                        'adhoc', 'mesh')
+                           else None)
+        for i, r in enumerate(rows):                       # dots + text
+            x, y = 18 + r['depth'] * 22, i * R + R / 2
+            self.p.draw_kind_icon(cv, r['kind'], x, y)
+            cv.create_text(tx, y - 6, anchor='w', text=r['name'],
+                           fill=C['text'], font=('TkDefaultFont', 10, 'bold'))
+            sub = r.get('detail', '')
+            if r['link']:
+                sub = ('%s %s' % (r['link'], r.get('link_text') or '')).strip() \
+                    + ('  ·  ' + sub if sub else '')
+            if r['also']:
+                sub += '  ·  also: ' + ', '.join(r['also'])
+            cv.create_text(tx, y + 8, anchor='w', text=sub, fill=C['muted'],
+                           font=('TkDefaultFont', 8))
+        cv.configure(scrollregion=(0, 0, 600, max(len(rows) * R, 10)))
+
+
+PIC_EDIT_KEYS = ('crop_l', 'crop_t', 'crop_r', 'crop_b', 'brightness',
+                 'contrast', 'saturation', 'grayscale', 'invert', 'flip_h',
+                 'flip_v', 'rot90', 'key_white', 'key_level')
+
+
+PIC_EDIT_DEFAULTS = {'crop_l': 0.0, 'crop_t': 0.0, 'crop_r': 0.0,
+                     'crop_b': 0.0, 'brightness': 100.0, 'contrast': 100.0,
+                     'saturation': 100.0, 'grayscale': False, 'invert': False,
+                     'flip_h': False, 'flip_v': False, 'rot90': '0',
+                     'key_white': False, 'key_level': 235.0}
+
+
+def pic_edits_key(p):
+    return tuple(p.get(k, PIC_EDIT_DEFAULTS[k]) for k in PIC_EDIT_KEYS)
+
+
+def apply_pic_edits(img, p):
+    """Non-destructive picture adjustments (RGBA in, RGBA out):
+    rotate (clockwise), flips, crop (% of each side), grayscale,
+    brightness / contrast / saturation (%), invert, white -> transparent."""
+    from PIL import Image, ImageChops, ImageEnhance, ImageOps
+    g = lambda k: p.get(k, PIC_EDIT_DEFAULTS[k])
+    rot = str(g('rot90'))
+    if rot == '90':
+        img = img.transpose(Image.ROTATE_270)
+    elif rot == '180':
+        img = img.transpose(Image.ROTATE_180)
+    elif rot == '270':
+        img = img.transpose(Image.ROTATE_90)
+    if g('flip_h'):
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
+    if g('flip_v'):
+        img = img.transpose(Image.FLIP_TOP_BOTTOM)
+    w, h = img.size  # crop what you see (after rotate / flip)
+    l, t = float(g('crop_l')) / 100.0, float(g('crop_t')) / 100.0
+    r, b = float(g('crop_r')) / 100.0, float(g('crop_b')) / 100.0
+    if (l or t or r or b) and l + r < 0.98 and t + b < 0.98:
+        img = img.crop((int(w * l), int(h * t), max(int(w * (1 - r)),
+                                                     int(w * l) + 1),
+                        max(int(h * (1 - b)), int(h * t) + 1)))
+    alpha = img.getchannel('A')
+    rgb = img.convert('RGB')
+    if g('grayscale'):
+        rgb = ImageOps.grayscale(rgb).convert('RGB')
+    for key, enh in (('brightness', ImageEnhance.Brightness),
+                     ('contrast', ImageEnhance.Contrast),
+                     ('saturation', ImageEnhance.Color)):
+        v = float(g(key))
+        if abs(v - 100.0) > 1e-6:
+            rgb = enh(rgb).enhance(max(v, 0.0) / 100.0)
+    if g('invert'):
+        rgb = ImageOps.invert(rgb)
+    if g('key_white'):
+        lvl = int(float(g('key_level')))
+        mask = rgb.convert('L').point(lambda v: 0 if v >= lvl else 255)
+        alpha = ImageChops.multiply(alpha, mask)
+    out = rgb.convert('RGBA')
+    out.putalpha(alpha)
+    return out
+
+
+def _mix(c1, c2, t):
+    """Blend two #rrggbb colours (t=0 -> c1, t=1 -> c2)."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02x%02x%02x' % tuple(int(a[i] + (b[i] - a[i]) * t)
+                                   for i in range(3))
+
+
+def _nice_step(span, target=8):
+    raw = max(span, 1e-9) / target
+    p = 10 ** math.floor(math.log10(raw))
+    for m in (1, 2, 5, 10):
+        if raw <= m * p:
+            return m * p
+    return 10 * p
+
+
+def _in_poly(x, y, pts):
+    inside, j = False, len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > y) != (yj > y) and \
+                x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def draw_icon(cv, kind, x, y, ow='white', s=1.0):
+    """Device icons shared by the editor and the viewer."""
+    k = s
+    if kind == 'ap':
+        cv.create_rectangle(x - 10 * k, y - 7 * k, x + 10 * k, y + 7 * k,
+                            fill=C['ap'], outline=ow, width=2)
+        cv.create_line(x + 6 * k, y - 7 * k, x + 6 * k, y - 15 * k,
+                       fill=C['ap'], width=2)
+        for r in (5 * k, 9 * k):
+            cv.create_arc(x + 6 * k - r, y - 15 * k - r, x + 6 * k + r,
+                          y - 15 * k + r, start=45, extent=90, style='arc',
+                          outline=C['ap'], width=1.5)
+        for i in (-5, 0):
+            cv.create_oval(x + i * k - 1.5, y - 1.5, x + i * k + 1.5, y + 1.5,
+                           fill='#9ff0b8', outline='')
+    elif kind == 'sta':
+        cv.create_oval(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
+                       fill=C['sta'], outline=ow, width=2)
+        cv.create_oval(x - 2.5 * k, y - 2.5 * k, x + 2.5 * k, y + 2.5 * k,
+                       fill='white', outline='')
+    elif kind == 'car':
+        cv.create_polygon(x - 7 * k, y - 4 * k, x - 3 * k, y - 10 * k,
+                          x + 5 * k, y - 10 * k, x + 8 * k, y - 4 * k,
+                          fill=C['car'], outline=ow, width=1.5)
+        cv.create_rectangle(x - 1 * k, y - 8.5 * k, x + 4.5 * k, y - 5 * k,
+                            fill='#f3e3d8', outline='')
+        cv.create_rectangle(x - 12 * k, y - 4 * k, x + 12 * k, y + 4 * k,
+                            fill=C['car'], outline=ow, width=2)
+        for wx in (-6, 6):
+            cv.create_oval(x + (wx - 3.5) * k, y + 0.5 * k,
+                           x + (wx + 3.5) * k, y + 7.5 * k,
+                           fill='#26272a', outline=ow, width=1)
+    elif kind == 'ctrl':
+        pts = []
+        for i in range(6):
+            a = math.pi / 6 + i * math.pi / 3
+            pts += [x + 12 * k * math.cos(a), y + 12 * k * math.sin(a)]
+        cv.create_polygon(pts, fill=C['ctrl'], outline=ow, width=2)
+        cv.create_text(x, y, text='C', fill='white',
+                       font=('TkDefaultFont', max(int(9 * k), 6), 'bold'))
+    elif kind == 'switch':
+        cv.create_rectangle(x - 12 * k, y - 6 * k, x + 12 * k, y + 6 * k,
+                            fill=C['switch'], outline=ow, width=2)
+        cv.create_line(x - 7 * k, y - 2 * k, x + 7 * k, y - 2 * k,
+                       fill='white', arrow='last', arrowshape=(3, 4, 2))
+        cv.create_line(x + 7 * k, y + 2 * k, x - 7 * k, y + 2 * k,
+                       fill='white', arrow='last', arrowshape=(3, 4, 2))
+    else:                                                     # host
+        cv.create_rectangle(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
+                            fill=C['host'], outline=ow, width=2)
+        cv.create_rectangle(x - 4.5 * k, y - 4.5 * k, x + 4.5 * k, y + 1 * k,
+                            fill='#c4c6cb', outline='')
+
+
+WALL_MODES = [('solid', 'Walls always visible'),
+              ('fade', 'Front walls transparent'),
+              ('cutaway', 'Front walls cut down'),
+              ('outline', 'Walls as outlines')]
+
+
+# ==========================================================================
+# Shared: navigation (mouse, touchpad, keyboard, on-screen buttons),
+# camera auto-save, performance levels, UI size, hints, command palette,
+# help window. Used by custom_edit.py and custom_gui.py.
+# ==========================================================================
+
+QUALITY = {
+    'high': {'circle': 56, 'rings': (-60, -30, 0, 30, 60), 'ring_seg': 40,
+             'meridians': 3, 'stipple': True, 'fps': 30, 'dots': 900,
+             'waves': 3},
+    'balanced': {'circle': 40, 'rings': (-45, 0, 45), 'ring_seg': 28,
+                 'meridians': 2, 'stipple': True, 'fps': 20, 'dots': 400,
+                 'waves': 2},
+    'low': {'circle': 28, 'rings': (0,), 'ring_seg': 20, 'meridians': 0,
+            'stipple': False, 'fps': 12, 'dots': 150, 'waves': 1},
+}
+QUALITY_ORDER = ('high', 'balanced', 'low')
+QUALITY_LABELS = [('auto', 'Auto (adapts)'), ('high', 'High'),
+                  ('balanced', 'Balanced'), ('low', 'Low (slow PCs)')]
+UI_SCALES = ['100%', '115%', '125%', '150%', '175%', '200%']
+NAV_MODES = [('mouse', 'Mouse'), ('touchpad', 'Touchpad')]
+PITCH_MAX = math.radians(85)
+
+
+def label_of(pairs, key):
+    return dict(pairs).get(key, pairs[0][1])
+
+
+def key_of(pairs, label):
+    for k, l in pairs:
+        if l == label:
+            return k
+    return pairs[0][0]
+
+
+class Perf(object):
+    """Drawing-time meter and quality level. 'auto' lowers the quality
+    when frames get slow and raises it again when there is room."""
+
+    def __init__(self, mode='auto'):
+        self.avg, self.fps = 0.0, 0.0
+        self._frames, self._t = 0, time.time()
+        self.set_mode(mode)
+
+    def set_mode(self, mode):
+        self.mode = mode if mode in ('auto',) + QUALITY_ORDER else 'auto'
+        self.level = 'high' if self.mode == 'auto' else self.mode
+
+    def record(self, dt):
+        self.avg = dt if not self.avg else self.avg * 0.85 + dt * 0.15
+        self._frames += 1
+        now = time.time()
+        if now - self._t >= 1.0:
+            self.fps = self._frames / (now - self._t)
+            self._frames, self._t = 0, now
+        if self.mode != 'auto':
+            self.level = self.mode
+            return
+        i = QUALITY_ORDER.index(self.level)
+        if self.avg > 0.045 and i < 2:
+            self.level = QUALITY_ORDER[i + 1]
+            self.avg *= 0.6
+        elif self.avg < 0.010 and i > 0:
+            self.level = QUALITY_ORDER[i - 1]
+            self.avg = 0.02
+
+    def q(self, key):
+        return QUALITY[self.level][key]
+
+    def text(self):
+        return '%.0f ms / frame   %.0f fps   quality: %s%s' % (
+            self.avg * 1000, self.fps, self.level,
+            ' (auto)' if self.mode == 'auto' else '')
+
+
+def apply_ui_scale(root, label):
+    """Bigger fonts and widgets (accessibility). Call before building the
+    window; a change needs a restart."""
+    try:
+        f = float(str(label).rstrip('%')) / 100.0
+    except ValueError:
+        return
+    if abs(f - 1.0) < 1e-3 or not 0.5 <= f <= 3.0:
+        return
+    try:
+        import tkinter.font as tkfont
+        root.tk.call('tk', 'scaling', float(root.tk.call('tk', 'scaling')) * f)
+        for name in tkfont.names(root):
+            fnt = tkfont.nametofont(name)
+            size = int(fnt.cget('size'))
+            fnt.configure(size=int(round(size * f)) if size < 0 else size)
+    except Exception:
+        pass
+
+
+def write_view(path, cam, by):
+    """Store the camera as view.last in a topology file. Only that key
+    changes; owner and permissions of the file are kept."""
+    try:
+        st = os.stat(path)
+        with open(path) as fh:
+            d = json.load(fh)
+        if not isinstance(d, dict):
+            return False
+        v = d.get('view') if isinstance(d.get('view'), dict) else {}
+        v['last'] = dict(cam, by=by, time=time.strftime('%Y-%m-%dT%H:%M:%S'))
+        d['view'] = v
+        tmp = path + '.view.tmp'
+        with open(tmp, 'w') as fh:
+            json.dump(d, fh, indent=2)
+        try:
+            os.chmod(tmp, st.st_mode & 0o7777)
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except (OSError, AttributeError):
+            pass
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+class _CamSaver(object):
+    """Saves the camera by itself: shortly after it stops moving, and when
+    the program closes (flush). win.persist_camera() does the writing."""
+
+    def __init__(self, win, delay=700):
+        self.win, self.delay = win, delay
+        self.last, self.job, self.ready = None, None, False
+
+    def key(self):
+        w = self.win
+        return (round(w.yaw, 4), round(w.pitch, 4), round(w.scale, 5),
+                round(w.pan[0], 1), round(w.pan[1], 1),
+                tuple(round(float(t), 3) for t in w.target))
+
+    def arm(self):
+        """From now on camera changes are saved (call once the initial
+        camera of a file was applied)."""
+        self.last, self.ready = self.key(), True
+
+    def check(self):
+        if not self.ready:
+            return
+        k = self.key()
+        if k == self.last:
+            return
+        self.last = k
+        if self.job is not None:
+            self.win.root.after_cancel(self.job)
+        self.job = self.win.root.after(self.delay, self.save)
+
+    def save(self):
+        self.job = None
+        try:
+            self.win.persist_camera()
+        except Exception:
+            pass
+
+    def flush(self):
+        """Write now if a save is pending (or the camera moved)."""
+        if not self.ready:
+            return
+        pending = self.job is not None or self.key() != self.last
+        if self.job is not None:
+            try:
+                self.win.root.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+        if pending:
+            self.last = self.key()
+            self.save()
+
+
+# ------------------------------------------------------------ navigation ----
+def cam_pan(win, dx, dy):
+    win.user_view = True
+    win.pan[0] += dx
+    win.pan[1] += dy
+    win.redraw()
+
+
+def cam_zoom(win, k, x=None, y=None):
+    win.user_view = True
+    w, h = win.size()
+    x = w / 2 if x is None else x
+    y = h / 2 if y is None else y
+    k = max(min(k, 4.0), 0.25)
+    if not 1e-4 < win.scale * k < 1e5:
+        return
+    mx, my = x - w / 2, y - h / 2
+    win.pan[0] = mx - (mx - win.pan[0]) * k        # zoom toward the point
+    win.pan[1] = my - (my - win.pan[1]) * k
+    win.scale *= k
+    win.redraw()
+
+
+def cam_rotate(win, dyaw=0.0, dpitch=0.0):
+    win.user_view = True
+    win.yaw += dyaw
+    win.pitch = min(max(win.pitch + dpitch, 0.0), PITCH_MAX)
+    win.redraw()
+
+
+NAV_ACTIONS = {
+    'pan_left': lambda w: cam_pan(w, 60, 0),
+    'pan_right': lambda w: cam_pan(w, -60, 0),
+    'pan_up': lambda w: cam_pan(w, 0, 60),
+    'pan_down': lambda w: cam_pan(w, 0, -60),
+    'zoom_in': lambda w: cam_zoom(w, 1.2),
+    'zoom_out': lambda w: cam_zoom(w, 1 / 1.2),
+    'rot_l': lambda w: cam_rotate(w, -0.12),
+    'rot_r': lambda w: cam_rotate(w, 0.12),
+    'tilt_up': lambda w: cam_rotate(w, 0, 0.08),
+    'tilt_down': lambda w: cam_rotate(w, 0, -0.08),
+    'fit': lambda w: w.fit(),
+}
+NAV_TIPS = {'pan_left': 'Pan left (Left)', 'pan_right': 'Pan right (Right)',
+            'pan_up': 'Pan up (Up)', 'pan_down': 'Pan down (Down)',
+            'zoom_in': 'Zoom in (+)', 'zoom_out': 'Zoom out (-)',
+            'rot_l': 'Rotate left (Shift+Left)',
+            'rot_r': 'Rotate right (Shift+Right)',
+            'tilt_up': 'Tilt up (Shift+Up)', 'tilt_down': 'Tilt down (Shift+Down)',
+            'fit': 'Fit everything (Home)'}
+
+
+def scroll_event(win, e, dx, dy):
+    """Mouse wheel and touchpad scrolling.
+    mouse mode:    wheel zoom, horizontal scroll pan
+    touchpad mode: two-finger scroll pans
+    both:          Ctrl zoom (pinch on many touchpads), Shift rotate,
+                   Alt tilt"""
+    st = getattr(e, 'state', 0) or 0
+    ctrl, shift = st & 0x0004, st & 0x0001
+    alt = st & 0x0008 or st & 0x20000
+    touch = win.nav_mode.get() == 'touchpad'
+    if ctrl:
+        v = dy or dx
+        if v:
+            cam_zoom(win, 1.12 if v > 0 else 1 / 1.12, e.x, e.y)
+    elif shift and dy:
+        cam_rotate(win, dy * 0.08)
+    elif alt and dy:
+        cam_rotate(win, 0, dy * 0.05)
+    elif touch:
+        cam_pan(win, dx * 35, dy * 35)
+    elif dy:
+        cam_zoom(win, 1.15 if dy > 0 else 1 / 1.15, e.x, e.y)
+    elif dx:
+        cam_pan(win, dx * 35, 0)
+    return 'break'
+
+
+def _wheel_steps(delta):
+    if not delta:
+        return 0
+    n = delta / 120.0 if abs(delta) >= 30 else delta / 4.0
+    return max(min(n, 3.0), -3.0)
+
+
+def bind_navigation(win, cv):
+    """Wheel / touchpad bindings for a canvas (X11, Windows, macOS, Tk 9
+    touchpad events)."""
+    cv.bind('<MouseWheel>', lambda e: scroll_event(
+        win, e, 0, _wheel_steps(e.delta)))
+    cv.bind('<Shift-MouseWheel>', lambda e: scroll_event(   # horizontal
+        win, _NoShift(e), _wheel_steps(e.delta), 0))
+    for seq, dx, dy in (('<Button-4>', 0, 1), ('<Button-5>', 0, -1),
+                        ('<Button-6>', 1, 0), ('<Button-7>', -1, 0)):
+        try:
+            cv.bind(seq, lambda e, a=dx, b=dy: scroll_event(win, e, a, b))
+        except Exception:
+            pass
+    try:                                       # Tk 9: precise touchpad
+        cv.bind('<TouchpadScroll>', lambda e: _touchpad(win, e))
+    except Exception:
+        pass
+
+
+class _NoShift(object):
+    """Event copy without the Shift bit (Shift+wheel = horizontal scroll
+    on Windows and macOS)."""
+
+    def __init__(self, e):
+        self.x, self.y = e.x, e.y
+        self.state = (getattr(e, 'state', 0) or 0) & ~0x0001
+
+
+def _touchpad(win, e):
+    d = int(e.delta)
+    dx, dy = (d >> 16) & 0xFFFF, d & 0xFFFF
+    dx = dx - 0x10000 if dx & 0x8000 else dx
+    dy = dy - 0x10000 if dy & 0x8000 else dy
+    st = getattr(e, 'state', 0) or 0
+    if st & 0x0004:
+        if dy:
+            cam_zoom(win, 1.0 + max(min(dy, 30), -30) * 0.01, e.x, e.y)
+    elif st & 0x0001:
+        cam_rotate(win, dy * 0.01)
+    else:
+        cam_pan(win, -dx, -dy)
+    return 'break'
+
+
+def nav_key(win, e):
+    """Keyboard camera: arrows pan, Shift+arrows rotate / tilt, + / -
+    (or Page Up / Down) zoom, Home fit. True when the key was used."""
+    k = e.keysym
+    shift = (getattr(e, 'state', 0) or 0) & 0x0001
+    if k in ('Left', 'Right', 'Up', 'Down'):
+        if shift:
+            NAV_ACTIONS[{'Left': 'rot_l', 'Right': 'rot_r', 'Up': 'tilt_up',
+                         'Down': 'tilt_down'}[k]](win)
+        else:
+            NAV_ACTIONS[{'Left': 'pan_left', 'Right': 'pan_right',
+                         'Up': 'pan_up', 'Down': 'pan_down'}[k]](win)
+    elif k in ('plus', 'equal', 'KP_Add', 'Prior'):
+        NAV_ACTIONS['zoom_in'](win)
+    elif k in ('minus', 'underscore', 'KP_Subtract', 'Next'):
+        NAV_ACTIONS['zoom_out'](win)
+    elif k in ('Home', 'KP_Home'):
+        NAV_ACTIONS['fit'](win)
+    else:
+        return False
+    return True
+
+
+def typing_in(widget):
+    try:
+        return widget.winfo_class() in ('Entry', 'TEntry', 'TCombobox', 'Text',
+                                        'Spinbox', 'TSpinbox', 'Listbox')
+    except Exception:
+        return False
+
+
+class _NavPad(object):
+    """On-screen camera buttons (bottom right of the canvas): pan pad,
+    zoom, rotate, tilt, fit. Hold a button to repeat. For touchpads,
+    touch screens and anyone without a mouse wheel / right button."""
+    R = 13
+
+    def __init__(self, win):
+        self.win, self.hits, self.hover, self.job = win, [], None, None
+
+    def layout(self, w, h):
+        g = 31
+        ox, oy = w - 128, h - 118
+        zx = ox + 78
+        by = oy + 64
+        return [('pan_up', ox, oy - g), ('pan_down', ox, oy + g),
+                ('pan_left', ox - g, oy), ('pan_right', ox + g, oy),
+                ('fit', ox, oy), ('zoom_in', zx, oy - 16),
+                ('zoom_out', zx, oy + 16),
+                ('rot_l', ox - 47, by), ('rot_r', ox - 16, by),
+                ('tilt_up', ox + 16, by), ('tilt_down', ox + 47, by)]
+
+    def draw(self, cv, w, h):
+        self.hits = []
+        if w < 420 or h < 300:
+            return
+        R = self.R
+        lay = self.layout(w, h)
+        xs = [x for _, x, _ in lay]
+        ys = [y for _, _, y in lay]
+        cv.create_rectangle(min(xs) - R - 8, min(ys) - R - 8, max(xs) + R + 8,
+                            max(ys) + R + 8, fill=C['bar'],
+                            outline=C['grid_major'])
+        for act, x, y in lay:
+            hov = act == self.hover
+            cv.create_oval(x - R, y - R, x + R, y + R,
+                           fill=C['ap_fill'] if hov else C['bg'],
+                           outline=C['ap'] if hov else C['grid_major'])
+            col = C['ap'] if hov else C['text']
+            self.glyph(cv, act, x, y, col)
+            self.hits.append((act, x, y))
+
+    @staticmethod
+    def glyph(cv, act, x, y, col):
+        a = 5
+        if act.startswith('pan_'):
+            pts = {'pan_up': (x, y - a, x - a, y + 3, x + a, y + 3),
+                   'pan_down': (x, y + a, x - a, y - 3, x + a, y - 3),
+                   'pan_left': (x - a, y, x + 3, y - a, x + 3, y + a),
+                   'pan_right': (x + a, y, x - 3, y - a, x - 3, y + a)}[act]
+            cv.create_polygon(*pts, fill=col, outline='')
+        elif act == 'fit':
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    cv.create_line(x + sx * 5, y + sy * 2, x + sx * 5,
+                                   y + sy * 5, x + sx * 2, y + sy * 5,
+                                   fill=col, width=2)
+        elif act in ('zoom_in', 'zoom_out'):
+            cv.create_line(x - 5, y, x + 6, y, fill=col, width=2)
+            if act == 'zoom_in':
+                cv.create_line(x, y - 5, x, y + 6, fill=col, width=2)
+        elif act in ('rot_l', 'rot_r'):
+            s = 1 if act == 'rot_r' else -1
+            pts = []
+            for i in range(9):
+                t = math.radians(200 - i * 25) if s > 0 else \
+                    math.radians(-20 + i * 25)
+                pts += [x + 6 * math.cos(t), y - 6 * math.sin(t) + 1]
+            cv.create_line(*pts, fill=col, width=2, arrow='last',
+                           arrowshape=(5, 6, 3), smooth=True)
+        else:                                            # tilt
+            up = act == 'tilt_up'
+            cv.create_line(x - 6, y + 4, x + 6, y + 4, fill=col, width=2)
+            yy = y - 6 if up else y + 1
+            cv.create_line(x, y + 1 if up else y - 6, x, yy, fill=col,
+                           width=2, arrow='last', arrowshape=(5, 6, 3))
+
+    def at(self, x, y):
+        for act, hx, hy in self.hits:
+            if math.hypot(x - hx, y - hy) <= self.R + 2:
+                return act
+        return None
+
+    def press(self, act):
+        self.release()
+        NAV_ACTIONS[act](self.win)
+        if act != 'fit':
+            self.job = self.win.root.after(380, self.repeat, act)
+
+    def repeat(self, act):
+        NAV_ACTIONS[act](self.win)
+        self.job = self.win.root.after(70, self.repeat, act)
+
+    def release(self):
+        if self.job is not None:
+            try:
+                self.win.root.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+
+
+class _LongPress(object):
+    """Press and hold (left button / one-finger touchpad press) opens the
+    context menu, like a right click."""
+
+    def __init__(self, win, delay=800):
+        self.win, self.delay, self.job, self.start = win, delay, None, None
+
+    def begin(self, e):
+        self.cancel()
+        if self.win.nav_mode.get() != 'touchpad':
+            return                  # mouse users have the right button
+        self.start = (e.x, e.y, getattr(e, 'x_root', e.x),
+                      getattr(e, 'y_root', e.y))
+        self.job = self.win.root.after(self.delay, self.fire)
+
+    def moved(self, e):
+        if self.job is not None and self.start and math.hypot(
+                e.x - self.start[0], e.y - self.start[1]) > 6:
+            self.cancel()
+
+    def cancel(self):
+        if self.job is not None:
+            try:
+                self.win.root.after_cancel(self.job)
+            except Exception:
+                pass
+        self.job = None
+
+    def fire(self):
+        self.job = None
+        x, y, xr, yr = self.start
+        self.win.drag = None
+        self.win.context_menu(x, y, xr, yr)
+
+
+class _Hint(object):
+    """Hover help for a widget (shows after a short delay)."""
+
+    def __init__(self, widget, text, delay=550):
+        self.w, self.text, self.delay = widget, text, delay
+        self.tip, self.job = None, None
+        widget.bind('<Enter>', self.enter, add='+')
+        widget.bind('<Leave>', self.leave, add='+')
+        widget.bind('<ButtonPress>', self.leave, add='+')
+
+    def enter(self, e=None):
+        self.leave()
+        self.job = self.w.after(self.delay, self.show)
+
+    def leave(self, e=None):
+        if self.job is not None:
+            try:
+                self.w.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except Exception:
+                pass
+            self.tip = None
+
+    def show(self):
+        self.job = None
+        try:
+            import tkinter
+            top = self.tip = tkinter.Toplevel(self.w)
+            top.wm_overrideredirect(True)
+            tkinter.Label(top, text=self.text, bg=C['tip_bg'], fg=C['tip_fg'],
+                          padx=8, pady=4, justify='left', wraplength=340,
+                          font=('TkDefaultFont', 9)).pack()
+            x = self.w.winfo_rootx() + 4
+            y = self.w.winfo_rooty() + self.w.winfo_height() + 4
+            top.wm_geometry('+%d+%d' % (x, y))
+        except Exception:
+            self.tip = None
+
+
+class _Palette(object):
+    """Command palette (Ctrl+K): type a few letters, Enter runs the action.
+    Every ribbon button and option is in it, so the whole program can be
+    used from the keyboard."""
+
+    def __init__(self, root, actions, title='Command palette'):
+        import tkinter as tk
+        self.actions = actions
+        top = self.top = tk.Toplevel(root)
+        top.title(title)
+        top.configure(bg=C['bar'])
+        top.transient(root)
+        w = 560
+        x = root.winfo_rootx() + max((root.winfo_width() - w) // 2, 0)
+        y = root.winfo_rooty() + 70
+        top.geometry('%dx380+%d+%d' % (w, x, y))
+        self.v = tk.StringVar()
+        ent = self.ent = tk.Entry(top, textvariable=self.v, relief='flat',
+                                  bg=C['bg'], fg=C['text'],
+                                  insertbackground=C['text'],
+                                  highlightthickness=2,
+                                  highlightbackground=C['grid_major'],
+                                  highlightcolor=C['ap'],
+                                  font=('TkDefaultFont', 12))
+        ent.pack(fill='x', padx=10, pady=(10, 6), ipady=4)
+        self.lb = tk.Listbox(top, relief='flat', bg=C['bg'], fg=C['text'],
+                             selectbackground=C['ap'], selectforeground='white',
+                             highlightthickness=0, activestyle='none',
+                             font=('TkDefaultFont', 10))
+        self.lb.pack(fill='both', expand=True, padx=10)
+        tk.Label(top, text='Type to search    Up / Down: choose    Enter: run'
+                 '    Esc: close', bg=C['bar'], fg=C['muted'],
+                 font=('TkDefaultFont', 8)).pack(pady=4)
+        self.v.trace_add('write', lambda *a: self.fill())
+        for w_ in (ent, self.lb):
+            w_.bind('<Return>', self.run)
+            w_.bind('<KP_Enter>', self.run)
+            w_.bind('<Escape>', lambda e: top.destroy())
+        ent.bind('<Down>', lambda e: self.move(1))
+        ent.bind('<Up>', lambda e: self.move(-1))
+        self.lb.bind('<Double-Button-1>', self.run)
+        self.fill()
+        ent.focus_set()
+
+    def fill(self):
+        words = self.v.get().lower().split()
+        res = []
+        for label, fn in self.actions:
+            low = label.lower()
+            if all(wd in low for wd in words):
+                name = low.split(': ', 1)[-1]
+                res.append((0 if words and name.startswith(words[0]) else 1,
+                            label, fn))
+        res.sort(key=lambda r: (r[0], r[1].lower()))
+        self.shown = [(l, f) for _, l, f in res]
+        self.lb.delete(0, 'end')
+        for l, _ in self.shown:
+            self.lb.insert('end', '  ' + l)
+        if self.shown:
+            self.lb.selection_set(0)
+
+    def move(self, d):
+        if not self.shown:
+            return 'break'
+        cur = self.lb.curselection()
+        i = (cur[0] if cur else 0) + d
+        i = max(0, min(len(self.shown) - 1, i))
+        self.lb.selection_clear(0, 'end')
+        self.lb.selection_set(i)
+        self.lb.see(i)
+        return 'break'
+
+    def run(self, e=None):
+        cur = self.lb.curselection()
+        if not self.shown:
+            return
+        fn = self.shown[cur[0] if cur else 0][1]
+        root = self.top.master
+        self.top.destroy()
+        root.after(20, fn)
+
+
+def show_help(root, title, sections):
+    """Readable controls / shortcuts window. sections: [(heading,
+    [(keys, what)])]."""
+    import tkinter as tk
+    top = tk.Toplevel(root)
+    top.title(title)
+    top.configure(bg=C['bar'])
+    top.transient(root)
+    top.geometry('720x560')
+    txt = tk.Text(top, bg=C['bg'], fg=C['text'], relief='flat', wrap='word',
+                  padx=18, pady=12, highlightthickness=0,
+                  font=('TkDefaultFont', 10), spacing1=2, spacing3=2)
+    sb = tk.Scrollbar(top, command=txt.yview)
+    txt.configure(yscrollcommand=sb.set)
+    bar = tk.Frame(top, bg=C['bar'])
+    bar.pack(side='bottom', fill='x')
+    tk.Button(bar, text='Close', relief='flat', bg=C['ap'], fg='white',
+              activebackground=C['ap_ring'], command=top.destroy, padx=14
+              ).pack(side='right', padx=10, pady=8)
+    sb.pack(side='right', fill='y')
+    txt.pack(fill='both', expand=True)
+    txt.tag_configure('h', font=('TkDefaultFont', 12, 'bold'),
+                      foreground=C['ap'], spacing1=12, spacing3=4)
+    txt.tag_configure('k', font=('TkFixedFont', 10, 'bold'), lmargin1=8)
+    txt.tag_configure('d', lmargin1=8, lmargin2=230)
+    for head, rows in sections:
+        txt.insert('end', head + '\n', 'h')
+        for keys, what in rows:
+            txt.insert('end', '%-30s' % keys, 'k')
+            txt.insert('end', what + '\n', 'd')
+    txt.config(state='disabled')
+    top.bind('<Escape>', lambda e: top.destroy())
+    return top
+
+
+NAV_HELP = [
+    ('Mouse', [
+        ('drag empty space', 'rotate the view'),
+        ('right-drag / middle-drag', 'pan'),
+        ('Shift + drag empty space', 'pan (no right button needed)'),
+        ('wheel', 'zoom toward the pointer'),
+        ('right-click', 'context menu (device or empty space)'),
+        ('double-click empty space', 'fit everything')]),
+    ('Touchpad  (Settings tab > Navigation: Touchpad)', [
+        ('two-finger scroll', 'pan (both directions)'),
+        ('Ctrl + scroll / pinch', 'zoom'),
+        ('Shift + scroll', 'rotate'),
+        ('Alt + scroll', 'tilt'),
+        ('one-finger drag', 'rotate'),
+        ('two-finger tap', 'context menu'),
+        ('hold (touchpad mode)', 'context menu too')]),
+    ('Keyboard (camera)', [
+        ('arrow keys', 'pan'),
+        ('Shift + arrows', 'rotate (left / right), tilt (up / down)'),
+        ('+ / -   Page Up / Down', 'zoom'),
+        ('Home', 'fit everything'),
+        ('T / 3 / F', 'top view / 3D view / fit'),
+        ('Menu key / Shift+F10', 'context menu of the selection'),
+        ('Ctrl+K', 'command palette: search and run any action'),
+        ('F1', 'this help')]),
+    ('On-screen buttons (bottom right)', [
+        ('arrows / square', 'pan / fit'),
+        ('+ / -', 'zoom'),
+        ('curved arrows', 'rotate'),
+        ('up / down on a line', 'tilt'),
+        ('hold a button', 'repeat')]),
+]

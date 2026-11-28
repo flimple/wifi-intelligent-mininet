@@ -18,6 +18,7 @@ import time
 from uuid import uuid4
 
 from libs.connectivity import connected_bssid, run_command
+from libs.fsutil import match_owner
 from libs.custom_edit import (
     _retry_wifi_association, apply_walls, build_network, load_normalized, wall_loss,
 )
@@ -293,6 +294,7 @@ def main():
 
     with args.output.open('x', newline='', encoding='utf-8') as output:
         csv.DictWriter(output, fieldnames=FIELDS).writeheader()
+    match_owner(str(args.output))          # readable without sudo afterwards
     # Fresh Python processes isolate Mininet-WiFi's module-level mobility state.
     context = multiprocessing.get_context('spawn')
     for _ in range(repeats):

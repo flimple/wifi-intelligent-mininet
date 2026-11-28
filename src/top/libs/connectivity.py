@@ -6,9 +6,11 @@ import math
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
+PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
 
 
 def connected_bssid(output):
@@ -112,6 +114,7 @@ class Validator:
                             if missing or not expected else 'declared runtime interfaces exist')
                 configured = entry.get('params', {}).get('ip')
                 actual = [a for i in live for a in i.get('addr_info', []) if a.get('family') == 'inet' and a.get('scope') != 'host']
+                ok = False
                 if configured:
                     wanted = ipaddress.ip_interface(configured)
                     ok = any(a['local'] == str(wanted.ip) and a['prefixlen'] == wanted.network.prefixlen for a in actual)
@@ -120,7 +123,10 @@ class Validator:
                 if not actual and name in [e['name'] for g in ('hosts', 'stations', 'cars') for e in self.data.get(g, [])]:
                     self.report('FAIL', name + ' IPv4', 'no endpoint IPv4 address; check params.ip')
                 if actual:
-                    addresses[name] = actual[0]['local']
+                    # Probe the configured address when it is present; a node
+                    # can also carry VLAN or management addresses.
+                    addresses[name] = str(wanted.ip) if configured and ok \
+                        else actual[0]['local']
             except Exception as exc:
                 incomplete_graph = True
                 self.report('UNKNOWN', name + ' interfaces/IP', str(exc))
@@ -194,16 +200,27 @@ class Validator:
                             + ', '.join(sorted(offline)))
             else:
                 pairs.append((a, b))
-        for a, b in pairs[:self.options['max_pairs']]:
+        def probe(pair):
+            a, b = pair
             try:
                 if a not in nodes or b not in addresses:
                     raise ValueError('missing source node or destination IPv4 address')
                 out = self.command(['ping', '-n', '-c', '1', '-W', '1', '-w', '1', addresses[b]], nodes[a])
-                self.report('PASS' if '1 received' in out or '1 packets received' in out else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
+                return ('PASS' if '1 received' in out or '1 packets received' in out else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
             except RuntimeError as exc:
-                self.report('FAIL', a + ' -> ' + b, 'ping failed; check association, IP/subnet, cables and forwarding: ' + str(exc))
+                return ('FAIL', a + ' -> ' + b, 'ping failed; check association, IP/subnet, cables and forwarding: ' + str(exc))
             except Exception as exc:
-                self.report('UNKNOWN', a + ' -> ' + b, str(exc))
+                return ('UNKNOWN', a + ' -> ' + b, str(exc))
+
+        # Probes run in parallel (each in its own process, never through the
+        # node's interactive shell), so failing pings no longer use up the
+        # time budget the controller and flow-table checks below need.
+        # Results are reported in pair order.
+        probes = pairs[:self.options['max_pairs']]
+        if probes:
+            with ThreadPoolExecutor(max_workers=min(PING_WORKERS, len(probes))) as pool:
+                for result in pool.map(probe, probes):
+                    self.report(*result)
         if len(pairs) > self.options['max_pairs']:
             self.report('UNKNOWN', 'ping coverage', '%d directed pairs omitted by max_pairs' % (len(pairs) - self.options['max_pairs']))
         # Inspect after probes so reactive controllers have had a chance to install flows.

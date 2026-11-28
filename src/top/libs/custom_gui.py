@@ -78,12 +78,20 @@ Mouse & keys
         S = sphere on/off, W = walls on/off, P = pictures on/off,
         K = packets on/off, D = devices list, C = CLI terminal,
         Ctrl+F1 = ribbon
+  Navigation (same as the editor): Shift+drag pans, arrows pan,
+  Shift+arrows rotate / tilt, + / - zoom, Home fits, touchpad gestures
+  (Settings tab > Navigation: Touchpad), on-screen camera buttons,
+  right-click / two-finger tap / Menu key: context menu, Ctrl+K: command
+  palette, F1: all controls. Settings tab: quality (auto / high /
+  balanced / low), UI size, camera memory
 
 Terminals and "change AP" (devices list) run in your Mininet process:
 use them while the CLI is waiting at its prompt.
 
   Run with:  sudo -E python3 your_script.py     (-E lets root open a window)
   Don't also call net.plotGraph(): use one viewer or the other.
+  Keep walls.py, ui_common.py and fsutil.py next to this file: the wall
+  math and the UI toolkit are shared with custom_edit.py.
 """
 
 import json
@@ -97,168 +105,48 @@ import sys
 import threading
 import time
 
-
-# ==========================================================================
-# Part 1 - walls (pure math, same rules as custom_edit.py)
-# ==========================================================================
-
-def wall_corners(w):
-    """Footprint corners (x, y), counter-clockwise."""
-    a = math.radians(float(w['rotation']))
-    ca, sa = math.cos(a), math.sin(a)
-    L, T = float(w['length']) / 2, float(w['thickness']) / 2
-    return [(w['x'] + lx * ca - ly * sa, w['y'] + lx * sa + ly * ca)
-            for lx, ly in ((-L, -T), (L, -T), (L, T), (-L, T))]
-
-
-def wall_db(w):
-    """Attenuation of one wall (dB), thickness multiplier included."""
-    loss = float(w.get('loss') or 0)
-    if w.get('material', 'custom') == 'custom':
-        return loss
-    k = float(w.get('thick_mult') or 0)
-    ref = float(w.get('ref_thickness') or 0)
-    if not k or ref <= 0:
-        return loss
-    return max(0.0, loss * (1 + k * (float(w['thickness']) / ref - 1)))
-
-
-def wall_crossed(w, a, b):
-    """(t0, t1) part of the segment a -> b inside the wall, or None.
-    Height 0 = flat 2D wall (blocks at any height)."""
-    ang = math.radians(float(w['rotation']))
-    ca, sa = math.cos(ang), math.sin(ang)
-
-    def local(p):
-        dx, dy = p[0] - w['x'], p[1] - w['y']
-        return dx * ca + dy * sa, -dx * sa + dy * ca
-    (ax, ay), (bx, by) = local(a), local(b)
-    dx, dy = bx - ax, by - ay
-    t0, t1 = 0.0, 1.0
-    L, T = float(w['length']) / 2, float(w['thickness']) / 2
-    for p, q in ((-dx, ax + L), (dx, L - ax), (-dy, ay + T), (dy, T - ay)):
-        if abs(p) < 1e-12:
-            if q < 0:
-                return None
-            continue
-        r = q / p
-        if p < 0:
-            t0 = max(t0, r)
-        else:
-            t1 = min(t1, r)
-        if t0 > t1:
-            return None
-    h = float(w.get('height') or 0)
-    if h <= 0:
-        return (t0, t1)
-    za = a[2] + (b[2] - a[2]) * t0
-    zb = a[2] + (b[2] - a[2]) * t1
-    base = float(w.get('z') or 0)
-    if max(za, zb) >= base and min(za, zb) <= base + h:
-        return (t0, t1)
-    return None
+# Shared code: wall math (walls.py), UI toolkit (ui_common.py) and file
+# ownership helpers (fsutil.py) live next to this file.
+try:                                    # imported as a package (libs.*)
+    from .walls import (
+        wall_corners, wall_db, wall_crossed, wall_loss, wall_contains_point,
+        wall_zrange, _poly_overlap, walls_overlap, apply_walls,
+        update_active_wall)
+    from .ui_common import (
+        THEMES, C, _BG_KEYS, _FG_KEYS, _BG_OPTS, _FG_OPTS, PREFS_PATH,
+        load_prefs, save_prefs, _norm_col, style_ttk, apply_theme, APP_DIR,
+        Properties, camera_state, apply_camera, _FlowBar, _Ribbon, LANE_COL,
+        KIND_RANK, build_tree, _TreePanel, PIC_EDIT_KEYS, PIC_EDIT_DEFAULTS,
+        pic_edits_key, apply_pic_edits, _mix, _nice_step, _in_poly,
+        draw_icon, WALL_MODES, QUALITY, QUALITY_ORDER, QUALITY_LABELS,
+        UI_SCALES, NAV_MODES, PITCH_MAX, label_of, key_of, Perf,
+        apply_ui_scale, write_view, _CamSaver, cam_pan, cam_zoom, cam_rotate,
+        NAV_ACTIONS, NAV_TIPS, scroll_event, _wheel_steps, bind_navigation,
+        _NoShift, _touchpad, nav_key, typing_in, _NavPad, _LongPress, _Hint,
+        _Palette, show_help, NAV_HELP)
+    from .fsutil import atomic_write, makedirs_owned, match_owner
+except ImportError:                     # run as a script / loaded by path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from walls import (
+        wall_corners, wall_db, wall_crossed, wall_loss, wall_contains_point,
+        wall_zrange, _poly_overlap, walls_overlap, apply_walls,
+        update_active_wall)
+    from ui_common import (
+        THEMES, C, _BG_KEYS, _FG_KEYS, _BG_OPTS, _FG_OPTS, PREFS_PATH,
+        load_prefs, save_prefs, _norm_col, style_ttk, apply_theme, APP_DIR,
+        Properties, camera_state, apply_camera, _FlowBar, _Ribbon, LANE_COL,
+        KIND_RANK, build_tree, _TreePanel, PIC_EDIT_KEYS, PIC_EDIT_DEFAULTS,
+        pic_edits_key, apply_pic_edits, _mix, _nice_step, _in_poly,
+        draw_icon, WALL_MODES, QUALITY, QUALITY_ORDER, QUALITY_LABELS,
+        UI_SCALES, NAV_MODES, PITCH_MAX, label_of, key_of, Perf,
+        apply_ui_scale, write_view, _CamSaver, cam_pan, cam_zoom, cam_rotate,
+        NAV_ACTIONS, NAV_TIPS, scroll_event, _wheel_steps, bind_navigation,
+        _NoShift, _touchpad, nav_key, typing_in, _NavPad, _LongPress, _Hint,
+        _Palette, show_help, NAV_HELP)
+    from fsutil import atomic_write, makedirs_owned, match_owner
 
 
-def wall_loss(walls, a, b):
-    """(total dB, walls counted) between two points; overlapping walls on
-    the same stretch of path are counted once (highest loss)."""
-    segs = []
-    for w in walls or []:
-        iv = wall_crossed(w, a, b)
-        if iv:
-            segs.append((iv[0], iv[1], wall_db(w), w))
-    segs.sort(key=lambda s: s[0])
-    total, hit, cur = 0.0, [], None
-    for s in segs:
-        if cur is not None and s[0] < cur[1] - 1e-6:
-            cur[1] = max(cur[1], s[1])
-            if s[2] > cur[2]:
-                cur[2], cur[3] = s[2], s[3]
-            continue
-        if cur is not None:
-            total += cur[2]
-            hit.append(cur[3])
-        cur = [s[0], s[1], s[2], s[3]]
-    if cur is not None:
-        total += cur[2]
-        hit.append(cur[3])
-    return total, hit
-
-
-def wall_contains_point(w, p, eps=1e-6):
-    """True when point p (x, y, z) is inside the wall's volume
-    (flat 2D walls: inside the footprint, any height)."""
-    a = math.radians(float(w['rotation']))
-    dx, dy = p[0] - w['x'], p[1] - w['y']
-    lx = dx * math.cos(a) + dy * math.sin(a)
-    ly = -dx * math.sin(a) + dy * math.cos(a)
-    if abs(lx) >= float(w['length']) / 2 - eps or \
-            abs(ly) >= float(w['thickness']) / 2 - eps:
-        return False
-    h = float(w.get('height') or 0)
-    if h <= 0:
-        return True
-    z0 = float(w.get('z') or 0)
-    return z0 - eps <= p[2] <= z0 + h + eps
-
-
-def wall_zrange(w):
-    h = float(w.get('height') or 0)
-    if h <= 0:
-        return (-1e9, 1e9)
-    z = float(w.get('z') or 0)
-    return (z, z + h)
-
-
-def _poly_overlap(A, B, eps=0.005):
-    """Convex polygons overlap by more than eps (touching is fine)."""
-    for P in (A, B):
-        for i in range(len(P)):
-            x1, y1 = P[i]
-            x2, y2 = P[(i + 1) % len(P)]
-            nx, ny = y1 - y2, x2 - x1
-            L = math.hypot(nx, ny)
-            if L < 1e-12:
-                continue
-            nx, ny = nx / L, ny / L
-            pa = [x * nx + y * ny for x, y in A]
-            pb = [x * nx + y * ny for x, y in B]
-            if min(max(pa), max(pb)) - max(min(pa), min(pb)) <= eps:
-                return False
-    return True
-
-
-def walls_overlap(w1, w2, eps=0.005):
-    za, zb = wall_zrange(w1), wall_zrange(w2)
-    if min(za[1], zb[1]) - max(za[0], zb[0]) <= eps:
-        return False
-    return _poly_overlap(wall_corners(w1), wall_corners(w2), eps)
-
-
-def apply_walls(walls):
-    """Make Mininet-WiFi subtract wall losses from its RSSI (wraps
-    PropagationModel.__init__). Calling it again replaces the walls."""
-    if not walls:
-        return
-    from mn_wifi.propagationModels import PropagationModel
-    orig = getattr(PropagationModel.__init__, '_orig', PropagationModel.__init__)
-
-    def pos(node):
-        try:
-            return [float(v) for v in node.getxyz()]
-        except Exception:
-            return [float(v) for v in node.position]
-
-    def __init__(self, intf, apintf, dist=0):
-        orig(self, intf, apintf, dist)
-        try:
-            loss = wall_loss(walls, pos(intf.node), pos(apintf.node))[0]
-            if loss:
-                self.rssi = self.rssi - loss
-        except Exception:
-            pass
-    __init__._orig = orig
-    PropagationModel.__init__ = __init__
+# Part 1 - walls: wall math is imported from walls.py (see the top).
 
 
 # ==========================================================================
@@ -433,6 +321,23 @@ def _peer_mode(intf):
     return None
 
 
+def _prefix_len(node, intf=None):
+    """Current prefix length of an interface (kept when an IP is typed
+    without '/n'): the interface's own, else the node's configured ip,
+    else Mininet's default /8."""
+    for cand in (intf, getattr(node, 'defaultIntf', lambda: None)()
+                 if getattr(node, 'intfs', None) else None):
+        plen = getattr(cand, 'prefixLen', None)
+        if plen not in (None, ''):
+            try:
+                return int(plen)
+            except (TypeError, ValueError):
+                pass
+    _, _, plen = str((getattr(node, 'params', None) or {}).get('ip')
+                     or '').partition('/')
+    return int(plen) if plen.isdigit() else 8
+
+
 def _plain(v):
     """Something safe to send to the window process."""
     if v is None or isinstance(v, (bool, int, float, str)):
@@ -459,7 +364,8 @@ def _info(node, kind):
     for intf in getattr(node, 'wintfs', {}).values():
         e = {'name': getattr(intf, 'name', '?')}
         for k in ('mode', 'ssid', 'channel', 'freq', 'txpower',
-                  'antennaGain', 'antennaHeight', 'range', 'ip', 'mac'):
+                  'antennaGain', 'antennaHeight', 'range', 'ip', 'prefixLen',
+                  'mac'):
             v = getattr(intf, k, None)
             if v not in (None, ''):
                 e[k] = _plain(v)
@@ -641,13 +547,32 @@ def _type_into_stdin(text):
     return False
 
 
+class _ThreadStdout(object):
+    """sys.stdout stand-in: writes from one thread go to a callback, all
+    other threads keep writing to the real stream."""
+
+    def __init__(self, real, thread, send):
+        self.real, self.thread, self.send = real, thread, send
+
+    def write(self, text):
+        if threading.current_thread() is self.thread:
+            self.send(text)
+            return len(text)
+        return self.real.write(text)
+
+    def flush(self):
+        self.real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
 def _interrupt(thread):
     """Ctrl+C for that thread (interrupts a blocking read too)."""
     try:
         signal.pthread_kill(thread.ident, signal.SIGINT)
     except Exception:
         pass
-
 
 
 class TrafficMeter(object):
@@ -767,6 +692,8 @@ class WifiGUI(object):
         self._proc = None
         self._stop = threading.Event()
         self._thread = None
+        self._pending_moves = {}     # name -> xyz, while its shell is busy
+        self._walls_dirty = False    # a wall moved; stations not re-linked
 
     # ------------------------------------------------------- bridge ----
     def load_json(self, path, apply_walls=True, fill_positions=True):
@@ -784,12 +711,13 @@ class WifiGUI(object):
         walls = [_norm_wall(w) for w in layout.get('walls') or []]
         pics = [_norm_pic(p, base) for p in layout.get('pictures') or []]
         devices = layout.get('devices') or {}
-        if apply_walls and walls:
+        if apply_walls:
             try:
-                globals()['apply_walls'](walls)
+                globals()['apply_walls'](walls)   # [] removes earlier walls
             except ImportError:
-                print('\n*** custom_gui: Mininet-WiFi not found, wall losses '
-                      'are only drawn, not simulated')
+                if walls:
+                    print('\n*** custom_gui: Mininet-WiFi not found, wall '
+                          'losses are only drawn, not simulated')
         warnings = []
         if devices:
             ours = set()
@@ -862,10 +790,31 @@ class WifiGUI(object):
     def _node(self, name):
         return getattr(self.net, 'nameToNode', {}).get(name)
 
+    def _clients(self):
+        return list(getattr(self.net, 'stations', None) or []) + \
+            list(getattr(self.net, 'cars', None) or [])
+
+    @staticmethod
+    def _busy(nodes):
+        """Name of the first node whose shell is running a command (the
+        Mininet CLI or the viewer's CLI terminal), or None. Mininet's
+        node.cmd() is not thread-safe: two commands at once on one shell
+        mix their output and can hang the CLI, so this thread waits."""
+        for n in nodes:
+            if n is not None and getattr(n, 'waiting', False):
+                return n.name
+        return None
+
     def _apply_move(self, name, x, y, z):
         node = self._node(name)
         if node is None:
             return
+        involved = [node] + (self._clients() if node in (
+            getattr(self.net, 'aps', None) or []) else [])
+        if getattr(node, 'wintfs', None) and self._busy(involved):
+            self._pending_moves[name] = (x, y, z)   # retried by _loop
+            return
+        self._pending_moves.pop(name, None)
         pos = '%.2f,%.2f,%.2f' % (x, y, z)
         if getattr(node, 'wintfs', None) and hasattr(node, 'setPosition'):
             try:
@@ -888,10 +837,19 @@ class WifiGUI(object):
             self._notice('could not open a terminal for %s (%s) - is xterm '
                          'installed?' % (name, e))
 
+    def _busy_notice(self, nodes):
+        busy = self._busy(nodes)
+        if busy:
+            self._notice('%s is running a command: try again when the CLI '
+                         'is idle' % busy)
+        return busy
+
     def _assoc(self, sta, ap):
         node, apn = self._node(sta), self._node(ap)
         if node is None or apn is None:
             return self._notice('unknown device %s / %s' % (sta, ap))
+        if self._busy_notice([node, apn]):
+            return
         try:
             intf = list(node.wintfs.values())[0]
         except Exception:
@@ -910,6 +868,10 @@ class WifiGUI(object):
 
     def _disassoc(self, sta):
         node = self._node(sta)
+        if node is None:
+            return self._notice('no device called %s' % sta)
+        if self._busy_notice([node]):
+            return
         try:
             intf = list(node.wintfs.values())[0]
             node.cmd('iw dev %s disconnect' % intf.name)
@@ -923,10 +885,13 @@ class WifiGUI(object):
         node = self._node(name)
         if node is None:
             return self._notice('no device called %s' % name)
+        if self._busy_notice([node] + self._clients()):
+            return
         try:
-            wintf = list(node.wintfs.values())[0].name
+            wintf = list(node.wintfs.values())[0]
         except Exception:
             wintf = None
+        wname = wintf.name if wintf is not None else None
         done, failed = [], []
         for k, v in changes.items():
             try:
@@ -934,8 +899,11 @@ class WifiGUI(object):
                     self._apply_move(name, *[float(c) for c in v])
                 elif k == 'ip':
                     ip, _, plen = str(v).partition('/')
-                    node.setIP(ip, prefixLen=int(plen or 8), intf=wintf) \
-                        if wintf else node.setIP(ip, prefixLen=int(plen or 8))
+                    plen = int(plen or _prefix_len(node, wintf))
+                    if wname:
+                        node.setIP(ip, prefixLen=plen, intf=wname)
+                    else:
+                        node.setIP(ip, prefixLen=plen)
                 elif k in ('range', 'txpower', 'antennaGain',
                            'antennaHeight', 'channel', 'mode'):
                     fn = {'range': 'setRange', 'txpower': 'setTxPower',
@@ -944,7 +912,7 @@ class WifiGUI(object):
                           'channel': 'setChannel', 'mode': 'setMode'}[k]
                     val = v if k == 'mode' else (
                         int(float(v)) if k == 'channel' else float(v))
-                    getattr(node, fn)(val, intf=wintf)
+                    getattr(node, fn)(val, intf=wname)
                 else:
                     raise ValueError('unknown setting')
                 done.append('%s=%s' % (k, v))
@@ -954,10 +922,31 @@ class WifiGUI(object):
             name, ', '.join(done) or 'nothing changed',
             ('   FAILED: ' + '; '.join(failed)) if failed else ''))
 
+    def _relink(self):
+        """Re-evaluate every station's link (RSSI, association) after a
+        wall moved. Waits while a station's shell is busy."""
+        clients = self._clients()
+        if not self._walls_dirty or self._busy(clients):
+            return
+        self._walls_dirty = False
+        for sta in clients:
+            try:
+                sta.configLinks()
+            except Exception as e:
+                print('\n*** custom_gui: could not update %s (%s)'
+                      % (sta.name, e))
+
+    def _retry_pending(self):
+        for name, xyz in list(self._pending_moves.items()):
+            self._apply_move(name, *xyz)
+        self._relink()
+
     def _live_tc(self, name, ifname, params):
         """bw (Mbit/s), delay, jitter, loss (%) on one interface."""
         node = self._node(name)
         if node is None:
+            return
+        if self._busy_notice([node]):
             return
         intf = getattr(node, 'nameToIntf', {}).get(ifname)
         p = dict((k, v) for k, v in params.items() if v not in (None, ''))
@@ -999,10 +988,7 @@ class WifiGUI(object):
                 d = json.load(fh)
             d.setdefault('view', {})['saved'] = dict(
                 cam, by='custom_gui', time=time.strftime('%Y-%m-%dT%H:%M:%S'))
-            tmp = path + '.tmp'
-            with open(tmp, 'w') as fh:
-                json.dump(d, fh, indent=2)
-            os.replace(tmp, path)
+            atomic_write(path, json.dumps(d, indent=2) + '\n')  # same owner
             self.layout.setdefault('view', {})['saved'] = d['view']['saved']
             self._notice('view saved in %s (the editor can restore it)' %
                          os.path.basename(path))
@@ -1019,7 +1005,6 @@ class WifiGUI(object):
 
     def _cli_exec(self, line):
         """Run one Mininet CLI command and stream its output back."""
-        import contextlib
         import logging
         import tempfile
         out = self._to_win
@@ -1036,12 +1021,6 @@ class WifiGUI(object):
                 except Exception:
                     pass
 
-        class Writer(object):
-            def write(self, t):
-                send(t)
-
-            def flush(self):
-                pass
         cmd = line.strip()
         if cmd in EXIT_WORDS:
             send('closing the simulation...\n')
@@ -1073,8 +1052,14 @@ class WifiGUI(object):
                 finally:
                     os.remove(empty)
             lg.addHandler(h)
-            with contextlib.redirect_stdout(Writer()):
+            # Only this thread's prints go to the window: the main CLI and
+            # every other thread keep writing to the real terminal.
+            real = sys.stdout
+            sys.stdout = _ThreadStdout(real, threading.current_thread(), send)
+            try:
                 self._cli.onecmd(cmd)
+            finally:
+                sys.stdout = real
         except Exception as e:
             send('error: %s\n' % e)
         finally:
@@ -1129,7 +1114,13 @@ class WifiGUI(object):
         elif kind == 'wall_move' and self.layout:
             i, x, y = msg[1:]
             if 0 <= i < len(self.layout['walls']):
-                self.layout['walls'][i].update(x=x, y=y)  # used by RSSI hook
+                w = self.layout['walls'][i]
+                w.update(x=x, y=y)
+                # Move the wall Mininet-WiFi applies too, then let every
+                # station recompute its RSSI against the new wall position.
+                if update_active_wall(w['name'], x=x, y=y):
+                    self._walls_dirty = True
+                    self._relink()
         elif kind == 'pic_move' and self.layout:
             i, x, y = msg[1:]
             if 0 <= i < len(self.layout['pictures']):
@@ -1145,13 +1136,18 @@ class WifiGUI(object):
         last = None
         while not self._stop.is_set():
             # 1) requests from the window
-            try:
-                while True:
-                    self._handle(self._from_win.get_nowait())
-            except queue.Empty:
-                pass
-            except Exception:
-                pass
+            while True:
+                try:
+                    msg = self._from_win.get_nowait()
+                except queue.Empty:
+                    break
+                except (EOFError, OSError):
+                    break
+                try:
+                    self._handle(msg)
+                except Exception as e:         # keep serving the window
+                    self._notice('request %s failed (%s)' % (msg[0], e))
+            self._retry_pending()
             # 2) send fresh data if something changed
             if not self._proc.is_alive():      # window was closed
                 self.closed.set()
@@ -1224,589 +1220,13 @@ class WifiGUI(object):
 # Part 4 - the window (separate process, Tkinter only)
 # ==========================================================================
 
-# ==========================================================================
-# Shared UI toolkit (same code in custom_edit.py and custom_gui.py):
-# themes (light / dark), Word-like collapsible ribbon, git-graph device
-# tree, picture adjustments.
-# ==========================================================================
-
-THEMES = {
-    'light': {
-        'bg': '#f6f6f3', 'grid': '#dedfd9', 'grid_major': '#c9cbc3',
-        'axis': '#8a8b85', 'text': '#26272a', 'muted': '#6d6e69',
-        'ap': '#2563c9', 'ap_fill': '#e1eafa', 'ap_ring': '#7fa3e3',
-        'sta': '#e0761a', 'sta_ring': '#eaa66a', 'car': '#b9461a',
-        'ctrl': '#7b3fc4', 'switch': '#4a4d55', 'host': '#6b6e74',
-        'rf': '#16a05a', 'rf_glow': '#cdebd9', 'rf_bad': '#cc3a2f',
-        'wired': '#4a4d55', 'control': '#7b3fc4', 'peer': '#0f9b8e',
-        'shadow': '#d4d5cf', 'select': '#111111', 'warn': '#b3261e',
-        'tip_bg': '#26272a', 'tip_fg': '#ffffff', 'bar': '#ebebe7',
-        'halo': '#a9c1ee', 'bad_entry': '#fbe3e0', 'btn': 'white',
-        'tabs': '#dcdcd6', 'x': '#c0392b', 'y': '#1e8449', 'z': '#2457a6',
-        'pkt_wifi': '#11a85a', 'pkt_wired': '#2563c9', 'pkt_peer': '#0f9b8e',
-        'wall': '#b4583d', 'outline': 'white',
-    },
-    'dark': {
-        'bg': '#1d1e21', 'grid': '#2c2e33', 'grid_major': '#3a3d43',
-        'axis': '#7e818a', 'text': '#e4e4e0', 'muted': '#9a9ca3',
-        'ap': '#4f86f0', 'ap_fill': '#1c2740', 'ap_ring': '#335a9e',
-        'sta': '#f28c3a', 'sta_ring': '#8a5226', 'car': '#e0602a',
-        'ctrl': '#9a63e0', 'switch': '#a3a7b0', 'host': '#8e9299',
-        'rf': '#2ec472', 'rf_glow': '#1c3b2b', 'rf_bad': '#ff5a4d',
-        'wired': '#a3a7b0', 'control': '#9a63e0', 'peer': '#2ec4a0',
-        'shadow': '#2a2b2f', 'select': '#f2f2f2', 'warn': '#ff6b5e',
-        'tip_bg': '#eeeeea', 'tip_fg': '#1d1e21', 'bar': '#26282c',
-        'halo': '#3d5a8f', 'bad_entry': '#5b2b2b', 'btn': '#34373d',
-        'tabs': '#18191c', 'x': '#e05a4a', 'y': '#3cbf6a', 'z': '#5a8de0',
-        'pkt_wifi': '#3ee08a', 'pkt_wired': '#6fa0ff', 'pkt_peer': '#3ee0c0',
-        'wall': '#c96a4f', 'outline': '#1d1e21',
-    },
-}
-C = dict(THEMES['light'])
-_BG_KEYS = ('bg', 'bar', 'btn', 'tabs', 'grid', 'grid_major', 'ap', 'ap_ring',
-            'halo', 'bad_entry', 'select', 'tip_bg', 'axis')
-_FG_KEYS = ('text', 'muted', 'warn', 'ap', 'tip_fg')
-_BG_OPTS = ('background', 'activebackground', 'highlightbackground',
-            'troughcolor', 'selectcolor', 'disabledbackground',
-            'readonlybackground', 'selectbackground')
-_FG_OPTS = ('foreground', 'activeforeground', 'insertbackground',
-            'disabledforeground', 'highlightcolor', 'selectforeground')
-PREFS_PATH = os.path.expanduser('~/.config/mininet_custom_ui.json')
-
-
-def load_prefs():
-    try:
-        with open(PREFS_PATH) as fh:
-            return json.load(fh)
-    except Exception:
-        return {}
-
-
-def save_prefs(**kw):
-    p = load_prefs()
-    p.update(kw)
-    try:
-        os.makedirs(os.path.dirname(PREFS_PATH), exist_ok=True)
-        with open(PREFS_PATH, 'w') as fh:
-            json.dump(p, fh, indent=2)
-    except Exception:
-        pass
-
-
-def _norm_col(root, c):
-    try:
-        r, g, b = root.winfo_rgb(c)
-        return '#%02x%02x%02x' % (r // 256, g // 256, b // 256)
-    except Exception:
-        return str(c).lower()
-
-
-def style_ttk(root):
-    """ttk widgets (comboboxes) follow the palette."""
-    from tkinter import ttk
-    st = ttk.Style(root)
-    try:
-        st.theme_use('clam')
-    except Exception:
-        pass
-    st.configure('TCombobox', fieldbackground=C['btn'], background=C['bar'],
-                 foreground=C['text'], arrowcolor=C['text'],
-                 bordercolor=C['grid_major'], lightcolor=C['bar'],
-                 darkcolor=C['bar'], selectbackground=C['ap'],
-                 selectforeground='white')
-    st.map('TCombobox',
-           fieldbackground=[('readonly', C['btn']), ('disabled', C['bar'])],
-           foreground=[('readonly', C['text']), ('disabled', C['muted'])],
-           background=[('readonly', C['bar'])])
-    root.option_add('*TCombobox*Listbox.background', C['btn'])
-    root.option_add('*TCombobox*Listbox.foreground', C['text'])
-    root.option_add('*TCombobox*Listbox.selectBackground', C['ap'])
-    return st
-
-
-def apply_theme(root, name):
-    """Switch palette and recolour every Tk widget already on screen."""
-    old = dict(C)
-    C.clear()
-    C.update(THEMES[name])
-    bgmap, fgmap = {}, {}
-    for keys, m in ((_BG_KEYS, bgmap), (_FG_KEYS, fgmap)):
-        for k in keys:
-            m[_norm_col(root, old[k])] = C[k]
-
-    def walk(w):
-        for opts, m in ((_BG_OPTS, bgmap), (_FG_OPTS, fgmap)):
-            for o in opts:
-                try:
-                    v = w.cget(o)
-                except Exception:
-                    continue
-                if not v:
-                    continue
-                nv = m.get(_norm_col(root, v))
-                if nv:
-                    try:
-                        w.configure(**{o: nv})
-                    except Exception:
-                        pass
-        for ch in w.winfo_children():
-            walk(ch)
-    walk(root)
-    style_ttk(root)
-
-
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-class Properties(object):
-    """profile/<app>.ini next to the program: options that are not part of a
-    topology file (theme, toggles, window size, recent files...)."""
-
-    def __init__(self, app):
-        import configparser
-        self.path = os.path.join(APP_DIR, 'profile', '%s.ini' % app)
-        self.cp = configparser.ConfigParser(interpolation=None)
-        try:
-            self.cp.read(self.path)
-        except Exception:
-            pass
-
-    def get(self, sec, key, default=None):
-        try:
-            v = self.cp.get(sec, key)
-        except Exception:
-            return default
-        try:
-            if isinstance(default, bool):
-                return v.strip().lower() in ('1', 'true', 'yes', 'on')
-            if isinstance(default, int):
-                return int(float(v))
-            if isinstance(default, float):
-                return float(v)
-        except ValueError:
-            return default
-        return v
-
-    def set(self, sec, key, value):
-        if not self.cp.has_section(sec):
-            self.cp.add_section(sec)
-        self.cp.set(sec, key, str(value))
-
-    def items(self, sec):
-        try:
-            return self.cp.items(sec)
-        except Exception:
-            return []
-
-    def clear(self, sec):
-        if self.cp.has_section(sec):
-            self.cp.remove_section(sec)
-
-    def save(self):
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + '.tmp'
-            with open(tmp, 'w') as fh:
-                self.cp.write(fh)
-            os.replace(tmp, self.path)
-        except Exception:
-            pass
-
-    def bind(self, sec, pairs):
-        """Load tk variables from the file, and save them on every change."""
-        for key, var in pairs:
-            cur = var.get()
-            var.set(self.get(sec, key, cur))
-
-            def store(*a, k=key, v=var):
-                try:
-                    self.set(sec, k, v.get())
-                    self.save()
-                except Exception:
-                    pass
-            var.trace_add('write', store)
-
-
-def camera_state(win):
-    """Camera as plain data, independent of the window size."""
-    w, h = win.size()
-    s = max(win.scale, 1e-9)
-    return {'yaw': round(win.yaw, 5), 'pitch': round(win.pitch, 5),
-            'target': [round(float(v), 3) for v in win.target],
-            'span': round(min(w, h) / s, 4),
-            'pan': [round(win.pan[0] / s, 4), round(win.pan[1] / s, 4)]}
-
-
-def apply_camera(win, cam):
-    try:
-        w, h = win.size()
-        win.scale = min(w, h) / max(float(cam.get('span') or 100), 1e-6)
-        win.yaw = float(cam.get('yaw', win.yaw))
-        win.pitch = float(cam.get('pitch', win.pitch))
-        t = cam.get('target') or win.target
-        win.target = (float(t[0]), float(t[1]), float(t[2]))
-        p = cam.get('pan') or [0, 0]
-        win.pan = [float(p[0]) * win.scale, float(p[1]) * win.scale]
-        win.user_view = True
-        return True
-    except (TypeError, ValueError, IndexError, AttributeError):
-        return False
-
-
-class _FlowBar(object):
-    """A frame whose child groups flow left-to-right and wrap to new rows."""
-
-    def __init__(self, tk, parent, bg, gap=10, vgap=4):
-        self.tk, self.bg, self.gap, self.vgap = tk, bg, gap, vgap
-        self.frame = tk.Frame(parent, bg=bg, height=40)
-        self.groups = []
-        self.frame.bind('<Configure>', lambda e: self.layout())
-        self.frame.after_idle(self.layout)
-
-    def group(self):
-        g = self.tk.Frame(self.frame, bg=self.bg)
-        self.groups.append(g)
-        return g
-
-    def layout(self):
-        W = self.frame.winfo_width()
-        if W <= 1:
-            W = self.frame.winfo_toplevel().winfo_width()
-        x, y, row_h = 6, self.vgap, 0
-        for g in self.groups:
-            w, h = g.winfo_reqwidth(), g.winfo_reqheight()
-            if x > 6 and x + w > W - 6:            # wrap to a new row
-                x, y, row_h = 6, y + row_h + self.vgap, 0
-            g.place(x=x, y=y)
-            x += w + self.gap
-            row_h = max(row_h, h)
-        total = y + row_h + self.vgap
-        if int(self.frame.cget('height')) != total:
-            self.frame.config(height=total)
-
-
-class _Ribbon(object):
-    """Word-like ribbon: tabs (categories) with captioned groups.
-    Collapse with the button on the right, double-click on a tab, or
-    Ctrl+F1; clicking a tab while collapsed opens it again."""
-
-    def __init__(self, tk, parent):
-        self.tk = tk
-        self.frame = tk.Frame(parent, bg=C['bar'])
-        self.head = tk.Frame(self.frame, bg=C['tabs'])
-        self.head.pack(fill='x')
-        self.body = tk.Frame(self.frame, bg=C['bar'])
-        self.body.pack(fill='x')
-        self.tabs, self.current, self.collapsed = {}, None, False
-        self.btn = tk.Label(self.head, text='Collapse ribbon', bg=C['tabs'],
-                            fg=C['muted'], cursor='hand2',
-                            font=('TkDefaultFont', 8))
-        self.btn.pack(side='right', padx=10)
-        self.btn.bind('<Button-1>', lambda e: self.toggle())
-        self.extra = tk.Frame(self.head, bg=C['tabs'])  # right side widgets
-        self.extra.pack(side='right')
-
-    def tab(self, name):
-        tk = self.tk
-        lb = tk.Label(self.head, text=name, padx=14, pady=4, bg=C['tabs'],
-                      fg=C['muted'], cursor='hand2',
-                      font=('TkDefaultFont', 9, 'bold'))
-        lb.pack(side='left')
-        lb.bind('<Button-1>', lambda e, n=name: self.select(n))
-        lb.bind('<Double-Button-1>', lambda e: self.toggle())
-        page = _FlowBar(tk, self.body, C['bar'])
-        self.tabs[name] = (lb, page)
-        if self.current is None:
-            self.select(name)
-        return page
-
-    def group(self, page, caption):
-        """Captioned group inside a tab page (caption under it, like Word)."""
-        tk = self.tk
-        outer = page.group()
-        tk.Frame(outer, width=1, bg=C['grid_major']).pack(side='right',
-                                                          fill='y', padx=(8, 0))
-        col = tk.Frame(outer, bg=C['bar'])
-        col.pack(side='left', fill='y')
-        tk.Label(col, text=caption, bg=C['bar'], fg=C['muted'],
-                 font=('TkDefaultFont', 7, 'bold')).pack(side='bottom')
-        body = tk.Frame(col, bg=C['bar'])
-        body.pack(side='top', expand=True)
-        return body
-
-    def select(self, name):
-        if self.collapsed:
-            self.toggle()
-        for n, (lb, page) in self.tabs.items():
-            if n == name:
-                lb.config(bg=C['bar'], fg=C['ap'])
-                page.frame.pack(fill='x')
-                page.frame.after_idle(page.layout)
-            else:
-                lb.config(bg=C['tabs'], fg=C['muted'])
-                page.frame.pack_forget()
-        self.current = name
-
-    def toggle(self):
-        self.collapsed = not self.collapsed
-        if self.collapsed:
-            self.body.pack_forget()
-            self.btn.config(text='Expand ribbon')
-        else:
-            self.body.pack(fill='x')
-            self.btn.config(text='Collapse ribbon')
-
-
-LANE_COL = {'wifi': 'rf', 'auto': 'rf', 'wired': 'wired',
-            'control': 'control', 'adhoc': 'peer', 'mesh': 'peer'}
-KIND_RANK = {'ctrl': 0, 'switch': 1, 'ap': 2, 'host': 3, 'sta': 3, 'car': 3}
-
-
-def build_tree(nodes, edges):
-    """Turn devices + links into git-graph rows.
-    nodes: [(name, kind)]; edges: [(a, b, link_type, text)].
-    Each device appears once; parents are higher in the hierarchy
-    (controller > switch > AP > host / station). Extra links of an already
-    placed device are listed in its 'also' field."""
-    kind = dict(nodes)
-    kids, also = {}, {}
-    for a, b, lt, txt in edges:
-        if a not in kind or b not in kind:
-            continue
-        ra, rb = KIND_RANK.get(kind[a], 9), KIND_RANK.get(kind[b], 9)
-        if (rb, b) < (ra, a):
-            a, b = b, a
-        kids.setdefault(a, []).append((b, lt, txt))
-    order = sorted(kind, key=lambda n: (KIND_RANK.get(kind[n], 9), n))
-    rows, placed = [], {}
-
-    def visit(n, depth, parent, lt, txt):
-        placed[n] = len(rows)
-        rows.append({'name': n, 'kind': kind[n], 'depth': depth,
-                     'parent': parent, 'link': lt, 'link_text': txt,
-                     'also': []})
-        me = placed[n]
-        for c, clt, ctxt in sorted(kids.get(n, []),
-                                   key=lambda k: (KIND_RANK.get(kind[k[0]], 9),
-                                                  k[0])):
-            if c in placed:
-                rows[placed[c]]['also'].append('%s %s' % (clt, n))
-                rows[me]['also'].append('%s %s' % (clt, c))
-                continue
-            visit(c, depth + 1, me, clt, ctxt)
-    for n in order:
-        if n not in placed:
-            visit(n, 0, None, None, '')
-    return rows
-
-
-class _TreePanel(object):
-    """Device / connection list drawn like `git log --graph`.
-    provider must offer: tree_rows() -> rows (see build_tree, plus
-    optional 'detail'), tree_menu(menu, row), tree_activate(row),
-    tree_select(row), draw_kind_icon(canvas, kind, x, y)."""
-    ROW = 30
-
-    def __init__(self, tk, root, provider, title='Devices & connections'):
-        self.tk, self.p = tk, provider
-        top = self.top = tk.Toplevel(root)
-        top.title(title)
-        top.configure(bg=C['bg'])
-        top.geometry('460x620')
-        head = tk.Frame(top, bg=C['bar'], padx=8, pady=6)
-        head.pack(fill='x')
-        tk.Label(head, text=title, bg=C['bar'], fg=C['text'],
-                 font=('TkDefaultFont', 11, 'bold')).pack(side='left')
-        self.filter = tk.StringVar()
-        e = tk.Entry(head, textvariable=self.filter, width=14, relief='flat',
-                     bg=C['btn'], fg=C['text'], insertbackground=C['text'],
-                     highlightthickness=1, highlightbackground=C['grid_major'])
-        e.pack(side='right')
-        tk.Label(head, text='filter', bg=C['bar'], fg=C['muted']).pack(
-            side='right', padx=4)
-        self.filter.trace_add('write', lambda *a: self.refresh())
-        tk.Label(top, text='click: select   double-click: go to + inspect   '
-                 'right-click: actions', bg=C['bg'], fg=C['muted'],
-                 font=('TkDefaultFont', 8)).pack(fill='x')
-        wrap = tk.Frame(top, bg=C['bg'])
-        wrap.pack(fill='both', expand=True)
-        self.cv = tk.Canvas(wrap, bg=C['bg'], highlightthickness=0)
-        sb = tk.Scrollbar(wrap, orient='vertical', command=self.cv.yview)
-        self.cv.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
-        self.cv.pack(side='left', fill='both', expand=True)
-        self.cv.bind('<Button-1>', self.on_click)
-        self.cv.bind('<Double-Button-1>', self.on_double)
-        self.cv.bind('<Button-3>', self.on_menu)
-        for ev, d in (('<Button-4>', -1), ('<Button-5>', 1)):
-            self.cv.bind(ev, lambda e, d=d: self.cv.yview_scroll(d * 2, 'units'))
-        self.cv.bind('<MouseWheel>', lambda e: self.cv.yview_scroll(
-            -1 if e.delta > 0 else 1, 'units'))
-        top.protocol('WM_DELETE_WINDOW', self.close)
-        self.rows, self.sel = [], None
-        self.alive = True
-        self.refresh()
-
-    def close(self):
-        self.alive = False
-        self.top.destroy()
-
-    def row_at(self, y):
-        i = int(self.cv.canvasy(y) // self.ROW)
-        return self.rows[i] if 0 <= i < len(self.rows) else None
-
-    def on_click(self, e):
-        r = self.row_at(e.y)
-        if r:
-            self.sel = r['name']
-            self.p.tree_select(r)
-            self.refresh()
-
-    def on_double(self, e):
-        r = self.row_at(e.y)
-        if r:
-            self.p.tree_activate(r)
-
-    def on_menu(self, e):
-        r = self.row_at(e.y)
-        if not r:
-            return
-        self.sel = r['name']
-        self.refresh()
-        m = self.tk.Menu(self.top, tearoff=0, bg=C['btn'], fg=C['text'],
-                         activebackground=C['ap'], activeforeground='white')
-        self.p.tree_menu(m, r)
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
-
-    def refresh(self):
-        if not self.alive or not self.top.winfo_exists():
-            return
-        rows = self.p.tree_rows()
-        f = self.filter.get().strip().lower()
-        if f:
-            keep = set()
-            for i, r in enumerate(rows):
-                if f in (r['name'] + ' ' + r.get('detail', '')).lower():
-                    j = i
-                    while j is not None:               # keep the branch
-                        keep.add(j)
-                        j = rows[j]['parent']
-            remap, out = {}, []
-            for i, r in enumerate(rows):
-                if i in keep:
-                    remap[i] = len(out)
-                    out.append(dict(r))
-            for r in out:
-                r['parent'] = remap.get(r['parent'])
-            rows = out
-        self.rows = rows
-        cv, R = self.cv, self.ROW
-        cv.delete('all')
-        cv.configure(bg=C['bg'])
-        maxd = max([r['depth'] for r in rows] or [0])
-        tx = 22 + (maxd + 1) * 22
-        for i, r in enumerate(rows):
-            y = i * R + R / 2
-            if r['name'] == self.sel:
-                cv.create_rectangle(0, i * R + 1, 2000, (i + 1) * R - 1,
-                                    fill=C['halo'], outline='')
-        for i, r in enumerate(rows):                       # branches
-            if r['parent'] is None:
-                continue
-            p = r['parent']
-            px, py = 18 + rows[p]['depth'] * 22, p * R + R / 2
-            cx, cy = 18 + r['depth'] * 22, i * R + R / 2
-            col = C.get(LANE_COL.get(r['link'] or '', ''), C['axis'])
-            cv.create_line(px, py + 7, px, cy - 12, px, cy - 2, px + 4, cy,
-                           cx - 7, cy, fill=col, width=2.5, smooth=True,
-                           dash=(4, 3) if r['link'] in ('control', 'auto',
-                                                        'adhoc', 'mesh')
-                           else None)
-        for i, r in enumerate(rows):                       # dots + text
-            x, y = 18 + r['depth'] * 22, i * R + R / 2
-            self.p.draw_kind_icon(cv, r['kind'], x, y)
-            cv.create_text(tx, y - 6, anchor='w', text=r['name'],
-                           fill=C['text'], font=('TkDefaultFont', 10, 'bold'))
-            sub = r.get('detail', '')
-            if r['link']:
-                sub = ('%s %s' % (r['link'], r.get('link_text') or '')).strip() \
-                    + ('  ·  ' + sub if sub else '')
-            if r['also']:
-                sub += '  ·  also: ' + ', '.join(r['also'])
-            cv.create_text(tx, y + 8, anchor='w', text=sub, fill=C['muted'],
-                           font=('TkDefaultFont', 8))
-        cv.configure(scrollregion=(0, 0, 600, max(len(rows) * R, 10)))
-
-
-PIC_EDIT_KEYS = ('crop_l', 'crop_t', 'crop_r', 'crop_b', 'brightness',
-                 'contrast', 'saturation', 'grayscale', 'invert', 'flip_h',
-                 'flip_v', 'rot90', 'key_white', 'key_level')
-PIC_EDIT_DEFAULTS = {'crop_l': 0.0, 'crop_t': 0.0, 'crop_r': 0.0,
-                     'crop_b': 0.0, 'brightness': 100.0, 'contrast': 100.0,
-                     'saturation': 100.0, 'grayscale': False, 'invert': False,
-                     'flip_h': False, 'flip_v': False, 'rot90': '0',
-                     'key_white': False, 'key_level': 235.0}
-
-
-def pic_edits_key(p):
-    return tuple(p.get(k, PIC_EDIT_DEFAULTS[k]) for k in PIC_EDIT_KEYS)
-
-
-def apply_pic_edits(img, p):
-    """Non-destructive picture adjustments (RGBA in, RGBA out):
-    rotate (clockwise), flips, crop (% of each side), grayscale,
-    brightness / contrast / saturation (%), invert, white -> transparent."""
-    from PIL import Image, ImageChops, ImageEnhance, ImageOps
-    g = lambda k: p.get(k, PIC_EDIT_DEFAULTS[k])
-    rot = str(g('rot90'))
-    if rot == '90':
-        img = img.transpose(Image.ROTATE_270)
-    elif rot == '180':
-        img = img.transpose(Image.ROTATE_180)
-    elif rot == '270':
-        img = img.transpose(Image.ROTATE_90)
-    if g('flip_h'):
-        img = img.transpose(Image.FLIP_LEFT_RIGHT)
-    if g('flip_v'):
-        img = img.transpose(Image.FLIP_TOP_BOTTOM)
-    w, h = img.size  # crop what you see (after rotate / flip)
-    l, t = float(g('crop_l')) / 100.0, float(g('crop_t')) / 100.0
-    r, b = float(g('crop_r')) / 100.0, float(g('crop_b')) / 100.0
-    if (l or t or r or b) and l + r < 0.98 and t + b < 0.98:
-        img = img.crop((int(w * l), int(h * t), max(int(w * (1 - r)),
-                                                     int(w * l) + 1),
-                        max(int(h * (1 - b)), int(h * t) + 1)))
-    alpha = img.getchannel('A')
-    rgb = img.convert('RGB')
-    if g('grayscale'):
-        rgb = ImageOps.grayscale(rgb).convert('RGB')
-    for key, enh in (('brightness', ImageEnhance.Brightness),
-                     ('contrast', ImageEnhance.Contrast),
-                     ('saturation', ImageEnhance.Color)):
-        v = float(g(key))
-        if abs(v - 100.0) > 1e-6:
-            rgb = enh(rgb).enhance(max(v, 0.0) / 100.0)
-    if g('invert'):
-        rgb = ImageOps.invert(rgb)
-    if g('key_white'):
-        lvl = int(float(g('key_level')))
-        mask = rgb.convert('L').point(lambda v: 0 if v >= lvl else 255)
-        alpha = ImageChops.multiply(alpha, mask)
-    out = rgb.convert('RGBA')
-    out.putalpha(alpha)
-    return out
+# The shared UI toolkit (themes, ribbon, device tree, picture adjustments,
+# icons) is imported from ui_common.py at the top of this file.
 
 
 KIND_LABEL = {'ap': 'access point', 'sta': 'station', 'car': 'car',
               'ctrl': 'controller', 'switch': 'switch', 'host': 'host'}
 CLIENT_KINDS = ('sta', 'car')
-WALL_MODES = [('solid', 'Walls always visible'),
-              ('fade', 'Front walls transparent'),
-              ('cutaway', 'Front walls cut down'),
-              ('outline', 'Walls as outlines')]
 PKT_SPEEDS = [('Real time (1x)', 1.0), ('Slowed 0.5x', 0.5),
               ('Slowed 0.25x', 0.25), ('Slowed 0.1x', 0.1),
               ('Slowed 0.05x', 0.05), ('Paused', 0.0)]
@@ -1814,35 +1234,6 @@ PKT_MULTS = [('x0.01', 0.01), ('x0.1', 0.1), ('x0.25', 0.25), ('x0.5', 0.5),
              ('x1', 1.0), ('x2', 2.0), ('x5', 5.0), ('x10', 10.0)]
 PKT_TRAVEL = 0.45          # seconds of "real time" a dot takes on a link
 PKT_MAX_RATE = 40.0        # dots per second per link, at most
-PKT_MAX = 900              # dots on screen, at most
-
-
-def _mix(c1, c2, t):
-    """Blend two #rrggbb colours (t=0 -> c1, t=1 -> c2)."""
-    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
-    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
-    return '#%02x%02x%02x' % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-
-def _nice_step(span, target=8):
-    raw = max(span, 1e-9) / target
-    p = 10 ** math.floor(math.log10(raw))
-    for m in (1, 2, 5, 10):
-        if raw <= m * p:
-            return m * p
-    return 10 * p
-
-
-def _in_poly(x, y, pts):
-    inside, j = False, len(pts) - 1
-    for i in range(len(pts)):
-        xi, yi = pts[i]
-        xj, yj = pts[j]
-        if (yi > y) != (yj > y) and \
-                x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi:
-            inside = not inside
-        j = i
-    return inside
 
 
 def _safe_color(c, default='#999999'):
@@ -1871,60 +1262,6 @@ def _rate(pps, bps):
     else:
         b = '%d B/s' % bps
     return '%s pkt/s, %s' % (_g(pps), b)
-
-
-def draw_icon(cv, kind, x, y, ow='white', s=1.0):
-    """Device icons, same shapes as custom_edit.py."""
-    k = s
-    if kind == 'ap':
-        cv.create_rectangle(x - 10 * k, y - 7 * k, x + 10 * k, y + 7 * k,
-                            fill=C['ap'], outline=ow, width=2)
-        cv.create_line(x + 6 * k, y - 7 * k, x + 6 * k, y - 15 * k,
-                       fill=C['ap'], width=2)
-        for r in (5 * k, 9 * k):                         # wifi arcs
-            cv.create_arc(x + 6 * k - r, y - 15 * k - r, x + 6 * k + r,
-                          y - 15 * k + r, start=45, extent=90, style='arc',
-                          outline=C['ap'], width=1.5)
-        for i in (-5, 0):                                # leds
-            cv.create_oval(x + i * k - 1.5, y - 1.5, x + i * k + 1.5, y + 1.5,
-                           fill='#9ff0b8', outline='')
-    elif kind == 'sta':
-        cv.create_oval(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
-                       fill=C['sta'], outline=ow, width=2)
-        cv.create_oval(x - 2.5 * k, y - 2.5 * k, x + 2.5 * k, y + 2.5 * k,
-                       fill='white', outline='')
-    elif kind == 'car':
-        cv.create_polygon(x - 7 * k, y - 4 * k, x - 3 * k, y - 10 * k,
-                          x + 5 * k, y - 10 * k, x + 8 * k, y - 4 * k,
-                          fill=C['car'], outline=ow, width=1.5)
-        cv.create_rectangle(x - 1 * k, y - 8.5 * k, x + 4.5 * k, y - 5 * k,
-                            fill='#f3e3d8', outline='')
-        cv.create_rectangle(x - 12 * k, y - 4 * k, x + 12 * k, y + 4 * k,
-                            fill=C['car'], outline=ow, width=2)
-        for wx in (-6, 6):
-            cv.create_oval(x + (wx - 3.5) * k, y + 0.5 * k,
-                           x + (wx + 3.5) * k, y + 7.5 * k,
-                           fill='#26272a', outline=ow, width=1)
-    elif kind == 'ctrl':
-        pts = []
-        for i in range(6):
-            a = math.pi / 6 + i * math.pi / 3
-            pts += [x + 12 * k * math.cos(a), y + 12 * k * math.sin(a)]
-        cv.create_polygon(pts, fill=C['ctrl'], outline=ow, width=2)
-        cv.create_text(x, y, text='C', fill='white',
-                       font=('TkDefaultFont', max(int(9 * k), 6), 'bold'))
-    elif kind == 'switch':
-        cv.create_rectangle(x - 12 * k, y - 6 * k, x + 12 * k, y + 6 * k,
-                            fill=C['switch'], outline=ow, width=2)
-        cv.create_line(x - 7 * k, y - 2 * k, x + 7 * k, y - 2 * k,
-                       fill='white', arrow='last', arrowshape=(3, 4, 2))
-        cv.create_line(x + 7 * k, y + 2 * k, x - 7 * k, y + 2 * k,
-                       fill='white', arrow='last', arrowshape=(3, 4, 2))
-    else:                                                # host
-        cv.create_rectangle(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
-                            fill=C['host'], outline=ow, width=2)
-        cv.create_rectangle(x - 4.5 * k, y - 4.5 * k, x + 4.5 * k, y + 1 * k,
-                            fill='#c4c6cb', outline='')
 
 
 class _Window(object):
@@ -1961,6 +1298,7 @@ class _Window(object):
         self.notice = ('', 0)
         self.tree, self.details = None, {}
         self._tree_t = 0
+        self._anim_fns, self._pkt_drawn, self._status_t = [], False, 0.0
 
         # camera
         self.yaw, self.pitch = math.radians(-30), math.radians(55)
@@ -1968,6 +1306,7 @@ class _Window(object):
         self.target = (0.0, 0.0, 0.0)
 
         root = self.root = tk.Tk()
+        apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.title(cfg['title'])
         root.configure(bg=C['bar'])
         style_ttk(root)
@@ -1997,6 +1336,25 @@ class _Window(object):
             ('wall_mode', self.wall_mode_label),
             ('packet_speed', self.pkt_speed), ('packet_mult', self.pkt_mult),
             ('tooltips', self.tip_mode)])
+        # navigation, accessibility, performance: same code and settings
+        # names as the editor (ui_common.py), kept in profile/gui.ini
+        self.nav_mode = tk.StringVar(value='mouse')
+        self.v_navpad, self.v_fps = V(value=True), V(value=False)
+        self.ui_scale = tk.StringVar(value='100%')
+        self.quality = tk.StringVar(value='auto')
+        self.v_camsave = V(value=False)
+        self.props.bind('input', [('mode', self.nav_mode),
+                                  ('nav_buttons', self.v_navpad)])
+        self.props.bind('ui', [('scale', self.ui_scale)])
+        self.props.bind('performance', [('quality', self.quality),
+                                        ('show_fps', self.v_fps)])
+        self.props.bind('camera', [('remember', self.v_camsave)])
+        self.perf = Perf(self.quality.get())
+        self.quality.trace_add('write', lambda *a: (
+            self.perf.set_mode(self.quality.get()), self.redraw()))
+        self.navpad = _NavPad(self)
+        self.longpress = _LongPress(self)
+        self.cam_saver = _CamSaver(self)
         geo = self.props.get('window', 'geometry', '')
         if geo:
             root.geometry(geo)
@@ -2021,16 +1379,15 @@ class _Window(object):
         cv.bind('<ButtonPress-1>', self.on_press)
         cv.bind('<B1-Motion>', self.on_drag)
         cv.bind('<ButtonRelease-1>', self.on_release)
-        cv.bind('<ButtonPress-3>', self.on_pan_start)
-        cv.bind('<B3-Motion>', self.on_pan)
-        cv.bind('<ButtonPress-2>', self.on_pan_start)
-        cv.bind('<B2-Motion>', self.on_pan)
+        for b in ('2', '3'):            # right / middle drag: pan; click: menu
+            cv.bind('<ButtonPress-%s>' % b, self.on_pan_start)
+            cv.bind('<B%s-Motion>' % b, self.on_pan)
+            cv.bind('<ButtonRelease-%s>' % b, self.on_pan_end)
         cv.bind('<Motion>', self.on_motion)
-        cv.bind('<Leave>', lambda e: self.set_hover(None, None))
+        cv.bind('<Leave>', lambda e: (self.set_hover(None, None),
+                                      self._nav_hover(None)))
         cv.bind('<Double-Button-1>', self.on_double)
-        cv.bind('<MouseWheel>', lambda e: self.zoom(e, 1 if e.delta > 0 else -1))
-        cv.bind('<Button-4>', lambda e: self.zoom(e, 1))
-        cv.bind('<Button-5>', lambda e: self.zoom(e, -1))
+        bind_navigation(self, cv)       # wheel, touchpad (ui_common.py)
         for key, fn in (('t', self.view_top), ('3', self.view_3d),
                         ('f', self.fit), ('d', self.open_tree),
                         ('c', self.open_cli)):
@@ -2041,6 +1398,11 @@ class _Window(object):
             root.bind('<Key-%s>' % key, lambda e, v=var: (v.set(not v.get()),
                                                           self.on_toggle()))
         root.bind('<Control-F1>', lambda e: self.ribbon.toggle())
+        root.bind('<Key>', self.on_key)  # camera keys (arrows, + / -, Home)
+        for seq in ('<Control-k>', '<Control-K>', '<Control-space>'):
+            root.bind(seq, lambda e: (self.open_palette(), 'break')[1])
+        root.bind('<F1>', lambda e: self.show_controls())
+        root.bind('<Shift-F10>', lambda e: self.menu_for_selection())
         self.on_toggle()
         root.after(50, self.tick)
 
@@ -2149,6 +1511,45 @@ class _Window(object):
         g = rb.group(tt, 'LOCKS')
         self._check(g, 'Respect device locks of the file', self.v_locks)
 
+        def pair_combo(parent, var, pairs, width, after=None):
+            shown = tk.StringVar(value=label_of(pairs, var.get()))
+            cb = ttk.Combobox(parent, textvariable=shown, state='readonly',
+                              values=[l for _, l in pairs], width=width)
+            cb.pack(side='left', padx=2)
+
+            def picked(e=None):
+                var.set(key_of(pairs, shown.get()))
+                if after:
+                    after()
+                self.canvas.focus_set()
+            cb.bind('<<ComboboxSelected>>', picked)
+            var.trace_add('write', lambda *a: shown.set(
+                label_of(pairs, var.get())))
+            return cb
+
+        stt = rb.tab('Settings')
+        g = rb.group(stt, 'NAVIGATION')
+        r1, r2 = rows(g)
+        pair_combo(r1, self.nav_mode, NAV_MODES, 10)
+        self._check(r2, 'On-screen buttons', self.v_navpad)
+        g = rb.group(stt, 'PERFORMANCE')
+        r1, r2 = rows(g)
+        tk.Label(r1, text='quality:', bg=C['bar'], fg=C['muted'],
+                 font=('TkDefaultFont', 8)).pack(side='left')
+        pair_combo(r1, self.quality, QUALITY_LABELS, 15)
+        self._check(r2, 'Show frame time', self.v_fps)
+        g = rb.group(stt, 'UI SIZE  (after a restart)')
+        pair_combo(g, self.ui_scale, [(v, v) for v in UI_SCALES], 6,
+                   after=lambda: setattr(self, 'notice', (
+                       'UI size %s: restart the viewer to apply it'
+                       % self.ui_scale.get(), time.time() + 6)))
+        g = rb.group(stt, 'CAMERA')
+        self._check(g, 'Remember in the topology file', self.v_camsave)
+        g = rb.group(stt, 'HELP')
+        r1, r2 = rows(g)
+        self._btn(r1, 'Controls (F1)', self.show_controls, width=13)
+        self._btn(r2, 'Search (Ctrl+K)', self.open_palette, width=13)
+
     def on_toggle(self):
         if self.v_ranges.get():
             self.cb_outline.pack(side='left', after=self.cb_ranges)
@@ -2177,6 +1578,7 @@ class _Window(object):
         return 'solid'
 
     def on_resize(self, e):
+        self._wh = (max(e.width, 200), max(e.height, 200))
         if self.user_view or not self.placed():
             self.redraw()
         else:
@@ -2211,9 +1613,13 @@ class _Window(object):
                 elif isinstance(item, dict) and item.get('type') == 'notice':
                     self.notice = (item.get('text', ''), time.time() + 8)
                 else:
+                    old = self.data
                     self.data = item
                     self.data.setdefault('traffic', [])
                     self.update_rate_label()
+                    if not self.v_rates.get() and _without_traffic(item) == \
+                            _without_traffic(old):
+                        continue    # only rates changed: the packet layer shows it
                 changed = True
         except queue.Empty:
             pass
@@ -2230,13 +1636,26 @@ class _Window(object):
             else:
                 self.fit()
             self.fitted = True
-        if changed or self.v_anim.get() or self.drag or self.dots:
+            self.root.after(700, self.cam_saver.arm)   # initial camera set
+        if changed or self.drag:
             self.redraw()
+            self._pkt_drawn = bool(self.dots)
+        elif self.v_anim.get():
+            self.animate()
+            self._pkt_drawn = bool(self.dots)
+        elif self.dots or self._pkt_drawn:     # last frame clears the dots
+            self.animate(('pkt',))
+            self._pkt_drawn = bool(self.dots)
+        if now - self._status_t > 0.5:          # notices expire on time
+            self._status_t = now
+            self.update_status(self.positions(),
+                               dict((n['name'], n) for n in self.data['nodes']))
         if changed and self.tree and self.tree.alive and \
                 now - self._tree_t > 1.0:
             self._tree_t = now
             self.tree.refresh()
-        self.root.after(40, self.tick)          # ~25 frames per second
+        # frame rate follows the quality level (30 / 20 / 12 fps)
+        self.root.after(max(20, int(1000 / self.perf.q('fps'))), self.tick)
 
     def node(self, name):
         for n in self.data['nodes']:
@@ -2315,8 +1734,16 @@ class _Window(object):
         return dx + self.target[0], dy + self.target[1]
 
     def size(self):
-        return (max(self.canvas.winfo_width(), 200),
-                max(self.canvas.winfo_height(), 200))
+        """Canvas size. Cached from <Configure> events: project() runs for
+        every drawn point, and asking Tk each time cost two round trips
+        per point (most of the redraw time)."""
+        wh = getattr(self, '_wh', None)
+        if wh is None:
+            wh = (max(self.canvas.winfo_width(), 200),
+                  max(self.canvas.winfo_height(), 200))
+            if self.canvas.winfo_width() > 1:    # mapped: size is real
+                self._wh = wh
+        return wh
 
     def world_box(self):
         pos = self.positions()
@@ -2402,6 +1829,12 @@ class _Window(object):
 
     def on_press(self, e):
         self.press = (e.x, e.y)
+        act = self.navpad.at(e.x, e.y) if self.v_navpad.get() else None
+        if act:                                  # on-screen camera button
+            self.drag = None
+            self.navpad.press(act)
+            return
+        self.longpress.begin(e)
         name = self.node_at(e.x, e.y)
         if name and self.movable(name):
             xyz = self.positions()[name]
@@ -2428,13 +1861,23 @@ class _Window(object):
             self.drag = {'mode': 'pic', 'i': i, 'moved': False,
                          'off': (p['x'] - mx, p['y'] - my)}
             return
+        if e.state & 0x0001:            # Shift + drag empty space: pan
+            self.drag = {'mode': 'pan', 'last': (e.x, e.y), 'moved': False}
+            return
         self.drag = {'mode': 'rotate', 'last': (e.x, e.y), 'moved': False}
 
     def on_drag(self, e):
+        self.longpress.moved(e)
         d = self.drag
         if not d:
             return
         self.mouse = (e.x, e.y)
+        if d['mode'] == 'pan':
+            d['moved'] = d['moved'] or math.hypot(
+                e.x - self.press[0], e.y - self.press[1]) > 3
+            lx, ly = d['last']
+            d['last'] = (e.x, e.y)
+            return cam_pan(self, e.x - lx, e.y - ly)
         if d['mode'] == 'rotate':
             d['moved'] = d['moved'] or math.hypot(
                 e.x - self.press[0], e.y - self.press[1]) > 3
@@ -2442,7 +1885,7 @@ class _Window(object):
             lx, ly = d['last']
             self.yaw += (e.x - lx) * 0.01
             self.pitch = min(max(self.pitch + (e.y - ly) * 0.01, 0.0),
-                             math.radians(85))
+                             PITCH_MAX)
             d['last'] = (e.x, e.y)
         elif d['mode'] in ('wall', 'pic'):
             d['moved'] = True
@@ -2487,6 +1930,8 @@ class _Window(object):
         self.redraw()
 
     def on_release(self, e):
+        self.longpress.cancel()
+        self.navpad.release()
         d, self.drag = self.drag, None
         if d and d['mode'] == 'node':
             self.send_move(d['name'], d['xyz'])
@@ -2495,7 +1940,7 @@ class _Window(object):
             obj = (self.walls() if d['mode'] == 'wall'
                    else self.layout['pictures'])[d['i']]
             self.send(('%s_move' % d['mode'], d['i'], obj['x'], obj['y']))
-        elif d and d['mode'] == 'rotate' and not d['moved']:
+        elif d and d['mode'] in ('rotate', 'pan') and not d['moved']:
             self.sel_item = None
             self.selected = None
         self.redraw()
@@ -2518,33 +1963,156 @@ class _Window(object):
 
     def on_pan_start(self, e):
         self.pan_last = (e.x, e.y)
+        self.pan_from, self.pan_moved = (e.x, e.y), False
 
     def on_pan(self, e):
-        self.user_view = True
+        if math.hypot(e.x - self.pan_from[0], e.y - self.pan_from[1]) > 4:
+            self.pan_moved = True
         lx, ly = self.pan_last
-        self.pan[0] += e.x - lx
-        self.pan[1] += e.y - ly
         self.pan_last = (e.x, e.y)
-        self.redraw()
+        cam_pan(self, e.x - lx, e.y - ly)
+
+    def on_pan_end(self, e):
+        """Right click (or two-finger tap) without dragging: menu."""
+        right = 2 if self.root.tk.call('tk', 'windowingsystem') == 'aqua' \
+            else 3                      # macOS numbers the right button 2
+        if not getattr(self, 'pan_moved', True) and e.num == right:
+            self.context_menu(e.x, e.y, e.x_root, e.y_root)
 
     def zoom(self, e, direction):
-        self.user_view = True
-        k = 1.15 if direction > 0 else 1 / 1.15
-        w, h = self.size()
-        mx, my = e.x - w / 2, e.y - h / 2
-        self.pan[0] = mx - (mx - self.pan[0]) * k        # zoom toward mouse
-        self.pan[1] = my - (my - self.pan[1]) * k
-        self.scale *= k
-        self.redraw()
+        cam_zoom(self, 1.15 if direction > 0 else 1 / 1.15, e.x, e.y)
+
+    def _nav_hover(self, act):
+        if act != self.navpad.hover:
+            self.navpad.hover = act
+            self.redraw()
+
+    def on_key(self, e):
+        """Camera keys (arrows pan, Shift+arrows rotate / tilt, + / -
+        zoom, Home fit) and the Menu key."""
+        if typing_in(e.widget):
+            return
+        if e.keysym in ('Menu', 'App'):
+            return self.menu_for_selection()
+        if (getattr(e, 'state', 0) or 0) & 0x0004:     # Ctrl combos
+            return
+        nav_key(self, e)
+
+    def _menu(self, parent=None):
+        return self.tk.Menu(parent or self.root, tearoff=0, bg=C['btn'],
+                            fg=C['text'], activebackground=C['ap'],
+                            activeforeground='white')
+
+    def context_menu(self, x, y, xr, yr):
+        """Right click / two-finger tap / press and hold / Menu key."""
+        m = self._menu()
+        name = self.node_at(x, y)
+        if name:
+            self.selected = name
+            self.tree_menu(m, {'name': name})
+        else:
+            wl = self.wall_at(x, y) if self.v_walls.get() else None
+            if wl is not None:
+                m.add_command(label='Wall %s' % self.walls()[wl]['name'],
+                              state='disabled')
+                m.add_separator()
+            for label, fn in (('3D view   (3)', self.view_3d),
+                              ('Top view   (T)', self.view_top),
+                              ('Fit   (F)', self.fit),
+                              ('Save view', self.save_view)):
+                m.add_command(label=label, command=fn)
+            m.add_separator()
+            m.add_command(label='Devices list   (D)', command=self.open_tree)
+            m.add_command(label='CLI terminal   (C)', command=self.open_cli)
+        m.add_separator()
+        m.add_command(label='Command palette   (Ctrl+K)',
+                      command=self.open_palette)
+        m.add_command(label='Controls & shortcuts   (F1)',
+                      command=self.show_controls)
+        try:
+            m.tk_popup(xr, yr)
+        finally:
+            m.grab_release()
+
+    def menu_for_selection(self):
+        """Menu key / Shift+F10: the context menu of the selected (or
+        hovered) device, or of the view."""
+        name = self.selected or self.hover
+        p = self.positions().get(name) if name else None
+        if p is not None:
+            x, y, _ = self.project(*p)
+        else:
+            w, h = self.size()
+            x, y = w / 2, h / 2
+        cv = self.canvas
+        self.context_menu(x, y, cv.winfo_rootx() + int(x),
+                          cv.winfo_rooty() + int(y))
+
+    def palette_actions(self):
+        acts = [('View: 3D view (3)', self.view_3d),
+                ('View: top view (T)', self.view_top),
+                ('View: fit (F)', self.fit),
+                ('View: save view', self.save_view),
+                ('View: restore saved view', self.restore_view),
+                ('View: dark mode on / off', lambda: (
+                    self.v_dark.set(not self.v_dark.get()),
+                    self.toggle_theme())),
+                ('Tools: devices list (D)', self.open_tree),
+                ('Tools: CLI terminal (C)', self.open_cli),
+                ('Tools: live config of the selected device',
+                 self.live_for_selected),
+                ('Help: controls & shortcuts (F1)', self.show_controls)]
+        for label, var in (
+                ('ranges', self.v_ranges), ('sphere', self.v_sphere),
+                ('labels', self.v_labels), ('links', self.v_links),
+                ('walls', self.v_walls), ('pictures', self.v_pics),
+                ('animation', self.v_anim), ('packets', self.v_pkts),
+                ('rates on links', self.v_rates),
+                ('connected devices badge', self.v_badges),
+                ('on-screen camera buttons', self.v_navpad),
+                ('frame time', self.v_fps)):
+            acts.append(('Show: %s on / off' % label, lambda v=var: (
+                v.set(not v.get()), self.on_toggle())))
+        for k, l in NAV_MODES:
+            acts.append(('Settings: navigation %s' % l,
+                         lambda k=k: self.nav_mode.set(k)))
+        for k, l in QUALITY_LABELS:
+            acts.append(('Settings: quality %s' % l,
+                         lambda k=k: self.quality.set(k)))
+        for act, fn in NAV_ACTIONS.items():
+            acts.append(('Camera: %s' % NAV_TIPS.get(act, act),
+                         lambda f=fn: f(self)))
+        for n in self.data['nodes']:
+            acts.append(('Go to: %s' % n['name'], lambda nm=n['name']: (
+                self.go_to(nm), self.open_details(nm))))
+        return acts
+
+    def open_palette(self):
+        _Palette(self.root, self.palette_actions())
+
+    def show_controls(self):
+        show_help(self.root, 'Controls & shortcuts', NAV_HELP + VIEWER_HELP)
+
+    def persist_camera(self):
+        """Called by the camera saver: with Settings > Camera > Remember,
+        view.last goes into the topology file (only that key, same owner),
+        so the viewer and the editor open where you left."""
+        path = (self.layout or {}).get('source')
+        if self.v_camsave.get() and path and os.path.isfile(path):
+            write_view(path, camera_state(self), 'custom_gui')
 
     def set_hover(self, node, wall):
         if (node, wall) != (self.hover, self.hover_wall):
             self.hover, self.hover_wall = node, wall
-            if not self.v_anim.get():
-                self.redraw()
+            self.redraw()                      # highlight + tooltip
 
     def on_motion(self, e):
         self.mouse = (e.x, e.y)
+        act = self.navpad.at(e.x, e.y) if self.v_navpad.get() else None
+        self._nav_hover(act)
+        if act:
+            self.canvas.config(cursor='hand2')
+            return
         h = self.node_at(e.x, e.y)
         wl = None
         if h is None and self.v_walls.get():
@@ -2553,10 +2121,11 @@ class _Window(object):
             or (h is None and wl is None and self.pic_at(e.x, e.y) is not None)
         self.canvas.config(cursor='fleur' if (h and self.movable(h)) or
                            movable_item else '')
-        if (h, wl) != (self.hover, self.hover_wall) or h or wl is not None:
+        if (h, wl) != (self.hover, self.hover_wall):
             self.hover, self.hover_wall = h, wl
-            if not self.v_anim.get():
-                self.redraw()
+            self.redraw()                      # highlight changes
+        elif h or wl is not None:
+            self.animate(('tip',))             # the tooltip follows the mouse
 
     # --------------------------------------------------------- packets ----
     def speed(self):
@@ -2592,7 +2161,7 @@ class _Window(object):
                 self.acc[key] = acc - n
                 size = bps / pps if pps else 100.0
                 for i in range(n):
-                    if len(self.dots) >= PKT_MAX:
+                    if len(self.dots) >= self.perf.q('dots'):
                         break
                     self.dots.append((a, b, kind,
                                       self.sim_t - dt * sp * i / max(n, 1),
@@ -2635,7 +2204,8 @@ class _Window(object):
                                     font=('TkDefaultFont', 8, 'bold'))
 
     # --------------------------------------------------------- drawing ----
-    def circle_pts(self, x, y, z, r, n=56):
+    def circle_pts(self, x, y, z, r, n=None):
+        n = n or self.perf.q('circle')
         pts = []
         for i in range(n):
             a = 2 * math.pi * i / n
@@ -2644,27 +2214,32 @@ class _Window(object):
         return pts
 
     def sphere(self, p, r, color, width=1.5, dash=None, fill=None,
-               rings=(-60, -30, 0, 30, 60), meridians=3, soft=0.55):
-        """Wireframe sphere of radius r (world units) centred on p."""
+               rings=None, meridians=3, soft=0.55):
+        """Wireframe sphere of radius r (world units) centred on p.
+        Detail follows the quality level (Settings > Performance)."""
         cv = self.canvas
         x, y, z = p
         cx, cy, _ = self.project(x, y, z)
         R = r * self.scale
-        if fill:                                   # translucent body
+        if rings is None:
+            rings = self.perf.q('rings')
+        meridians = min(meridians, self.perf.q('meridians'))
+        seg = self.perf.q('ring_seg')
+        if fill and self.perf.q('stipple'):        # translucent body
             cv.create_oval(cx - R, cy - R, cx + R, cy + R,
                            fill=fill, stipple='gray12', outline='')
         inner = _mix(color, C['bg'], soft)         # lighter inner lines
         for lat in rings:                          # horizontal rings
             a = math.radians(lat)
             pts = self.circle_pts(x, y, z + r * math.sin(a),
-                                  r * math.cos(a), 40)
+                                  r * math.cos(a), seg)
             cv.create_polygon(pts, fill='', outline=inner,
                               width=1.5 if lat == 0 else 1, dash=dash)
         for k in range(meridians):                 # vertical great circles
             az = math.pi * k / meridians
             pts = []
-            for i in range(41):
-                t = 2 * math.pi * i / 40
+            for i in range(seg + 1):
+                t = 2 * math.pi * i / seg
                 sx, sy, _ = self.project(x + r * math.cos(t) * math.cos(az),
                                          y + r * math.cos(t) * math.sin(az),
                                          z + r * math.sin(t))
@@ -2673,14 +2248,81 @@ class _Window(object):
         cv.create_oval(cx - R, cy - R, cx + R, cy + R,     # silhouette
                        outline=color, width=width, dash=dash)
 
-    def redraw(self):
+    # Animated layers: ripples, radio waves, packets and the tooltip change
+    # every frame; everything else only when the data or the view changes.
+    # redraw() draws all of it and leaves an invisible anchor item where each
+    # animated layer sits in the stacking order; animate() redraws just the
+    # animated layers and puts them back on their anchor.
+    def _anim_layer(self, name, fn):
+        self.canvas.create_line(0, 0, 0, 0, state='hidden',
+                                tags=('anchor_' + name,))
+        self._anim_fns.append((name, fn))
+        self._draw_tagged(name, fn)
+
+    def _draw_tagged(self, name, fn):
+        real = self.canvas
+        self.canvas = _Tagger(real, ('anim', 'anim_' + name))
+        try:
+            fn()
+        finally:
+            self.canvas = real
+
+    def animate(self, names=None):
         if not hasattr(self, 'canvas'):
             return
         cv = self.canvas
+        t0 = time.perf_counter()
+        for name, fn in self._anim_fns:
+            if names and name not in names:
+                continue
+            cv.delete('anim_' + name)
+            self._draw_tagged(name, fn)
+            cv.tag_raise('anim_' + name, 'anchor_' + name)
+        if not names:                           # a full animation frame
+            self.perf.record(time.perf_counter() - t0)
+
+    def draw_ripples(self, pos, nodes):
+        if not (self.v_ranges.get() and self.v_anim.get()):
+            return
+        cv = self.canvas
+        t = time.time() - self.t0
+        sphere = self.v_sphere.get()
+        for name, p in pos.items():
+            n = nodes[name]
+            if n['range'] <= 0:
+                continue
+            is_ap = n['kind'] == 'ap'
+            period = 2.4 if is_ap else 3.2
+            count = min(3 if is_ap else 1, self.perf.q('waves'))
+            base = C['ap_ring'] if is_ap else C['sta_ring']
+            end = C['ap_fill'] if is_ap else C['bg']
+            cx, cy, _ = self.project(*p)
+            for k in range(count):
+                f = ((t / period) + k / count) % 1.0
+                r = n['range'] * f
+                col = _mix(base, end, f)
+                w = 2 if is_ap else 1
+                if sphere:
+                    R = r * self.scale
+                    cv.create_oval(cx - R, cy - R, cx + R, cy + R,
+                                   outline=col, width=w)
+                cv.create_polygon(self.circle_pts(*p, r,
+                                                  self.perf.q('ring_seg')),
+                                  fill='', outline=col, width=w)
+
+    def draw_rf_links(self, rf):
+        t = (time.time() - self.t0) if self.v_anim.get() else 0
+        for a, b, ok, rssi, nwalls, wl, screen in rf:
+            self.draw_rf(a, b, t, ok, rssi, nwalls, wl, screen_points=screen)
+
+    def redraw(self):
+        if not hasattr(self, 'canvas'):
+            return
+        t0 = time.perf_counter()
+        cv = self.canvas
         cv.delete('all')
         cv.configure(bg=C['bg'])
-        t = time.time() - self.t0
-        anim = self.v_anim.get()
+        self._anim_fns = []
         pos = self.positions()
         nodes = {n['name']: n for n in self.data['nodes']}
         projected = {name: self.project(*p) for name, p in pos.items()}
@@ -2729,28 +2371,8 @@ class _Window(object):
                     else:
                         cv.create_polygon(pts, fill='', outline=col,
                                           dash=(4, 4))
-            if anim:                                   # expanding ripples
-                for name, p in pos.items():
-                    n = nodes[name]
-                    if n['range'] <= 0:
-                        continue
-                    is_ap = n['kind'] == 'ap'
-                    period = 2.4 if is_ap else 3.2
-                    count = 3 if is_ap else 1
-                    base = C['ap_ring'] if is_ap else C['sta_ring']
-                    end = C['ap_fill'] if is_ap else C['bg']
-                    cx, cy, _ = self.project(*p)
-                    for k in range(count):
-                        f = ((t / period) + k / count) % 1.0
-                        r = n['range'] * f
-                        col = _mix(base, end, f)
-                        w = 2 if is_ap else 1
-                        if sphere:
-                            R = r * self.scale
-                            cv.create_oval(cx - R, cy - R, cx + R, cy + R,
-                                           outline=col, width=w)
-                        cv.create_polygon(self.circle_pts(*p, r, 40),
-                                          fill='', outline=col, width=w)
+        # expanding ripples (animated layer, redrawn every frame)
+        self._anim_layer('ripple', lambda: self.draw_ripples(pos, nodes))
 
         # walls: flat ones drawn now, 3D faces depth-sorted with the nodes
         wall_items = self.wall_items(pos)
@@ -2803,17 +2425,18 @@ class _Window(object):
                         cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 8,
                                        text='OpenFlow', fill=C['control'],
                                        font=('TkDefaultFont', 8))
+        rf = []                  # wall losses computed once, not every frame
         for name, n in nodes.items():
             if n['kind'] in CLIENT_KINDS and n['ap'] in pos and name in pos \
                     and show_links:
                 d = math.dist(pos[name][:3], pos[n['ap']][:3])
                 ok = d <= max(nodes[n['ap']]['range'], 1e-9)
                 wl, hit = wall_loss(self.walls(), pos[name], pos[n['ap']])
-                self.draw_rf(pos[name], pos[n['ap']], t if anim else 0, ok,
-                             n.get('rssi'), len(hit), wl,
-                             screen_points=(projected[name], projected[n['ap']]))
-        if self.v_pkts.get():
-            self.draw_packets(pos)
+                rf.append((pos[name], pos[n['ap']], ok, n.get('rssi'),
+                           len(hit), wl, (projected[name], projected[n['ap']])))
+        self._anim_layer('rf', lambda: self.draw_rf_links(rf))
+        self._anim_layer('pkt', lambda: self.draw_packets(pos)
+                         if self.v_pkts.get() else None)
         if self.v_rates.get():
             self.draw_rates(pos)
 
@@ -2835,6 +2458,16 @@ class _Window(object):
 
         self.draw_overlay()
         self.update_status(pos, nodes)
+        w, h = self.size()
+        if self.v_navpad.get():                     # on-screen camera pad
+            self.navpad.draw(cv, w, h)
+        else:
+            self.navpad.hits = []
+        if self.v_fps.get():
+            cv.create_text(w - 12, 34, anchor='ne', text=self.perf.text(),
+                           fill=C['muted'], font=('TkFixedFont', 8))
+        self.perf.record(time.perf_counter() - t0)
+        self.cam_saver.check()
 
     def draw_selection(self):
         if not self.sel_item:
@@ -3265,8 +2898,10 @@ class _Window(object):
                        text='drag: rotate   right-drag: pan   wheel: zoom   '
                             'drag device: move   Shift+drag: height   '
                             'double-click device: details   D: devices list'
-                            '   T/3/F: top/3D/fit')
-        # tooltip
+                            '   T/3/F: top/3D/fit   F1: help   Ctrl+K: search')
+        self._anim_layer('tip', self.draw_hover_tip)
+
+    def draw_hover_tip(self):
         if not (self.drag and self.drag.get('mode') == 'rotate'):
             if self.hover:
                 self.draw_tip(self.node_tip(self.hover))
@@ -3543,6 +3178,8 @@ class _Window(object):
         self._btn(bar, 'Close', top.destroy, side='right')
         self.details[name] = top
 
+        job = [None]
+
         def refresh():
             if not top.winfo_exists():
                 return
@@ -3553,7 +3190,15 @@ class _Window(object):
                 txt.delete('1.0', 'end')
                 txt.insert('1.0', body)
                 txt.config(state='disabled')
-            top.after(500, refresh)
+            job[0] = top.after(500, refresh)
+
+        def cancel(e):
+            if e.widget is top and job[0] is not None:
+                try:
+                    top.after_cancel(job[0])
+                except Exception:
+                    pass
+        top.bind('<Destroy>', cancel, add='+')
         refresh()
 
     # ------------------------------------------------- camera / props ----
@@ -3571,6 +3216,10 @@ class _Window(object):
         self.redraw()
 
     def on_close(self):
+        try:
+            self.cam_saver.flush()
+        except Exception:
+            pass
         try:
             self.props.set('window', 'geometry', self.root.geometry())
             self.props.set('window', 'ribbon_tab', self.ribbon.current)
@@ -3602,6 +3251,43 @@ class _Window(object):
 
     def run(self):
         self.root.mainloop()
+
+
+VIEWER_HELP = [
+    ('Viewer', [
+        ('drag a device', 'move it (Mininet-WiFi moves it too)'),
+        ('Shift + drag a device', 'change its height'),
+        ('drag an unlocked wall / picture', 'move it (walls: simulated too)'),
+        ('double-click a device', 'live details window'),
+        ('right-click a device', 'go to, details, associate, terminal...'),
+        ('D / C', 'devices list / CLI terminal'),
+        ('S / A / W / P / K', 'sphere / animation / walls / pictures / '
+                              'packets on or off'),
+        ('Ctrl+F1', 'collapse / expand the ribbon')]),
+]
+
+
+def _without_traffic(data):
+    return dict((k, v) for k, v in (data or {}).items() if k != 'traffic')
+
+
+class _Tagger(object):
+    """Canvas stand-in that adds tags to every item it creates."""
+
+    def __init__(self, canvas, tags):
+        self._canvas, self._tags = canvas, tags
+
+    def __getattr__(self, name):
+        attr = getattr(self._canvas, name)
+        if not name.startswith('create_'):
+            return attr
+        tags = self._tags
+
+        def create(*args, **kw):
+            t = kw.get('tags', ())
+            kw['tags'] = ((t,) if isinstance(t, str) else tuple(t)) + tags
+            return attr(*args, **kw)
+        return create
 
 
 class _LiveConfig(object):
@@ -3668,7 +3354,11 @@ class _LiveConfig(object):
                       else w0.get(key))
         if n['kind'] in ('sta', 'car', 'host'):
             section('ADDRESSING')
-            field('ip', 'IP / mask', w0.get('ip') or info.get('ip'))
+            ip = w0.get('ip') or info.get('ip')
+            if ip and '/' not in str(ip) and w0.get('prefixLen') not in (
+                    None, ''):
+                ip = '%s/%s' % (ip, _g(w0['prefixLen']))
+            field('ip', 'IP / mask', ip)
         ifnames = [e['name'] for e in (info.get('intfs') or [])] + \
             [e['name'] for e in (info.get('wintfs') or [])]
         self.v_if = tk.StringVar(value=ifnames[0] if ifnames else '')

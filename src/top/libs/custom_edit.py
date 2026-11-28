@@ -13,9 +13,19 @@ What you get
     File > Recent files), recovery copy. Auto-save (Home tab): saves the
     open file every couple of minutes, or a recovery copy when untitled
   - profile/editor.ini next to this file keeps your options (toggles,
-    theme, window, ribbon, recent files...); the topology file keeps the
-    camera ('view': last position + a saved view, View > Save view), which
-    custom_gui.py reads too
+    theme, window, ribbon, recent files, navigation, quality...); the
+    topology file keeps the camera ('view.last'), saved by itself when the
+    camera stops moving and when you close - custom_gui.py reads it too
+  - Network tab: Auto-configure (unique IPs, non-overlapping channels,
+    one SSID, controller or standalone APs, cables between APs, hosts
+    wired, AP ranges), Random topology (APs, stations, cars, hosts, a
+    building with rooms), Check network (what would stop the simulation)
+  - Navigation for mouse, touchpad (two-finger scroll pans, Ctrl+scroll
+    zooms, Shift+scroll rotates) and keyboard (arrows, Shift+arrows, + / -,
+    Home), on-screen camera buttons, right-click / two-finger-tap menus,
+    Ctrl+arrows move the selection, Ctrl+K command palette, F1 controls
+  - Settings tab: input (mouse / touchpad), quality (auto / high /
+    balanced / low, for slow computers), frame time, UI size, dark mode
   - Device presets (data/presets/<type>/*.json next to this file): save a
     device's configuration (Inspector > Save config as preset), choose it
     when placing a new device, apply it to one or all devices of a type,
@@ -133,8 +143,47 @@ import json
 import keyword
 import math
 import os
+import pprint
 import re
 import sys
+
+# Shared code: wall math (walls.py), UI toolkit (ui_common.py) and file
+# ownership helpers (fsutil.py) live next to this file.
+try:                                    # imported as a package (libs.*)
+    from .walls import (
+        wall_corners, wall_db, wall_crossed, wall_loss, wall_contains_point,
+        wall_zrange, _poly_overlap, walls_overlap, apply_walls)
+    from .ui_common import (
+        THEMES, C, _BG_KEYS, _FG_KEYS, _BG_OPTS, _FG_OPTS, PREFS_PATH,
+        load_prefs, save_prefs, _norm_col, style_ttk, apply_theme, APP_DIR,
+        Properties, camera_state, apply_camera, _FlowBar, _Ribbon, LANE_COL,
+        KIND_RANK, build_tree, _TreePanel, PIC_EDIT_KEYS, PIC_EDIT_DEFAULTS,
+        pic_edits_key, apply_pic_edits, _mix, _nice_step, _in_poly,
+        draw_icon, WALL_MODES, QUALITY, QUALITY_ORDER, QUALITY_LABELS,
+        UI_SCALES, NAV_MODES, PITCH_MAX, label_of, key_of, Perf,
+        apply_ui_scale, write_view, _CamSaver, cam_pan, cam_zoom, cam_rotate,
+        NAV_ACTIONS, NAV_TIPS, scroll_event, _wheel_steps, bind_navigation,
+        _NoShift, _touchpad, nav_key, typing_in, _NavPad, _LongPress, _Hint,
+        _Palette, show_help, NAV_HELP)
+    from .fsutil import atomic_write, makedirs_owned, match_owner
+except ImportError:                     # run as a script / loaded by path
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from walls import (
+        wall_corners, wall_db, wall_crossed, wall_loss, wall_contains_point,
+        wall_zrange, _poly_overlap, walls_overlap, apply_walls)
+    from ui_common import (
+        THEMES, C, _BG_KEYS, _FG_KEYS, _BG_OPTS, _FG_OPTS, PREFS_PATH,
+        load_prefs, save_prefs, _norm_col, style_ttk, apply_theme, APP_DIR,
+        Properties, camera_state, apply_camera, _FlowBar, _Ribbon, LANE_COL,
+        KIND_RANK, build_tree, _TreePanel, PIC_EDIT_KEYS, PIC_EDIT_DEFAULTS,
+        pic_edits_key, apply_pic_edits, _mix, _nice_step, _in_poly,
+        draw_icon, WALL_MODES, QUALITY, QUALITY_ORDER, QUALITY_LABELS,
+        UI_SCALES, NAV_MODES, PITCH_MAX, label_of, key_of, Perf,
+        apply_ui_scale, write_view, _CamSaver, cam_pan, cam_zoom, cam_rotate,
+        NAV_ACTIONS, NAV_TIPS, scroll_event, _wheel_steps, bind_navigation,
+        _NoShift, _touchpad, nav_key, typing_in, _NavPad, _LongPress, _Hint,
+        _Palette, show_help, NAV_HELP)
+    from fsutil import atomic_write, makedirs_owned, match_owner
 
 
 # ==========================================================================
@@ -360,10 +409,6 @@ WALL_REF = {'concrete': 0.20, 'brick': 0.20, 'wood': 0.05, 'drywall': 0.10,
             'glass': 0.01, 'metal': 0.01, 'custom': 0.20}
 MATERIAL_ORDER = ['concrete', 'brick', 'wood', 'drywall', 'glass', 'metal',
                   'custom']
-WALL_MODES = [('solid', 'Walls always visible'),
-              ('fade', 'Front walls transparent'),
-              ('cutaway', 'Front walls cut down'),
-              ('outline', 'Walls as outlines')]
 
 WALL_SCHEMA = [
     F('name', 'Name', 'wallname', 'general', ''),
@@ -405,171 +450,6 @@ def set_material(w, material):
     if material != 'custom':
         w['loss'], w['color'] = WALL_MATERIALS[material]
     w['ref_thickness'] = WALL_REF.get(material, 0.20)
-
-
-def wall_db(w):
-    """Attenuation of one wall (dB), thickness multiplier included."""
-    loss = float(w.get('loss') or 0)
-    if w.get('material', 'custom') == 'custom':
-        return loss
-    k = float(w.get('thick_mult') or 0)
-    ref = float(w.get('ref_thickness') or 0)
-    if not k or ref <= 0:
-        return loss
-    return max(0.0, loss * (1 + k * (float(w['thickness']) / ref - 1)))
-
-
-def wall_contains_point(w, p, eps=1e-6):
-    """True when point p (x, y, z) is inside the wall's volume
-    (flat 2D walls: inside the footprint, any height)."""
-    a = math.radians(float(w['rotation']))
-    dx, dy = p[0] - w['x'], p[1] - w['y']
-    lx = dx * math.cos(a) + dy * math.sin(a)
-    ly = -dx * math.sin(a) + dy * math.cos(a)
-    if abs(lx) >= float(w['length']) / 2 - eps or \
-            abs(ly) >= float(w['thickness']) / 2 - eps:
-        return False
-    h = float(w.get('height') or 0)
-    if h <= 0:
-        return True
-    z0 = float(w.get('z') or 0)
-    return z0 - eps <= p[2] <= z0 + h + eps
-
-
-def wall_zrange(w):
-    h = float(w.get('height') or 0)
-    if h <= 0:                                   # flat 2D wall: any height
-        return (-1e9, 1e9)
-    z = float(w.get('z') or 0)
-    return (z, z + h)
-
-
-def _poly_overlap(A, B, eps=0.005):
-    """Convex polygons overlap by more than eps (touching is fine)."""
-    for P in (A, B):
-        for i in range(len(P)):
-            x1, y1 = P[i]
-            x2, y2 = P[(i + 1) % len(P)]
-            nx, ny = y1 - y2, x2 - x1
-            L = math.hypot(nx, ny)
-            if L < 1e-12:
-                continue
-            nx, ny = nx / L, ny / L
-            pa = [x * nx + y * ny for x, y in A]
-            pb = [x * nx + y * ny for x, y in B]
-            if min(max(pa), max(pb)) - max(min(pa), min(pb)) <= eps:
-                return False
-    return True
-
-
-def walls_overlap(w1, w2, eps=0.005):
-    za, zb = wall_zrange(w1), wall_zrange(w2)
-    if min(za[1], zb[1]) - max(za[0], zb[0]) <= eps:
-        return False
-    return _poly_overlap(wall_corners(w1), wall_corners(w2), eps)
-
-
-def wall_corners(w):
-    """Footprint corners (x, y), counter-clockwise."""
-    a = math.radians(float(w['rotation']))
-    ca, sa = math.cos(a), math.sin(a)
-    L, T = float(w['length']) / 2, float(w['thickness']) / 2
-    return [(w['x'] + lx * ca - ly * sa, w['y'] + lx * sa + ly * ca)
-            for lx, ly in ((-L, -T), (L, -T), (L, T), (-L, T))]
-
-
-def wall_crossed(w, a, b):
-    """(t0, t1) part of the segment a -> b (x, y, z) inside the wall, or
-    None. Height 0 = 2D wall (any height). Pure math, also used at run
-    time."""
-    ang = math.radians(float(w['rotation']))
-    ca, sa = math.cos(ang), math.sin(ang)
-
-    def local(p):
-        dx, dy = p[0] - w['x'], p[1] - w['y']
-        return dx * ca + dy * sa, -dx * sa + dy * ca
-    (ax, ay), (bx, by) = local(a), local(b)
-    dx, dy = bx - ax, by - ay
-    t0, t1 = 0.0, 1.0
-    L, T = float(w['length']) / 2, float(w['thickness']) / 2
-    for p, q in ((-dx, ax + L), (dx, L - ax), (-dy, ay + T), (dy, T - ay)):
-        if abs(p) < 1e-12:
-            if q < 0:
-                return None
-            continue
-        r = q / p
-        if p < 0:
-            t0 = max(t0, r)
-        else:
-            t1 = min(t1, r)
-        if t0 > t1:
-            return None
-    h = float(w.get('height') or 0)
-    if h <= 0:
-        return (t0, t1)
-    za = a[2] + (b[2] - a[2]) * t0
-    zb = a[2] + (b[2] - a[2]) * t1
-    base = float(w.get('z') or 0)
-    if max(za, zb) >= base and min(za, zb) <= base + h:
-        return (t0, t1)
-    return None
-
-
-def wall_loss(walls, a, b):
-    """(total dB, walls counted) between two points. Walls that overlap
-    along the path (same stretch of the path inside both) are counted once,
-    with the highest loss, so overlapping walls never double the loss."""
-    segs = []
-    for w in walls or []:
-        iv = wall_crossed(w, a, b)
-        if iv:
-            segs.append((iv[0], iv[1], wall_db(w), w))
-    segs.sort(key=lambda s: s[0])
-    total, hit, cur = 0.0, [], None
-    for s in segs:
-        if cur is not None and s[0] < cur[1] - 1e-6:
-            cur[1] = max(cur[1], s[1])
-            if s[2] > cur[2]:
-                cur[2], cur[3] = s[2], s[3]
-            continue
-        if cur is not None:
-            total += cur[2]
-            hit.append(cur[3])
-        cur = [s[0], s[1], s[2], s[3]]
-    if cur is not None:
-        total += cur[2]
-        hit.append(cur[3])
-    return total, hit
-
-
-def apply_walls(walls):
-    """Make Mininet-WiFi subtract wall losses from its RSSI.
-
-    Mininet-WiFi computes RSSI in PropagationModel.__init__. This wraps it.
-    Effective without wmediumd (tc mode) and with wmediumd in its default
-    SNR mode. In interference mode wmediumd computes signals itself (C
-    code), so walls cannot be applied there."""
-    if not walls:
-        return
-    from mn_wifi.propagationModels import PropagationModel
-    orig = getattr(PropagationModel.__init__, '_orig', PropagationModel.__init__)
-
-    def pos(node):
-        try:
-            return [float(v) for v in node.getxyz()]
-        except Exception:
-            return [float(v) for v in node.position]
-
-    def __init__(self, intf, apintf, dist=0):
-        orig(self, intf, apintf, dist)
-        try:
-            loss = wall_loss(walls, pos(intf.node), pos(apintf.node))[0]
-            if loss:
-                self.rssi = self.rssi - loss
-        except Exception:
-            pass
-    __init__._orig = orig
-    PropagationModel.__init__ = __init__
 
 
 def _walls_in(lst):
@@ -777,11 +657,43 @@ def assign_dpids(nodes):
     return result
 
 
+# Keys of a normalized file that the editor models. Everything else (for
+# example the "connectivity" block read by libs/connectivity.py) is kept
+# untouched in doc['meta'] and written back on save.
+NORMALIZED_KEYS = {'format', 'schema', 'version', 'generator', 'created',
+                   'network', 'links', 'start', 'walls', 'editor', 'view'} | \
+    set(LIST_KEY.values())
+NETWORK_KEYS = {'mininet_wifi', 'wmediumd', 'interference', 'propagation'}
+MW_KEYS = {'ipBase', 'autoAssociation', 'ac_method', 'noise_th', 'fading_cof'}
+CUSTOM_KEYS = {'format', 'schema', 'version', 'generator', 'created', 'units',
+               'network', 'devices', 'links', 'pictures', 'view', 'walls',
+               'extras'}
+
+
+def _now():
+    return datetime.datetime.now().isoformat(timespec='seconds')
+
+
+def _meta_from_normalized(d):
+    nw = d.get('network') or {}
+    return {'created': d.get('created'),
+            'top': dict((k, v) for k, v in d.items()
+                        if k not in NORMALIZED_KEYS),
+            'network': dict((k, v) for k, v in nw.items()
+                            if k not in NETWORK_KEYS),
+            'mininet_wifi': dict((k, v) for k, v in
+                                 (nw.get('mininet_wifi') or {}).items()
+                                 if k not in MW_KEYS),
+            'editor': dict((k, v) for k, v in (d.get('editor') or {}).items()
+                           if k != 'pictures')}
+
+
 def doc_to_normalized(doc):
     """Editor document -> normalized file (Mininet-WiFi kwargs)."""
     net, nodes, links = doc['net'], doc['nodes'], doc['links']
+    meta = doc.get('meta') or {}
     ctrls = [n['name'] for n in nodes if n['kind'] == 'ctrl']
-    mw = {}
+    mw = copy.deepcopy(meta.get('mininet_wifi') or {})
     if net.get('ipBase'):
         mw['ipBase'] = net['ipBase']
     mw['autoAssociation'] = bool(net.get('autoAssociation', True))
@@ -798,7 +710,7 @@ def doc_to_normalized(doc):
                 prop[k] = num(net[k])
     out = {'format': FORMAT, 'schema': 'normalized', 'version': VERSION,
            'generator': GENERATOR,
-           'created': datetime.datetime.now().isoformat(timespec='seconds'),
+           'created': meta.get('created') or _now(),
            'network': {'mininet_wifi': mw,
                        'wmediumd': bool(net.get('wmediumd')),
                        'interference': bool(net.get('interference')),
@@ -861,8 +773,12 @@ def doc_to_normalized(doc):
     out['walls'] = [dict([(k, w[k]) for k in WALL_KEYS] +
                          [('effective_loss', round(wall_db(w), 3))])
                     for w in doc.get('walls', [])]
-    out['editor'] = {'pictures': [dict(pc) for pc in doc.get('pictures', [])]}
+    out['editor'] = dict(copy.deepcopy(meta.get('editor') or {}),
+                         pictures=[dict(pc) for pc in doc.get('pictures', [])])
     out['view'] = doc.get('view') or {}      # camera: 'last' / 'saved'
+    out['network'].update(copy.deepcopy(meta.get('network') or {}))
+    for k, v in (meta.get('top') or {}).items():
+        out.setdefault(k, copy.deepcopy(v))
     return out
 
 
@@ -876,8 +792,9 @@ def normalized_to_doc(d):
               'fading_cof'):
         if k in mw:
             net[k] = coerce(nf[k], mw[k])
-    net['wmediumd'] = bool(nw.get('wmediumd', True))
-    net['interference'] = bool(nw.get('interference', True))
+    # Missing flags mean what build_network does with them: off.
+    net['wmediumd'] = bool(nw.get('wmediumd', False))
+    net['interference'] = bool(nw.get('interference', False))
     net['propagation_model'] = prop.get('model', '')
     for k in PROP_KEYS:
         net[k] = coerce(nf[k], prop.get(k))
@@ -921,6 +838,7 @@ def normalized_to_doc(d):
         p['extra'] = params
         links.append({'kind': t, 'a': a, 'b': b, 'p': p})
     return {'net': net, 'nodes': nodes, 'links': links,
+            'meta': _meta_from_normalized(d),
             'pictures': _pics_in((d.get('editor') or {}).get('pictures')),
             'walls': _walls_in(d.get('walls')),
             'view': d.get('view') or {}}
@@ -945,7 +863,7 @@ def doc_to_custom(doc):
     norm = doc_to_normalized(doc)          # for start lists / dpids
     out = {'format': FORMAT, 'schema': 'custom', 'version': VERSION,
            'generator': GENERATOR,
-           'created': datetime.datetime.now().isoformat(timespec='seconds'),
+           'created': (doc.get('meta') or {}).get('created') or _now(),
            'units': {'position': 'm', 'range': 'm', 'txpower': 'dBm',
                      'antennaGain': 'dBi', 'antennaHeight': 'm',
                      'bw': 'Mbit/s', 'loss': '%', 'noise_th': 'dBm'},
@@ -974,6 +892,11 @@ def doc_to_custom(doc):
                              'extra': dict(l['p'].get('extra') or {})})
     out['pictures'] = [dict(pc) for pc in doc.get('pictures', [])]
     out['view'] = doc.get('view') or {}
+    meta = doc.get('meta') or {}
+    extras = dict((k, copy.deepcopy(meta[k])) for k in
+                  ('top', 'network', 'mininet_wifi', 'editor') if meta.get(k))
+    if extras:
+        out['extras'] = extras             # kept for the normalized format
     out['walls'] = [{'name': w['name'], 'material': w['material'],
                      'loss_db': w['loss'], 'color': w['color'],
                      'thickness_multiplier': w.get('thick_mult', 0.0),
@@ -1038,7 +961,11 @@ def custom_to_doc(d):
             else:
                 p['extra'][k] = v
         links.append({'kind': t, 'a': l['from'], 'b': l['to'], 'p': p})
-    return {'net': net, 'nodes': nodes, 'links': links,
+    meta = dict(copy.deepcopy(d.get('extras') or {}), created=d.get('created'))
+    top = dict(meta.get('top') or {})
+    top.update((k, v) for k, v in d.items() if k not in CUSTOM_KEYS)
+    meta['top'] = top
+    return {'net': net, 'nodes': nodes, 'links': links, 'meta': meta,
             'view': d.get('view') or {},
             'pictures': _pics_in(d.get('pictures')),
             'walls': _walls_in([dict(w.get('footprint') or {}, name=w.get('name'),
@@ -1072,9 +999,7 @@ def read_doc(path):
 
 def write_doc(doc, path, fmt):
     if fmt == 'script':
-        text = script_from_normalized(doc_to_normalized(doc))
-        with open(path, 'w') as fh:
-            fh.write(text)
+        atomic_write(path, script_from_normalized(doc_to_normalized(doc)))
         try:
             os.chmod(path, 0o755)
         except OSError:
@@ -1093,11 +1018,7 @@ def write_doc(doc, path, fmt):
         pics.append(pc)
     doc['pictures'] = pics
     data = doc_to_custom(doc) if fmt == 'custom' else doc_to_normalized(doc)
-    tmp = path + '.tmp'
-    with open(tmp, 'w') as fh:
-        json.dump(data, fh, indent=2)
-        fh.write('\n')
-    os.replace(tmp, path)
+    atomic_write(path, json.dumps(data, indent=2) + '\n')
 
 
 def load_normalized(path):
@@ -1132,6 +1053,125 @@ def _kwargs(params):
     return parts
 
 
+# Source of wall_db / wall_crossed / wall_loss / apply_walls (walls.py),
+# copied into exported scripts. Used when the editor is compiled (no source
+# to read). tests/test_review_fixes.py checks it matches walls.py.
+WALL_FUNCS_SRC = r'''def wall_db(w):
+    """Attenuation of one wall (dB), thickness multiplier included."""
+    loss = float(w.get('loss') or 0)
+    if w.get('material', 'custom') == 'custom':
+        return loss
+    k = float(w.get('thick_mult') or 0)
+    ref = float(w.get('ref_thickness') or 0)
+    if not k or ref <= 0:
+        return loss
+    return max(0.0, loss * (1 + k * (float(w['thickness']) / ref - 1)))
+
+
+def wall_crossed(w, a, b):
+    """(t0, t1) part of the segment a -> b (x, y, z) inside the wall, or
+    None. Height 0 = 2D wall (any height). Pure math, also used at run
+    time."""
+    ang = math.radians(float(w['rotation']))
+    ca, sa = math.cos(ang), math.sin(ang)
+
+    def local(p):
+        dx, dy = p[0] - w['x'], p[1] - w['y']
+        return dx * ca + dy * sa, -dx * sa + dy * ca
+    (ax, ay), (bx, by) = local(a), local(b)
+    dx, dy = bx - ax, by - ay
+    t0, t1 = 0.0, 1.0
+    L, T = float(w['length']) / 2, float(w['thickness']) / 2
+    for p, q in ((-dx, ax + L), (dx, L - ax), (-dy, ay + T), (dy, T - ay)):
+        if abs(p) < 1e-12:
+            if q < 0:
+                return None
+            continue
+        r = q / p
+        if p < 0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 > t1:
+            return None
+    h = float(w.get('height') or 0)
+    if h <= 0:
+        return (t0, t1)
+    za = a[2] + (b[2] - a[2]) * t0
+    zb = a[2] + (b[2] - a[2]) * t1
+    base = float(w.get('z') or 0)
+    if max(za, zb) >= base and min(za, zb) <= base + h:
+        return (t0, t1)
+    return None
+
+
+def wall_loss(walls, a, b):
+    """(total dB, walls counted) between two points. Walls that overlap
+    along the path (same stretch of the path inside both) are counted once,
+    with the highest loss, so overlapping walls never double the loss."""
+    segs = []
+    for w in walls or []:
+        iv = wall_crossed(w, a, b)
+        if iv:
+            segs.append((iv[0], iv[1], wall_db(w), w))
+    segs.sort(key=lambda s: s[0])
+    total, hit, cur = 0.0, [], None
+    for s in segs:
+        if cur is not None and s[0] < cur[1] - 1e-6:
+            cur[1] = max(cur[1], s[1])
+            if s[2] > cur[2]:
+                cur[2], cur[3] = s[2], s[3]
+            continue
+        if cur is not None:
+            total += cur[2]
+            hit.append(cur[3])
+        cur = [s[0], s[1], s[2], s[3]]
+    if cur is not None:
+        total += cur[2]
+        hit.append(cur[3])
+    return total, hit
+
+
+def apply_walls(walls):
+    """Make Mininet-WiFi subtract wall losses from its RSSI.
+
+    Mininet-WiFi computes RSSI in PropagationModel.__init__; this wraps it
+    once. The walls in effect live in PropagationModel.project_walls, so
+    calling again (also with an empty list) replaces them, and
+    update_active_wall() can move one while the network runs.
+    Effective without wmediumd (tc mode) and with wmediumd in its default
+    SNR mode. In interference mode wmediumd computes signals itself (C
+    code), so walls cannot be applied there."""
+    from mn_wifi.propagationModels import PropagationModel as PM
+    if getattr(PM, 'project_walls', None) is None:
+        PM.project_walls = []
+    PM.project_walls[:] = [dict(w) for w in walls or []]
+    if getattr(PM.__init__, 'project_walls_hook', False):
+        return
+    orig = getattr(PM.__init__, '_orig', PM.__init__)
+
+    def pos(node):
+        try:
+            return [float(v) for v in node.getxyz()]
+        except Exception:
+            return [float(v) for v in node.position]
+
+    def __init__(self, intf, apintf, dist=0):
+        orig(self, intf, apintf, dist)
+        if not PM.project_walls:
+            return
+        try:
+            loss = wall_loss(PM.project_walls, pos(intf.node),
+                             pos(apintf.node))[0]
+            if loss:
+                self.rssi = self.rssi - loss
+        except Exception:
+            pass
+    __init__._orig = orig
+    __init__.project_walls_hook = True
+    PM.__init__ = __init__'''
+
+
 def script_from_normalized(nd):
     nw = nd.get('network') or {}
     L = []
@@ -1142,7 +1182,8 @@ def script_from_normalized(nd):
         GENERATOR, datetime.datetime.now().strftime('%Y-%m-%d %H:%M')))
     w('')
     w('Run:  sudo -E python3 %s [--gui]' % 'this_script.py')
-    w('      --gui opens custom_gui.py (must be next to this script)')
+    w('      --gui opens custom_gui.py (it and walls.py, ui_common.py,')
+    w('      fsutil.py must be next to this script)')
     w('"""')
     w('import sys')
     w('')
@@ -1163,18 +1204,21 @@ def script_from_normalized(nd):
         w('# Walls drawn in the editor: attenuation (dB) is subtracted from')
         w('# the RSSI of every path that crosses them (tc mode and wmediumd')
         w('# SNR mode; not in wmediumd interference mode).')
-        w('WALLS = %s' % json.dumps(walls, indent=4).replace(
-            'true', 'True').replace('false', 'False').replace('null', 'None'))
-        for fn in (wall_db, wall_crossed, wall_loss, apply_walls):
+        w('WALLS = %s' % pprint.pformat(walls, width=78, sort_dicts=False))
+        try:
+            parts = [inspect.getsource(fn).rstrip() for fn in (
+                wall_db, wall_crossed, wall_loss, apply_walls)]
+        except (OSError, TypeError):      # compiled program: no source
+            parts = [WALL_FUNCS_SRC]
+        for part in parts:
             w('')
             w('')
-            L.extend(inspect.getsource(fn).rstrip().split('\n'))
+            L.extend(part.split('\n'))
     pics = (nd.get('editor') or {}).get('pictures') or []
     if pics:
         w('')
         w('# Pictures (floor plans) shown by custom_gui.py with --gui')
-        w('PICTURES = %s' % json.dumps(pics, indent=4).replace(
-            'true', 'True').replace('false', 'False').replace('null', 'None'))
+        w('PICTURES = %s' % pprint.pformat(pics, width=78, sort_dicts=False))
     w('')
     w('')
     w('def topology(gui=False):')
@@ -1187,71 +1231,69 @@ def script_from_normalized(nd):
             args.append('wmediumd_mode=interference')
     args += _kwargs(nw.get('mininet_wifi') or {})
     w('    net = Mininet_wifi(%s)' % ', '.join(args))
-    w('')
-    w("    info('*** Creating nodes\\n')")
+    w('    viewer = None')
+    w('    try:')
+    I = '        '
+    w(I + "info('*** Creating nodes\\n')")
     for kind in KINDS:
         for e in nd.get(LIST_KEY[kind]) or []:
             parts = [repr(e['name'])] + _kwargs(e.get('params') or {})
-            w('    %s = net.%s(%s)' % (_pyvar(e['name']), ADD_CALL[kind],
+            w(I + '%s = net.%s(%s)' % (_pyvar(e['name']), ADD_CALL[kind],
                                       ', '.join(parts)))
     prop = nw.get('propagation') or {}
     if prop.get('model'):
         w('')
-        w("    info('*** Configuring propagation model\\n')")
-        w('    net.setPropagationModel(%s)' % ', '.join(_kwargs(prop)))
+        w(I + "info('*** Configuring propagation model\\n')")
+        w(I + 'net.setPropagationModel(%s)' % ', '.join(_kwargs(prop)))
     w('')
-    w("    info('*** Configuring nodes\\n')")
-    w("    configure = getattr(net, 'configureNodes', None) or "
+    w(I + "info('*** Configuring nodes\\n')")
+    w(I + "configure = getattr(net, 'configureNodes', None) or "
       "net.configureWifiNodes")
-    w('    configure()')
+    w(I + 'configure()')
     if nd.get('links'):
         w('')
-        w("    info('*** Creating links\\n')")
+        w(I + "info('*** Creating links\\n')")
     for l in nd.get('links') or []:
         params = l.get('params') or {}
         if l.get('type') == 'wifi':
             parts = [_pyvar(l['node1']), _pyvar(l['node2'])]
-            w('    net.addLink(%s)' % ', '.join(parts + _kwargs(params)))
+            w(I + 'net.addLink(%s)' % ', '.join(parts + _kwargs(params)))
         elif l.get('type') == 'wired':
             parts = [_pyvar(l['node1']), _pyvar(l['node2'])]
             if l.get('cls') == 'TCLink':
                 parts.append('cls=TCLink')
-            w('    net.addLink(%s)' % ', '.join(parts + _kwargs(params)))
+            w(I + 'net.addLink(%s)' % ', '.join(parts + _kwargs(params)))
         else:
             for n in l['nodes']:
                 parts = [_pyvar(n), 'cls=%s' % l['type'],
                          'intf=%r' % l['intf'][n]]
-                w('    net.addLink(%s)' % ', '.join(parts + _kwargs(params)))
+                w(I + 'net.addLink(%s)' % ', '.join(parts + _kwargs(params)))
     w('')
-    w("    info('*** Starting network\\n')")
-    w('    net.build()')
+    w(I + "info('*** Starting network\\n')")
+    w(I + 'net.build()')
     for e in nd.get('controllers') or []:
-        w('    %s.start()' % _pyvar(e['name']))
+        w(I + '%s.start()' % _pyvar(e['name']))
     for name, cs in (nd.get('start') or {}).items():
-        w('    %s.start([%s])' % (_pyvar(name),
+        w(I + '%s.start([%s])' % (_pyvar(name),
                                   ', '.join(_pyvar(c) for c in cs)))
     w('')
-    pics = (nd.get('editor') or {}).get('pictures') or []
-    w('    viewer = None')
-    w('    if gui:')
-    w('        try:')
-    w('            from custom_gui import WifiGUI')
-    w('        except ImportError:')
-    w('            from wifi_gui import WifiGUI')
-    w('        viewer = WifiGUI(net)')
+    w(I + 'if gui:')
+    w(I + '    from custom_gui import WifiGUI   # needs custom_gui.py, '
+      'walls.py,')
+    w(I + '    viewer = WifiGUI(net)            # ui_common.py, fsutil.py '
+      'next to it')
     if walls or pics:
-        w('        if hasattr(viewer, "load_layout"):   # walls + pictures')
-        w('            viewer.load_layout({"walls": %s, "pictures": %s})' % (
+        w(I + '    viewer.load_layout({"walls": %s, "pictures": %s})' % (
             'WALLS' if walls else '[]', 'PICTURES' if pics else '[]'))
-    w('        viewer.start()')
+    w(I + '    viewer.start()')
     w('')
-    w("    info('*** Running CLI\\n')")
-    w('    CLI(net)')
-    w('')
-    w("    info('*** Stopping network\\n')")
-    w('    if viewer:')
-    w('        viewer.stop()')
-    w('    net.stop()')
+    w(I + "info('*** Running CLI\\n')")
+    w(I + 'CLI(net)')
+    w('    finally:')
+    w("        info('*** Stopping network\\n')")
+    w('        if viewer:')
+    w('            viewer.stop()')
+    w('        net.stop()')
     w('')
     w('')
     w("if __name__ == '__main__':")
@@ -1382,56 +1424,88 @@ def build_network(nd, validate=None):
         from connectivity import parse_options, validate_network
     parse_options(nd, validate)  # reject invalid settings before creating resources
     nw = nd.get('network') or {}
-    if nd.get('walls'):
-        apply_walls(nd['walls'])
-        if nw.get('wmediumd') and nw.get('interference'):
-            from mininet.log import info
-            info('*** Note: wmediumd interference mode computes signals '
-                 'itself; wall losses are not applied in this mode.\n')
+    # Resolve classes and check link endpoints before allocating anything,
+    # so a typo in the file fails with a clear message and no leftovers.
+    specs = []
+    for kind in KINDS:
+        for e in nd.get(LIST_KEY[kind]) or []:
+            params = dict(e.get('params') or {})
+            for ck in ('cls', 'controller'):
+                if isinstance(params.get(ck), str):
+                    if params[ck] not in classes:
+                        raise ValueError('%s: unknown %s %r (use one of %s)' % (
+                            e['name'], ck, params[ck], ', '.join(sorted(classes))))
+                    params[ck] = classes[params[ck]]
+            specs.append((kind, e['name'], params))
+    names = set(name for _, name, _ in specs)
+    for l in nd.get('links') or []:
+        ends = l.get('nodes') or [l.get('node1'), l.get('node2')]
+        unknown = [n for n in ends if n not in names]
+        if unknown:
+            raise ValueError('link %s refers to unknown node(s) %s' % (
+                '-'.join(map(str, ends)), ', '.join(map(str, unknown))))
+        if l.get('type') not in ('wifi', 'wired') and l.get('type') not in wl:
+            raise ValueError('link %s has unknown type %r' % (
+                '-'.join(map(str, ends)), l.get('type')))
+    for name, cs in (nd.get('start') or {}).items():
+        unknown = [n for n in [name] + list(cs) if n not in names]
+        if unknown:
+            raise ValueError('start list of %s refers to unknown node(s) %s'
+                             % (name, ', '.join(unknown)))
+    # Always (re)apply, so walls of an earlier network in this process
+    # never leak into this one.
+    apply_walls(nd.get('walls') or [])
+    if nd.get('walls') and nw.get('wmediumd') and nw.get('interference'):
+        from mininet.log import info
+        info('*** Note: wmediumd interference mode computes signals '
+             'itself; wall losses are not applied in this mode.\n')
     kw = dict(nw.get('mininet_wifi') or {})
     if nw.get('wmediumd'):
         kw['link'] = wmediumd
         if nw.get('interference'):
             kw['wmediumd_mode'] = interference
     net = Mininet_wifi(**kw)
-    nodes = {}
-    for kind in KINDS:
-        for e in nd.get(LIST_KEY[kind]) or []:
-            params = dict(e.get('params') or {})
-            for ck in ('cls', 'controller'):
-                if isinstance(params.get(ck), str):
-                    params[ck] = classes[params[ck]]
-            nodes[e['name']] = getattr(net, ADD_CALL[kind])(e['name'],
-                                                            **params)
-    prop = dict(nw.get('propagation') or {})
-    if prop.get('model'):
-        net.setPropagationModel(**prop)
-    (getattr(net, 'configureNodes', None) or net.configureWifiNodes)()
-    for l in nd.get('links') or []:
-        params = dict(l.get('params') or {})
-        if l.get('type') == 'wifi':            # station -> AP association
-            net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
-        elif l.get('type') == 'wired':
-            if l.get('cls') == 'TCLink':
-                params['cls'] = TCLink
-            net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
-        else:
-            for n in l['nodes']:
-                net.addLink(nodes[n], cls=wl[l['type']], intf=l['intf'][n],
-                            **params)
-    net.build()
-    for c in net.controllers:
-        c.start()
-    for name, cs in (nd.get('start') or {}).items():
-        nodes[name].start([nodes[c] for c in cs])
-    if not nw.get('wmediumd') or nw.get('interference'):
-        _retry_wifi_association(net, nd.get('links') or [])
-    # TC can recreate the interface object while the kernel retains its IP.
-    # Mininet's pingall reads the default interface object's cached address.
-    for station in net.stations + net.cars:
-        intf = station.defaultIntf() if station.intfs else None
-        if intf is not None and not intf.IP():
-            intf.updateIP()
+    try:
+        nodes = {}
+        for kind, name, params in specs:
+            nodes[name] = getattr(net, ADD_CALL[kind])(name, **params)
+        prop = dict(nw.get('propagation') or {})
+        if prop.get('model'):
+            net.setPropagationModel(**prop)
+        (getattr(net, 'configureNodes', None) or net.configureWifiNodes)()
+        for l in nd.get('links') or []:
+            params = dict(l.get('params') or {})
+            if l.get('type') == 'wifi':            # station -> AP association
+                net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
+            elif l.get('type') == 'wired':
+                if l.get('cls') == 'TCLink':
+                    params['cls'] = TCLink
+                net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
+            else:
+                for n in l['nodes']:
+                    net.addLink(nodes[n], cls=wl[l['type']],
+                                intf=l['intf'][n], **params)
+        net.build()
+        for c in net.controllers:
+            c.start()
+        for name, cs in (nd.get('start') or {}).items():
+            nodes[name].start([nodes[c] for c in cs])
+        if not nw.get('wmediumd') or nw.get('interference'):
+            _retry_wifi_association(net, nd.get('links') or [])
+        # TC can recreate the interface object while the kernel retains its
+        # IP. Mininet's pingall reads the default interface's cached address.
+        for station in net.stations + net.cars:
+            intf = station.defaultIntf() if station.intfs else None
+            if intf is not None and not intf.IP():
+                intf.updateIP()
+    except BaseException:
+        # A half-built network keeps radios, bridges and processes alive
+        # until "mn -c". Tear it down before passing the error on.
+        try:
+            net.stop()
+        except Exception as exc:
+            print('*** cleanup after a failed build also failed: %s' % exc)
+        raise
     try:
         validate_network(net, nd, validate)
     except Exception as exc:
@@ -1445,255 +1519,33 @@ def run_topology(path, gui=False, validate=None):
     setLogLevel('info')
     net = build_network(load_normalized(path), validate=validate)
     viewer = None
-    if gui:
-        try:
+    try:
+        if gui:
             try:
-                from custom_gui import WifiGUI
+                if __package__:
+                    from .custom_gui import WifiGUI
+                else:
+                    from custom_gui import WifiGUI
             except ImportError:
-                from wifi_gui import WifiGUI
-            viewer = WifiGUI(net)
-            if hasattr(viewer, 'load_json'):   # walls + pictures of the file
+                info('*** custom_gui.py not found, running without the '
+                     'viewer\n')
+            else:
+                viewer = WifiGUI(net)
                 viewer.load_json(path, apply_walls=False)  # already applied
-            viewer.start()
-        except ImportError:
-            info('*** custom_gui.py not found, running without the viewer\n')
-    CLI(net)
-    if viewer:
-        viewer.stop()
-    net.stop()
+                viewer.start()
+        CLI(net)
+    finally:
+        if viewer:
+            viewer.stop()
+        net.stop()
 
 
 # ==========================================================================
 # Part 2 - the editor window (Tkinter only)
 # ==========================================================================
 
-# ==========================================================================
-# Shared UI toolkit (same code in custom_edit.py and custom_gui.py):
-# themes (light / dark), Word-like collapsible ribbon, git-graph device
-# tree, picture adjustments.
-# ==========================================================================
-
-THEMES = {
-    'light': {
-        'bg': '#f6f6f3', 'grid': '#dedfd9', 'grid_major': '#c9cbc3',
-        'axis': '#8a8b85', 'text': '#26272a', 'muted': '#6d6e69',
-        'ap': '#2563c9', 'ap_fill': '#e1eafa', 'ap_ring': '#7fa3e3',
-        'sta': '#e0761a', 'sta_ring': '#eaa66a', 'car': '#b9461a',
-        'ctrl': '#7b3fc4', 'switch': '#4a4d55', 'host': '#6b6e74',
-        'rf': '#16a05a', 'rf_glow': '#cdebd9', 'rf_bad': '#cc3a2f',
-        'wired': '#4a4d55', 'control': '#7b3fc4', 'peer': '#0f9b8e',
-        'shadow': '#d4d5cf', 'select': '#111111', 'warn': '#b3261e',
-        'tip_bg': '#26272a', 'tip_fg': '#ffffff', 'bar': '#ebebe7',
-        'halo': '#a9c1ee', 'bad_entry': '#fbe3e0', 'btn': 'white',
-        'tabs': '#dcdcd6', 'x': '#c0392b', 'y': '#1e8449', 'z': '#2457a6',
-        'pkt_wifi': '#11a85a', 'pkt_wired': '#2563c9', 'pkt_peer': '#0f9b8e',
-        'wall': '#b4583d', 'outline': 'white',
-    },
-    'dark': {
-        'bg': '#1d1e21', 'grid': '#2c2e33', 'grid_major': '#3a3d43',
-        'axis': '#7e818a', 'text': '#e4e4e0', 'muted': '#9a9ca3',
-        'ap': '#4f86f0', 'ap_fill': '#1c2740', 'ap_ring': '#335a9e',
-        'sta': '#f28c3a', 'sta_ring': '#8a5226', 'car': '#e0602a',
-        'ctrl': '#9a63e0', 'switch': '#a3a7b0', 'host': '#8e9299',
-        'rf': '#2ec472', 'rf_glow': '#1c3b2b', 'rf_bad': '#ff5a4d',
-        'wired': '#a3a7b0', 'control': '#9a63e0', 'peer': '#2ec4a0',
-        'shadow': '#2a2b2f', 'select': '#f2f2f2', 'warn': '#ff6b5e',
-        'tip_bg': '#eeeeea', 'tip_fg': '#1d1e21', 'bar': '#26282c',
-        'halo': '#3d5a8f', 'bad_entry': '#5b2b2b', 'btn': '#34373d',
-        'tabs': '#18191c', 'x': '#e05a4a', 'y': '#3cbf6a', 'z': '#5a8de0',
-        'pkt_wifi': '#3ee08a', 'pkt_wired': '#6fa0ff', 'pkt_peer': '#3ee0c0',
-        'wall': '#c96a4f', 'outline': '#1d1e21',
-    },
-}
-C = dict(THEMES['light'])
-_BG_KEYS = ('bg', 'bar', 'btn', 'tabs', 'grid', 'grid_major', 'ap', 'ap_ring',
-            'halo', 'bad_entry', 'select', 'tip_bg', 'axis')
-_FG_KEYS = ('text', 'muted', 'warn', 'ap', 'tip_fg')
-_BG_OPTS = ('background', 'activebackground', 'highlightbackground',
-            'troughcolor', 'selectcolor', 'disabledbackground',
-            'readonlybackground', 'selectbackground')
-_FG_OPTS = ('foreground', 'activeforeground', 'insertbackground',
-            'disabledforeground', 'highlightcolor', 'selectforeground')
-PREFS_PATH = os.path.expanduser('~/.config/mininet_custom_ui.json')
-
-
-def load_prefs():
-    try:
-        with open(PREFS_PATH) as fh:
-            return json.load(fh)
-    except Exception:
-        return {}
-
-
-def save_prefs(**kw):
-    p = load_prefs()
-    p.update(kw)
-    try:
-        os.makedirs(os.path.dirname(PREFS_PATH), exist_ok=True)
-        with open(PREFS_PATH, 'w') as fh:
-            json.dump(p, fh, indent=2)
-    except Exception:
-        pass
-
-
-def _norm_col(root, c):
-    try:
-        r, g, b = root.winfo_rgb(c)
-        return '#%02x%02x%02x' % (r // 256, g // 256, b // 256)
-    except Exception:
-        return str(c).lower()
-
-
-def style_ttk(root):
-    """ttk widgets (comboboxes) follow the palette."""
-    from tkinter import ttk
-    st = ttk.Style(root)
-    try:
-        st.theme_use('clam')
-    except Exception:
-        pass
-    st.configure('TCombobox', fieldbackground=C['btn'], background=C['bar'],
-                 foreground=C['text'], arrowcolor=C['text'],
-                 bordercolor=C['grid_major'], lightcolor=C['bar'],
-                 darkcolor=C['bar'], selectbackground=C['ap'],
-                 selectforeground='white')
-    st.map('TCombobox',
-           fieldbackground=[('readonly', C['btn']), ('disabled', C['bar'])],
-           foreground=[('readonly', C['text']), ('disabled', C['muted'])],
-           background=[('readonly', C['bar'])])
-    root.option_add('*TCombobox*Listbox.background', C['btn'])
-    root.option_add('*TCombobox*Listbox.foreground', C['text'])
-    root.option_add('*TCombobox*Listbox.selectBackground', C['ap'])
-    return st
-
-
-def apply_theme(root, name):
-    """Switch palette and recolour every Tk widget already on screen."""
-    old = dict(C)
-    C.clear()
-    C.update(THEMES[name])
-    bgmap, fgmap = {}, {}
-    for keys, m in ((_BG_KEYS, bgmap), (_FG_KEYS, fgmap)):
-        for k in keys:
-            m[_norm_col(root, old[k])] = C[k]
-
-    def walk(w):
-        for opts, m in ((_BG_OPTS, bgmap), (_FG_OPTS, fgmap)):
-            for o in opts:
-                try:
-                    v = w.cget(o)
-                except Exception:
-                    continue
-                if not v:
-                    continue
-                nv = m.get(_norm_col(root, v))
-                if nv:
-                    try:
-                        w.configure(**{o: nv})
-                    except Exception:
-                        pass
-        for ch in w.winfo_children():
-            walk(ch)
-    walk(root)
-    style_ttk(root)
-
-
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-class Properties(object):
-    """profile/<app>.ini next to the program: options that are not part of a
-    topology file (theme, toggles, window size, recent files...)."""
-
-    def __init__(self, app):
-        import configparser
-        self.path = os.path.join(APP_DIR, 'profile', '%s.ini' % app)
-        self.cp = configparser.ConfigParser(interpolation=None)
-        try:
-            self.cp.read(self.path)
-        except Exception:
-            pass
-
-    def get(self, sec, key, default=None):
-        try:
-            v = self.cp.get(sec, key)
-        except Exception:
-            return default
-        try:
-            if isinstance(default, bool):
-                return v.strip().lower() in ('1', 'true', 'yes', 'on')
-            if isinstance(default, int):
-                return int(float(v))
-            if isinstance(default, float):
-                return float(v)
-        except ValueError:
-            return default
-        return v
-
-    def set(self, sec, key, value):
-        if not self.cp.has_section(sec):
-            self.cp.add_section(sec)
-        self.cp.set(sec, key, str(value))
-
-    def items(self, sec):
-        try:
-            return self.cp.items(sec)
-        except Exception:
-            return []
-
-    def clear(self, sec):
-        if self.cp.has_section(sec):
-            self.cp.remove_section(sec)
-
-    def save(self):
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + '.tmp'
-            with open(tmp, 'w') as fh:
-                self.cp.write(fh)
-            os.replace(tmp, self.path)
-        except Exception:
-            pass
-
-    def bind(self, sec, pairs):
-        """Load tk variables from the file, and save them on every change."""
-        for key, var in pairs:
-            cur = var.get()
-            var.set(self.get(sec, key, cur))
-
-            def store(*a, k=key, v=var):
-                try:
-                    self.set(sec, k, v.get())
-                    self.save()
-                except Exception:
-                    pass
-            var.trace_add('write', store)
-
-
-def camera_state(win):
-    """Camera as plain data, independent of the window size."""
-    w, h = win.size()
-    s = max(win.scale, 1e-9)
-    return {'yaw': round(win.yaw, 5), 'pitch': round(win.pitch, 5),
-            'target': [round(float(v), 3) for v in win.target],
-            'span': round(min(w, h) / s, 4),
-            'pan': [round(win.pan[0] / s, 4), round(win.pan[1] / s, 4)]}
-
-
-def apply_camera(win, cam):
-    try:
-        w, h = win.size()
-        win.scale = min(w, h) / max(float(cam.get('span') or 100), 1e-6)
-        win.yaw = float(cam.get('yaw', win.yaw))
-        win.pitch = float(cam.get('pitch', win.pitch))
-        t = cam.get('target') or win.target
-        win.target = (float(t[0]), float(t[1]), float(t[2]))
-        p = cam.get('pan') or [0, 0]
-        win.pan = [float(p[0]) * win.scale, float(p[1]) * win.scale]
-        win.user_view = True
-        return True
-    except (TypeError, ValueError, IndexError, AttributeError):
-        return False
+# The shared UI toolkit (themes, ribbon, device tree, picture adjustments,
+# icons) is imported from ui_common.py at the top of this file.
 
 
 PRESET_SKIP = ('ip', 'mac', 'dpid')        # identity, never copied
@@ -1717,12 +1569,11 @@ def load_preset(kind, name):
 
 
 def save_preset(kind, name, params):
-    os.makedirs(preset_dir(kind), exist_ok=True)
+    makedirs_owned(preset_dir(kind))
     safe = re.sub(r'[^\w.-]+', '_', name).strip('_') or 'preset'
-    with open(os.path.join(preset_dir(kind), safe + '.json'), 'w') as fh:
-        json.dump({'kind': kind, 'name': safe, 'params': params,
-                   'created': datetime.datetime.now().isoformat(
-                       timespec='seconds')}, fh, indent=2)
+    atomic_write(os.path.join(preset_dir(kind), safe + '.json'), json.dumps(
+        {'kind': kind, 'name': safe, 'params': params, 'created': _now()},
+        indent=2))
     return safe
 
 
@@ -1749,353 +1600,6 @@ def apply_config(n, params):
     for k, v in params.items():
         if k in keys and k not in PRESET_SKIP:
             n['p'][k] = copy.deepcopy(v)
-
-
-class _FlowBar(object):
-    """A frame whose child groups flow left-to-right and wrap to new rows."""
-
-    def __init__(self, tk, parent, bg, gap=10, vgap=4):
-        self.tk, self.bg, self.gap, self.vgap = tk, bg, gap, vgap
-        self.frame = tk.Frame(parent, bg=bg, height=40)
-        self.groups = []
-        self.frame.bind('<Configure>', lambda e: self.layout())
-        self.frame.after_idle(self.layout)
-
-    def group(self):
-        g = self.tk.Frame(self.frame, bg=self.bg)
-        self.groups.append(g)
-        return g
-
-    def layout(self):
-        W = self.frame.winfo_width()
-        if W <= 1:
-            W = self.frame.winfo_toplevel().winfo_width()
-        x, y, row_h = 6, self.vgap, 0
-        for g in self.groups:
-            w, h = g.winfo_reqwidth(), g.winfo_reqheight()
-            if x > 6 and x + w > W - 6:            # wrap to a new row
-                x, y, row_h = 6, y + row_h + self.vgap, 0
-            g.place(x=x, y=y)
-            x += w + self.gap
-            row_h = max(row_h, h)
-        total = y + row_h + self.vgap
-        if int(self.frame.cget('height')) != total:
-            self.frame.config(height=total)
-
-
-class _Ribbon(object):
-    """Word-like ribbon: tabs (categories) with captioned groups.
-    Collapse with the button on the right, double-click on a tab, or
-    Ctrl+F1; clicking a tab while collapsed opens it again."""
-
-    def __init__(self, tk, parent):
-        self.tk = tk
-        self.frame = tk.Frame(parent, bg=C['bar'])
-        self.head = tk.Frame(self.frame, bg=C['tabs'])
-        self.head.pack(fill='x')
-        self.body = tk.Frame(self.frame, bg=C['bar'])
-        self.body.pack(fill='x')
-        self.tabs, self.current, self.collapsed = {}, None, False
-        self.btn = tk.Label(self.head, text='Collapse ribbon', bg=C['tabs'],
-                            fg=C['muted'], cursor='hand2',
-                            font=('TkDefaultFont', 8))
-        self.btn.pack(side='right', padx=10)
-        self.btn.bind('<Button-1>', lambda e: self.toggle())
-        self.extra = tk.Frame(self.head, bg=C['tabs'])  # right side widgets
-        self.extra.pack(side='right')
-
-    def tab(self, name):
-        tk = self.tk
-        lb = tk.Label(self.head, text=name, padx=14, pady=4, bg=C['tabs'],
-                      fg=C['muted'], cursor='hand2',
-                      font=('TkDefaultFont', 9, 'bold'))
-        lb.pack(side='left')
-        lb.bind('<Button-1>', lambda e, n=name: self.select(n))
-        lb.bind('<Double-Button-1>', lambda e: self.toggle())
-        page = _FlowBar(tk, self.body, C['bar'])
-        self.tabs[name] = (lb, page)
-        if self.current is None:
-            self.select(name)
-        return page
-
-    def group(self, page, caption):
-        """Captioned group inside a tab page (caption under it, like Word)."""
-        tk = self.tk
-        outer = page.group()
-        tk.Frame(outer, width=1, bg=C['grid_major']).pack(side='right',
-                                                          fill='y', padx=(8, 0))
-        col = tk.Frame(outer, bg=C['bar'])
-        col.pack(side='left', fill='y')
-        tk.Label(col, text=caption, bg=C['bar'], fg=C['muted'],
-                 font=('TkDefaultFont', 7, 'bold')).pack(side='bottom')
-        body = tk.Frame(col, bg=C['bar'])
-        body.pack(side='top', expand=True)
-        return body
-
-    def select(self, name):
-        if self.collapsed:
-            self.toggle()
-        for n, (lb, page) in self.tabs.items():
-            if n == name:
-                lb.config(bg=C['bar'], fg=C['ap'])
-                page.frame.pack(fill='x')
-                page.frame.after_idle(page.layout)
-            else:
-                lb.config(bg=C['tabs'], fg=C['muted'])
-                page.frame.pack_forget()
-        self.current = name
-
-    def toggle(self):
-        self.collapsed = not self.collapsed
-        if self.collapsed:
-            self.body.pack_forget()
-            self.btn.config(text='Expand ribbon')
-        else:
-            self.body.pack(fill='x')
-            self.btn.config(text='Collapse ribbon')
-
-
-LANE_COL = {'wifi': 'rf', 'auto': 'rf', 'wired': 'wired',
-            'control': 'control', 'adhoc': 'peer', 'mesh': 'peer'}
-KIND_RANK = {'ctrl': 0, 'switch': 1, 'ap': 2, 'host': 3, 'sta': 3, 'car': 3}
-
-
-def build_tree(nodes, edges):
-    """Turn devices + links into git-graph rows.
-    nodes: [(name, kind)]; edges: [(a, b, link_type, text)].
-    Each device appears once; parents are higher in the hierarchy
-    (controller > switch > AP > host / station). Extra links of an already
-    placed device are listed in its 'also' field."""
-    kind = dict(nodes)
-    kids, also = {}, {}
-    for a, b, lt, txt in edges:
-        if a not in kind or b not in kind:
-            continue
-        ra, rb = KIND_RANK.get(kind[a], 9), KIND_RANK.get(kind[b], 9)
-        if (rb, b) < (ra, a):
-            a, b = b, a
-        kids.setdefault(a, []).append((b, lt, txt))
-    order = sorted(kind, key=lambda n: (KIND_RANK.get(kind[n], 9), n))
-    rows, placed = [], {}
-
-    def visit(n, depth, parent, lt, txt):
-        placed[n] = len(rows)
-        rows.append({'name': n, 'kind': kind[n], 'depth': depth,
-                     'parent': parent, 'link': lt, 'link_text': txt,
-                     'also': []})
-        me = placed[n]
-        for c, clt, ctxt in sorted(kids.get(n, []),
-                                   key=lambda k: (KIND_RANK.get(kind[k[0]], 9),
-                                                  k[0])):
-            if c in placed:
-                rows[placed[c]]['also'].append('%s %s' % (clt, n))
-                rows[me]['also'].append('%s %s' % (clt, c))
-                continue
-            visit(c, depth + 1, me, clt, ctxt)
-    for n in order:
-        if n not in placed:
-            visit(n, 0, None, None, '')
-    return rows
-
-
-class _TreePanel(object):
-    """Device / connection list drawn like `git log --graph`.
-    provider must offer: tree_rows() -> rows (see build_tree, plus
-    optional 'detail'), tree_menu(menu, row), tree_activate(row),
-    tree_select(row), draw_kind_icon(canvas, kind, x, y)."""
-    ROW = 30
-
-    def __init__(self, tk, root, provider, title='Devices & connections'):
-        self.tk, self.p = tk, provider
-        top = self.top = tk.Toplevel(root)
-        top.title(title)
-        top.configure(bg=C['bg'])
-        top.geometry('460x620')
-        head = tk.Frame(top, bg=C['bar'], padx=8, pady=6)
-        head.pack(fill='x')
-        tk.Label(head, text=title, bg=C['bar'], fg=C['text'],
-                 font=('TkDefaultFont', 11, 'bold')).pack(side='left')
-        self.filter = tk.StringVar()
-        e = tk.Entry(head, textvariable=self.filter, width=14, relief='flat',
-                     bg=C['btn'], fg=C['text'], insertbackground=C['text'],
-                     highlightthickness=1, highlightbackground=C['grid_major'])
-        e.pack(side='right')
-        tk.Label(head, text='filter', bg=C['bar'], fg=C['muted']).pack(
-            side='right', padx=4)
-        self.filter.trace_add('write', lambda *a: self.refresh())
-        tk.Label(top, text='click: select   double-click: go to + inspect   '
-                 'right-click: actions', bg=C['bg'], fg=C['muted'],
-                 font=('TkDefaultFont', 8)).pack(fill='x')
-        wrap = tk.Frame(top, bg=C['bg'])
-        wrap.pack(fill='both', expand=True)
-        self.cv = tk.Canvas(wrap, bg=C['bg'], highlightthickness=0)
-        sb = tk.Scrollbar(wrap, orient='vertical', command=self.cv.yview)
-        self.cv.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
-        self.cv.pack(side='left', fill='both', expand=True)
-        self.cv.bind('<Button-1>', self.on_click)
-        self.cv.bind('<Double-Button-1>', self.on_double)
-        self.cv.bind('<Button-3>', self.on_menu)
-        for ev, d in (('<Button-4>', -1), ('<Button-5>', 1)):
-            self.cv.bind(ev, lambda e, d=d: self.cv.yview_scroll(d * 2, 'units'))
-        self.cv.bind('<MouseWheel>', lambda e: self.cv.yview_scroll(
-            -1 if e.delta > 0 else 1, 'units'))
-        top.protocol('WM_DELETE_WINDOW', self.close)
-        self.rows, self.sel = [], None
-        self.alive = True
-        self.refresh()
-
-    def close(self):
-        self.alive = False
-        self.top.destroy()
-
-    def row_at(self, y):
-        i = int(self.cv.canvasy(y) // self.ROW)
-        return self.rows[i] if 0 <= i < len(self.rows) else None
-
-    def on_click(self, e):
-        r = self.row_at(e.y)
-        if r:
-            self.sel = r['name']
-            self.p.tree_select(r)
-            self.refresh()
-
-    def on_double(self, e):
-        r = self.row_at(e.y)
-        if r:
-            self.p.tree_activate(r)
-
-    def on_menu(self, e):
-        r = self.row_at(e.y)
-        if not r:
-            return
-        self.sel = r['name']
-        self.refresh()
-        m = self.tk.Menu(self.top, tearoff=0, bg=C['btn'], fg=C['text'],
-                         activebackground=C['ap'], activeforeground='white')
-        self.p.tree_menu(m, r)
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
-
-    def refresh(self):
-        if not self.alive or not self.top.winfo_exists():
-            return
-        rows = self.p.tree_rows()
-        f = self.filter.get().strip().lower()
-        if f:
-            keep = set()
-            for i, r in enumerate(rows):
-                if f in (r['name'] + ' ' + r.get('detail', '')).lower():
-                    j = i
-                    while j is not None:               # keep the branch
-                        keep.add(j)
-                        j = rows[j]['parent']
-            remap, out = {}, []
-            for i, r in enumerate(rows):
-                if i in keep:
-                    remap[i] = len(out)
-                    out.append(dict(r))
-            for r in out:
-                r['parent'] = remap.get(r['parent'])
-            rows = out
-        self.rows = rows
-        cv, R = self.cv, self.ROW
-        cv.delete('all')
-        cv.configure(bg=C['bg'])
-        maxd = max([r['depth'] for r in rows] or [0])
-        tx = 22 + (maxd + 1) * 22
-        for i, r in enumerate(rows):
-            y = i * R + R / 2
-            if r['name'] == self.sel:
-                cv.create_rectangle(0, i * R + 1, 2000, (i + 1) * R - 1,
-                                    fill=C['halo'], outline='')
-        for i, r in enumerate(rows):                       # branches
-            if r['parent'] is None:
-                continue
-            p = r['parent']
-            px, py = 18 + rows[p]['depth'] * 22, p * R + R / 2
-            cx, cy = 18 + r['depth'] * 22, i * R + R / 2
-            col = C.get(LANE_COL.get(r['link'] or '', ''), C['axis'])
-            cv.create_line(px, py + 7, px, cy - 12, px, cy - 2, px + 4, cy,
-                           cx - 7, cy, fill=col, width=2.5, smooth=True,
-                           dash=(4, 3) if r['link'] in ('control', 'auto',
-                                                        'adhoc', 'mesh')
-                           else None)
-        for i, r in enumerate(rows):                       # dots + text
-            x, y = 18 + r['depth'] * 22, i * R + R / 2
-            self.p.draw_kind_icon(cv, r['kind'], x, y)
-            cv.create_text(tx, y - 6, anchor='w', text=r['name'],
-                           fill=C['text'], font=('TkDefaultFont', 10, 'bold'))
-            sub = r.get('detail', '')
-            if r['link']:
-                sub = ('%s %s' % (r['link'], r.get('link_text') or '')).strip() \
-                    + ('  ·  ' + sub if sub else '')
-            if r['also']:
-                sub += '  ·  also: ' + ', '.join(r['also'])
-            cv.create_text(tx, y + 8, anchor='w', text=sub, fill=C['muted'],
-                           font=('TkDefaultFont', 8))
-        cv.configure(scrollregion=(0, 0, 600, max(len(rows) * R, 10)))
-
-
-PIC_EDIT_KEYS = ('crop_l', 'crop_t', 'crop_r', 'crop_b', 'brightness',
-                 'contrast', 'saturation', 'grayscale', 'invert', 'flip_h',
-                 'flip_v', 'rot90', 'key_white', 'key_level')
-PIC_EDIT_DEFAULTS = {'crop_l': 0.0, 'crop_t': 0.0, 'crop_r': 0.0,
-                     'crop_b': 0.0, 'brightness': 100.0, 'contrast': 100.0,
-                     'saturation': 100.0, 'grayscale': False, 'invert': False,
-                     'flip_h': False, 'flip_v': False, 'rot90': '0',
-                     'key_white': False, 'key_level': 235.0}
-
-
-def pic_edits_key(p):
-    return tuple(p.get(k, PIC_EDIT_DEFAULTS[k]) for k in PIC_EDIT_KEYS)
-
-
-def apply_pic_edits(img, p):
-    """Non-destructive picture adjustments (RGBA in, RGBA out):
-    rotate (clockwise), flips, crop (% of each side), grayscale,
-    brightness / contrast / saturation (%), invert, white -> transparent."""
-    from PIL import Image, ImageChops, ImageEnhance, ImageOps
-    g = lambda k: p.get(k, PIC_EDIT_DEFAULTS[k])
-    rot = str(g('rot90'))
-    if rot == '90':
-        img = img.transpose(Image.ROTATE_270)
-    elif rot == '180':
-        img = img.transpose(Image.ROTATE_180)
-    elif rot == '270':
-        img = img.transpose(Image.ROTATE_90)
-    if g('flip_h'):
-        img = img.transpose(Image.FLIP_LEFT_RIGHT)
-    if g('flip_v'):
-        img = img.transpose(Image.FLIP_TOP_BOTTOM)
-    w, h = img.size  # crop what you see (after rotate / flip)
-    l, t = float(g('crop_l')) / 100.0, float(g('crop_t')) / 100.0
-    r, b = float(g('crop_r')) / 100.0, float(g('crop_b')) / 100.0
-    if (l or t or r or b) and l + r < 0.98 and t + b < 0.98:
-        img = img.crop((int(w * l), int(h * t), max(int(w * (1 - r)),
-                                                     int(w * l) + 1),
-                        max(int(h * (1 - b)), int(h * t) + 1)))
-    alpha = img.getchannel('A')
-    rgb = img.convert('RGB')
-    if g('grayscale'):
-        rgb = ImageOps.grayscale(rgb).convert('RGB')
-    for key, enh in (('brightness', ImageEnhance.Brightness),
-                     ('contrast', ImageEnhance.Contrast),
-                     ('saturation', ImageEnhance.Color)):
-        v = float(g(key))
-        if abs(v - 100.0) > 1e-6:
-            rgb = enh(rgb).enhance(max(v, 0.0) / 100.0)
-    if g('invert'):
-        rgb = ImageOps.invert(rgb)
-    if g('key_white'):
-        lvl = int(float(g('key_level')))
-        mask = rgb.convert('L').point(lambda v: 0 if v >= lvl else 255)
-        alpha = ImageChops.multiply(alpha, mask)
-    out = rgb.convert('RGBA')
-    out.putalpha(alpha)
-    return out
 
 
 TOOL_HINT = {
@@ -2144,27 +1648,42 @@ AP badges show how many devices are connected to each AP:
 explicit Wi-Fi links + stations auto-associating by range
 (nearest AP whose range contains them, when auto association is on).'''
 
+EDITOR_HELP = [
+    ('Editing', [
+        ('click a device', 'select it (local X / Y / Z axes appear)'),
+        ('drag a device', 'move it   (Shift: change its height)'),
+        ('drag an axis arrow', 'move along X, Y or Z only'),
+        ('Ctrl + arrows', 'move the selection 1 m   (Ctrl+Shift: 0.1 m)'),
+        ('double-click', 'Inspector for the device / link / wall / picture'),
+        ('range diamond', 'drag it to change the range (or type it, Home tab)'),
+        ('Link tool  (L)', 'drag from one device to another'),
+        ('Wall tool  (W)', 'drag a zone on the ground, then set properties'),
+        ('wall handles', 'squares: length   dot: thickness   round: rotate'),
+        ('picture handles', 'corners: scale   round: rotate')]),
+    ('Keys', [
+        ('Del', 'delete the selection'),
+        ('Esc', 'back to the Select tool'),
+        ('I / D / P', 'Inspector / devices list / insert picture'),
+        ('Ctrl+D', 'duplicate (device / wall / picture)'),
+        ('Ctrl+G / Ctrl+Shift+G', 'group / ungroup walls'),
+        ('Ctrl+L', 'lock / unlock the selection'),
+        ('Ctrl+Z / Ctrl+Y', 'undo / redo'),
+        ('Ctrl+S / Ctrl+O / Ctrl+N', 'save / open / new'),
+        ('Ctrl+E', 'export a Python script'),
+        ('Ctrl+F1', 'collapse / expand the ribbon')]),
+    ('Network tab', [
+        ('Auto-configure', 'IPs, channels, SSID, controller, cables'),
+        ('Random topology', 'a random network to test with'),
+        ('Check network', 'what would stop the simulation from working')]),
+    ('Saved automatically', [
+        ('camera', 'where you left it, in the topology file (view.last)'),
+        ('options', 'profile/editor.ini next to the editor')]),
+]
+
 for _k in KINDS:
     TOOL_HINT[_k] = ('Click on the grid to place %s %s. Esc: back to select.'
                      % ('an' if KIND_LABEL[_k][0] in 'aeiou' else 'a',
                         KIND_LABEL[_k]))
-
-
-def _mix(c1, c2, t):
-    """Blend two #rrggbb colours (t=0 -> c1, t=1 -> c2)."""
-    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
-    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
-    return '#%02x%02x%02x' % tuple(int(a[i] + (b[i] - a[i]) * t)
-                                   for i in range(3))
-
-
-def _nice_step(span, target=8):
-    raw = max(span, 1e-9) / target
-    p = 10 ** math.floor(math.log10(raw))
-    for m in (1, 2, 5, 10):
-        if raw <= m * p:
-            return m * p
-    return 10 * p
 
 
 def _seg_dist(px, py, x1, y1, x2, y2):
@@ -2183,72 +1702,6 @@ def _closest_on_seg(x, y, a, b):
         return a
     t = max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / L2))
     return (a[0] + t * dx, a[1] + t * dy)
-
-
-def _in_poly(x, y, pts):
-    inside, j = False, len(pts) - 1
-    for i in range(len(pts)):
-        xi, yi = pts[i]
-        xj, yj = pts[j]
-        if (yi > y) != (yj > y) and \
-                x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi:
-            inside = not inside
-        j = i
-    return inside
-
-
-def draw_icon(cv, kind, x, y, ow='white', s=1.0):
-    """Device icons, same shapes as custom_gui.py (+ car)."""
-    k = s
-    if kind == 'ap':
-        cv.create_rectangle(x - 10 * k, y - 7 * k, x + 10 * k, y + 7 * k,
-                            fill=C['ap'], outline=ow, width=2)
-        cv.create_line(x + 6 * k, y - 7 * k, x + 6 * k, y - 15 * k,
-                       fill=C['ap'], width=2)
-        for r in (5 * k, 9 * k):
-            cv.create_arc(x + 6 * k - r, y - 15 * k - r, x + 6 * k + r,
-                          y - 15 * k + r, start=45, extent=90, style='arc',
-                          outline=C['ap'], width=1.5)
-        for i in (-5, 0):
-            cv.create_oval(x + i * k - 1.5, y - 1.5, x + i * k + 1.5, y + 1.5,
-                           fill='#9ff0b8', outline='')
-    elif kind == 'sta':
-        cv.create_oval(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
-                       fill=C['sta'], outline=ow, width=2)
-        cv.create_oval(x - 2.5 * k, y - 2.5 * k, x + 2.5 * k, y + 2.5 * k,
-                       fill='white', outline='')
-    elif kind == 'car':
-        cv.create_polygon(x - 7 * k, y - 4 * k, x - 3 * k, y - 10 * k,
-                          x + 5 * k, y - 10 * k, x + 8 * k, y - 4 * k,
-                          fill=C['car'], outline=ow, width=1.5)
-        cv.create_rectangle(x - 1 * k, y - 8.5 * k, x + 4.5 * k, y - 5 * k,
-                            fill='#f3e3d8', outline='')
-        cv.create_rectangle(x - 12 * k, y - 4 * k, x + 12 * k, y + 4 * k,
-                            fill=C['car'], outline=ow, width=2)
-        for wx in (-6, 6):
-            cv.create_oval(x + (wx - 3.5) * k, y + 0.5 * k,
-                           x + (wx + 3.5) * k, y + 7.5 * k,
-                           fill=C['text'], outline=ow, width=1)
-    elif kind == 'ctrl':
-        pts = []
-        for i in range(6):
-            a = math.pi / 6 + i * math.pi / 3
-            pts += [x + 12 * k * math.cos(a), y + 12 * k * math.sin(a)]
-        cv.create_polygon(pts, fill=C['ctrl'], outline=ow, width=2)
-        cv.create_text(x, y, text='C', fill='white',
-                       font=('TkDefaultFont', max(int(9 * k), 6), 'bold'))
-    elif kind == 'switch':
-        cv.create_rectangle(x - 12 * k, y - 6 * k, x + 12 * k, y + 6 * k,
-                            fill=C['switch'], outline=ow, width=2)
-        cv.create_line(x - 7 * k, y - 2 * k, x + 7 * k, y - 2 * k,
-                       fill='white', arrow='last', arrowshape=(3, 4, 2))
-        cv.create_line(x + 7 * k, y + 2 * k, x - 7 * k, y + 2 * k,
-                       fill='white', arrow='last', arrowshape=(3, 4, 2))
-    else:                                                     # host
-        cv.create_rectangle(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
-                            fill=C['host'], outline=ow, width=2)
-        cv.create_rectangle(x - 4.5 * k, y - 4.5 * k, x + 4.5 * k, y + 1 * k,
-                            fill='#c4c6cb', outline='')
 
 
 def icon_center(kind, w, h):
@@ -2275,6 +1728,7 @@ class Editor(object):
         self._pic_raw = {}
         self.pic_hits = []
         self.netp = default_net()
+        self.meta = {}                           # file keys kept on save
         self.next_id = 1
         # state
         self.sel = None              # ('node'|'link'|'pic'|'wall', id)
@@ -2298,10 +1752,30 @@ class Editor(object):
 
         self.props = Properties('editor')
         root = self.root = tk.Tk()
+        apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.geometry(self.props.get('window', 'geometry', '1300x840'))
         root.minsize(640, 480)
         root.configure(bg=C['bar'])
         style_ttk(root)
+        # navigation, accessibility, performance (profile/editor.ini)
+        self.nav_mode = tk.StringVar(value='mouse')
+        self.v_navpad = tk.BooleanVar(value=True)
+        self.ui_scale = tk.StringVar(value='100%')
+        self.quality = tk.StringVar(value='auto')
+        self.v_fps = tk.BooleanVar(value=False)
+        self.props.bind('input', [('mode', self.nav_mode),
+                                  ('nav_buttons', self.v_navpad)])
+        self.props.bind('ui', [('scale', self.ui_scale)])
+        self.props.bind('performance', [('quality', self.quality),
+                                        ('show_fps', self.v_fps)])
+        self.perf = Perf(self.quality.get())
+        self.quality.trace_add('write', lambda *a: (
+            self.perf.set_mode(self.quality.get()), self.redraw()))
+        self.navpad = _NavPad(self)
+        self.longpress = _LongPress(self)
+        self.cam_saver = _CamSaver(self)
+        self.actions, self._ptab = [], ''
+        self._rd_pending = False
         self.v_ranges = tk.BooleanVar(value=True)
         self.v_sphere = tk.BooleanVar(value=True)
         self.v_labels = tk.BooleanVar(value=True)
@@ -2357,13 +1831,16 @@ class Editor(object):
         for b in ('2', '3'):
             cv.bind('<ButtonPress-%s>' % b, self.on_pan_start)
             cv.bind('<B%s-Motion>' % b, self.on_pan)
+            cv.bind('<ButtonRelease-%s>' % b, self.on_pan_end)
         cv.bind('<Motion>', self.on_motion)
-        cv.bind('<Leave>', lambda e: self.set_hover(None, None))
-        cv.bind('<MouseWheel>', lambda e: self.zoom(e, 1 if e.delta > 0
-                                                    else -1))
-        cv.bind('<Button-4>', lambda e: self.zoom(e, 1))
-        cv.bind('<Button-5>', lambda e: self.zoom(e, -1))
+        cv.bind('<Leave>', lambda e: (self.set_hover(None, None),
+                                      self._nav_hover(None)))
+        bind_navigation(self, cv)
         root.bind('<Key>', self.on_key)
+        for seq in ('<Control-k>', '<Control-K>', '<Control-space>'):
+            root.bind(seq, lambda e: (self.open_palette(), 'break')[1])
+        root.bind('<F1>', lambda e: self.show_controls())
+        root.bind('<Shift-F10>', lambda e: self.menu_for_selection())
         for seq, fn in (('<Control-s>', self.save), ('<Control-S>', self.save_as),
                         ('<Control-o>', self.open), ('<Control-n>', self.new),
                         ('<Control-e>', self.export_py),
@@ -2386,20 +1863,58 @@ class Editor(object):
             root.after(250, self.show_start)
         self.update_title()
         root.after(80, self.fit if not path else (lambda: None))
+        root.after(700, self.cam_saver.arm)
         root.after(int(self.autosave_min * 60000), self.autosave_tick)
 
     # --------------------------------------------------------- toolbar ----
-    def _btn(self, parent, text, cmd, accent=False, side='left', width=None):
+    def _btn(self, parent, text, cmd, accent=False, side='left', width=None,
+             hint=None):
         b = self.tk.Button(parent, text=text, command=cmd, relief='flat',
                            bg=C['ap'] if accent else C['btn'],
                            fg='white' if accent else C['text'],
                            activebackground=C['ap_ring'] if accent
                            else C['grid'], activeforeground=C['text'],
-                           highlightthickness=0, padx=6, pady=1)
+                           highlightthickness=0, padx=6, pady=1,
+                           cursor='hand2')
         if width:
             b.config(width=width)
         b.pack(side=side, padx=2, pady=1)
+        self.register(text, cmd)
+        if hint:
+            _Hint(b, hint)
         return b
+
+    def register(self, text, cmd):
+        """Make an action searchable in the command palette (Ctrl+K)."""
+        label = ('%s: %s' % (self._ptab, text)) if self._ptab else text
+        if all(l != label for l, _ in self.actions):
+            self.actions.append((label, cmd))
+
+    def open_palette(self):
+        _Palette(self.root, self.actions + self.extra_actions())
+
+    def extra_actions(self):
+        acts = [('Camera: zoom in', lambda: NAV_ACTIONS['zoom_in'](self)),
+                ('Camera: zoom out', lambda: NAV_ACTIONS['zoom_out'](self)),
+                ('Camera: rotate left', lambda: NAV_ACTIONS['rot_l'](self)),
+                ('Camera: rotate right', lambda: NAV_ACTIONS['rot_r'](self)),
+                ('Camera: tilt up', lambda: NAV_ACTIONS['tilt_up'](self)),
+                ('Camera: tilt down', lambda: NAV_ACTIONS['tilt_down'](self)),
+                ('Help: controls & shortcuts (F1)', self.show_controls)]
+        for kind in KINDS:
+            acts.append(('Insert: %s (click to place)' % KIND_LABEL[kind],
+                         lambda k=kind: self.set_tool(k)))
+        for k, l in NAV_MODES:
+            acts.append(('Settings: navigation for %s' % l.lower(),
+                         lambda k=k: self.nav_mode.set(k)))
+        for k, l in QUALITY_LABELS:
+            acts.append(('Settings: quality %s' % l,
+                         lambda k=k: self.quality.set(k)))
+        return acts
+
+    def _tab(self, rb, name):
+        self._ptab = name
+        return rb.tab(name)
 
     def _icon(self, cv, what):
         if what in KINDS:
@@ -2443,6 +1958,7 @@ class Editor(object):
                       font=('TkDefaultFont', 8), width=8)
         lb.pack(side='top')
         cb = command or (lambda t=tool: self.set_tool(t))
+        self.register(text if command else 'Tool: %s' % text, cb)
         for w in (f, cv, lb):
             w.bind('<Button-1>', lambda e: cb())
             w.bind('<Enter>', lambda e, ww=(f, cv, lb): self._hl(ww, True))
@@ -2525,9 +2041,28 @@ class Editor(object):
         vm.add_command(label='Top view', command=self.view_top,
                        accelerator='T')
         vm.add_command(label='Fit', command=self.fit, accelerator='F')
-        vm.add_command(label='Save view (in the topology)',
-                       command=self.save_view)
-        vm.add_command(label='Restore saved view', command=self.restore_view)
+        vm.add_separator()
+        nav = self._menu(vm)
+        for k, l in NAV_MODES:
+            nav.add_radiobutton(label=l, value=k, variable=self.nav_mode)
+        nav.add_separator()
+        nav.add_checkbutton(label='On-screen camera buttons',
+                            variable=self.v_navpad, command=self.redraw)
+        vm.add_cascade(label='Navigation', menu=nav)
+        qm = self._menu(vm)
+        for k, l in QUALITY_LABELS:
+            qm.add_radiobutton(label=l, value=k, variable=self.quality)
+        qm.add_separator()
+        qm.add_checkbutton(label='Show frame time', variable=self.v_fps,
+                           command=self.redraw)
+        vm.add_cascade(label='Performance', menu=qm)
+        um = self._menu(vm)
+        for v in UI_SCALES:
+            um.add_radiobutton(label=v, value=v, variable=self.ui_scale,
+                               command=lambda: self.say(
+                                   'UI size %s: restart the editor to apply.'
+                                   % self.ui_scale.get()))
+        vm.add_cascade(label='UI size', menu=um)
         vm.add_separator()
         for label, var in self.toggles:
             vm.add_checkbutton(label=label, variable=var,
@@ -2544,9 +2079,21 @@ class Editor(object):
                        command=lambda: self.ribbon.toggle(),
                        accelerator='Ctrl+F1')
         m.add_cascade(label='View', menu=vm)
+        nm = self._menu(m)
+        nm.add_command(label='Auto-configure...',
+                       command=self.auto_configure_dialog)
+        nm.add_command(label='Generate random topology...',
+                       command=self.random_dialog)
+        nm.add_command(label='Check network', command=self.check_network)
+        nm.add_separator()
+        nm.add_command(label='Network options (Inspector)',
+                       command=self.open_net_options)
+        m.add_cascade(label='Network', menu=nm)
         hm = self._menu(m)
-        hm.add_command(label='Mouse & keys', command=lambda: self.mb.showinfo(
-            'Mouse & keys', HELP_TEXT, parent=self.root))
+        hm.add_command(label='Controls & shortcuts', command=self.show_controls,
+                       accelerator='F1')
+        hm.add_command(label='Command palette', command=self.open_palette,
+                       accelerator='Ctrl+K')
         hm.add_command(label='Wall materials', command=lambda: self.mb.showinfo(
             'Wall materials', '\n'.join(
                 '%-9s %5s dB' % (m_, fmt_num(WALL_MATERIALS[m_][0]))
@@ -2630,18 +2177,41 @@ class Editor(object):
             r2.pack(anchor='w')
             return r1, r2
 
-        def check(parent, text, var, cmd=None):
+        def check(parent, text, var, cmd=None, hint=None):
             c = tk.Checkbutton(parent, text=text, variable=var, bg=C['bar'],
                                fg=C['text'], selectcolor=C['btn'],
                                activebackground=C['bar'],
                                activeforeground=C['text'],
                                highlightthickness=0, font=('TkDefaultFont', 9),
-                               command=cmd or self.on_toggle)
+                               command=cmd or self.on_toggle, cursor='hand2')
             c.pack(side='left', padx=2)
+            fn = cmd or self.on_toggle
+            self.register('Toggle %s' % text,
+                          lambda v=var, f=fn: (v.set(not v.get()), f()))
+            if hint:
+                _Hint(c, hint)
             return c
 
+        def combo(parent, var, pairs, width, cmd=None):
+            """Read-only choice; the tk var holds the key, the box shows
+            the label."""
+            show = tk.StringVar(value=label_of(pairs, var.get()))
+            cb = ttk.Combobox(parent, textvariable=show, state='readonly',
+                              values=[l for _, l in pairs], width=width)
+            cb.pack(side='left', padx=2)
+
+            def picked(e=None):
+                var.set(key_of(pairs, show.get()))
+                if cmd:
+                    cmd()
+                self.canvas.focus_set() if hasattr(self, 'canvas') else None
+            cb.bind('<<ComboboxSelected>>', picked)
+            var.trace_add('write', lambda *a: show.set(
+                label_of(pairs, var.get())))
+            return cb
+
         # ---- Home
-        home = rb.tab('Home')
+        home = self._tab(rb, 'Home')
         g = rb.group(home, 'FILE')
         r1, r2 = rows(g)
         self._btn(r1, 'New', self.new, width=5)
@@ -2694,7 +2264,7 @@ class Editor(object):
         tk.Label(bot, text='m', bg=C['bar'], fg=C['muted']).pack(side='left')
 
         # ---- Insert
-        ins = rb.tab('Insert')
+        ins = self._tab(rb, 'Insert')
         g = rb.group(ins, 'DEVICES  (click the grid to place)')
         for kind, text in (('ap', 'AP'), ('sta', 'Station'), ('car', 'Car'),
                            ('host', 'Host'), ('switch', 'Switch'),
@@ -2725,7 +2295,7 @@ class Editor(object):
         self._tool(g, 'picture', 'Picture', command=self.insert_picture)
 
         # ---- Walls
-        wt = rb.tab('Walls')
+        wt = self._tab(rb, 'Walls')
         g = rb.group(wt, 'WALLS  (Shift+click: multi-select)')
         self._tool(g, 'wall', 'Draw wall', command=lambda: self.set_tool('wall'))
         r1, r2 = rows(g)
@@ -2746,7 +2316,7 @@ class Editor(object):
             self.redraw(), self.canvas.focus_set()))
 
         # ---- Picture
-        pt = rb.tab('Picture')
+        pt = self._tab(rb, 'Picture')
         g = rb.group(pt, 'PICTURE')
         self._tool(g, 'picture', 'Insert', command=self.insert_picture)
         g = rb.group(pt, 'TRANSFORM  (selected picture)')
@@ -2768,14 +2338,15 @@ class Editor(object):
         self._btn(r2, 'Lock / unlock', self.toggle_lock, width=12)
 
         # ---- View
-        vt = rb.tab('View')
+        vt = self._tab(rb, 'View')
         g = rb.group(vt, 'CAMERA')
         r1, r2 = rows(g)
         self._btn(r1, '3D', self.view_3d, width=4)
         self._btn(r1, 'Top', self.view_top, width=4)
         self._btn(r1, 'Fit', self.fit, width=4)
-        self._btn(r2, 'Save view', self.save_view, width=9)
-        self._btn(r2, 'Saved view', self.restore_view, width=9)
+        check(r2, 'Navigation buttons', self.v_navpad, self.redraw,
+              hint='Camera buttons in the bottom-right corner: pan, zoom, '
+              'rotate, tilt, fit. The camera is saved automatically.')
         g = rb.group(vt, 'SHOW')
         r1, r2 = rows(g)
         self.cb_ranges = check(r1, 'Ranges', self.v_ranges)
@@ -2787,6 +2358,66 @@ class Editor(object):
         check(r2, 'Snap %g m' % self.SNAP, self.v_snap)
         g = rb.group(vt, 'THEME')
         check(g, 'Dark mode', self.v_dark, self.toggle_theme)
+
+        # ---- Network
+        nt = self._tab(rb, 'Network')
+        g = rb.group(nt, 'AUTOMATIC')
+        r1, r2 = rows(g)
+        self._btn(r1, 'Auto-configure...', self.auto_configure_dialog,
+                  accent=True, width=17,
+                  hint='Fix the usual problems in one go: unique IPs, '
+                  'non-overlapping channels, a controller (or standalone '
+                  'APs), cables between the APs, same SSID for roaming.')
+        self._btn(r2, 'Random topology...', self.random_dialog, width=17,
+                  hint='Generate a random network (APs, stations, cars, '
+                  'hosts, rooms with walls) to test the simulation.')
+        g = rb.group(nt, 'CHECK')
+        self._btn(g, 'Check network', self.check_network, width=13,
+                  accent=True,
+                  hint='Lists what would stop the simulation from working: '
+                  'stations out of range, APs without a controller, APs '
+                  'not connected to each other, duplicate IPs...')
+        g = rb.group(nt, 'RUN')
+        r1, r2 = rows(g)
+        self._btn(r1, 'Export .py', self.export_py, width=15)
+        self._btn(r2, 'Network options', self.open_net_options, width=15,
+                  hint='Propagation model, wmediumd, auto association, IP '
+                  'base... (Inspector with nothing selected)')
+
+        # ---- Settings
+        stt = self._tab(rb, 'Settings')
+        g = rb.group(stt, 'NAVIGATION')
+        r1, r2 = rows(g)
+        tk.Label(r1, text='input:', bg=C['bar'], fg=C['muted'],
+                 font=('TkDefaultFont', 8)).pack(side='left')
+        combo(r1, self.nav_mode, NAV_MODES, 10)
+        check(r2, 'On-screen buttons', self.v_navpad, self.redraw)
+        g = rb.group(stt, 'PERFORMANCE')
+        r1, r2 = rows(g)
+        tk.Label(r1, text='quality:', bg=C['bar'], fg=C['muted'],
+                 font=('TkDefaultFont', 8)).pack(side='left')
+        combo(r1, self.quality, QUALITY_LABELS, 15)
+        check(r2, 'Show frame time', self.v_fps, self.redraw)
+        g = rb.group(stt, 'ACCESSIBILITY')
+        r1, r2 = rows(g)
+        tk.Label(r1, text='UI size:', bg=C['bar'], fg=C['muted'],
+                 font=('TkDefaultFont', 8)).pack(side='left')
+        combo(r1, self.ui_scale, [(v, v) for v in UI_SCALES], 6,
+              cmd=lambda: self.say('UI size %s: restart the editor to apply.'
+                                   % self.ui_scale.get()))
+        check(r2, 'Dark mode', self.v_dark, self.toggle_theme)
+        g = rb.group(stt, 'HELP')
+        r1, r2 = rows(g)
+        self._btn(r1, 'Controls (F1)', self.show_controls, width=13)
+        self._btn(r2, 'Search (Ctrl+K)', self.open_palette, width=13)
+        self._ptab = ''
+        for text, fn in (('Help  F1', self.show_controls),
+                         ('Search  Ctrl+K', self.open_palette)):
+            lb = tk.Label(rb.extra, text=text, bg=C['tabs'], fg=C['ap'],
+                          cursor='hand2', font=('TkDefaultFont', 8, 'bold'),
+                          padx=8)
+            lb.pack(side='right')
+            lb.bind('<Button-1>', lambda e, f=fn: f())
         self.root.bind('<Control-F1>', lambda e: rb.toggle())
 
     # -------------------------------------------------- range entry ----
@@ -2959,7 +2590,7 @@ class Editor(object):
         others = sorted((o for o in self.nodes.values() if o['id'] != nid),
                         key=lambda o: o['name'])
         if n['kind'] in ('sta', 'car'):
-            sub = self.self._menu(m)
+            sub = self._menu(m)
             for ap in (o for o in others if o['kind'] == 'ap'):
                 sub.add_command(label='%s  (est. %d dBm)' % (
                     ap['name'], round(self.est_rssi(n, ap)[0])),
@@ -2968,7 +2599,7 @@ class Editor(object):
             m.add_command(label='Use auto association (no Wi-Fi link)',
                           command=lambda: self.set_wifi(nid, None))
         if n['kind'] != 'ctrl':
-            sub = self.self._menu(m)
+            sub = self._menu(m)
             for o in others:
                 if o['kind'] != 'ctrl':
                     sub.add_command(label=o['name'], command=lambda o=o: (
@@ -2977,7 +2608,7 @@ class Editor(object):
             m.add_cascade(label='Add wired link to', menu=sub)
         mine = [l for l in self.links.values() if nid in (l['a'], l['b'])]
         if mine:
-            sub = self.self._menu(m)
+            sub = self._menu(m)
             for l in mine:
                 other = self.nodes[l['b'] if l['a'] == nid else l['a']]
                 sub.add_command(label='%s link to %s' % (l['kind'],
@@ -2988,7 +2619,7 @@ class Editor(object):
         m.add_separator()
         same = [o for o in others if o['kind'] == n['kind']]
         if same:
-            sub = self.tk.Menu(m, tearoff=0)
+            sub = self._menu(m)
             for o in same:
                 sub.add_command(label=o['name'], command=lambda o=o:
                                 self.copy_config(n, [o]))
@@ -3190,6 +2821,28 @@ class Editor(object):
 
     # ---------------------------------------------------- associations ----
     def associations(self):
+        """Cached: recomputed only when devices, links, walls or network
+        options change (camera moves and hovers reuse it)."""
+        key = self._assoc_key()
+        if key != getattr(self, '_assoc_ckey', None):
+            self._assoc_cval = self._associations_calc()
+            self._assoc_ckey = key
+        return self._assoc_cval
+
+    def _assoc_key(self):
+        rk = ('range', 'txpower', 'antennaGain', 'antennaHeight', 'wlans',
+              'band', 'channel')
+        return (tuple((i, n['kind'], tuple(n['xyz'])) + tuple(
+                    n['p'].get(k) for k in rk)
+                      for i, n in sorted(self.nodes.items())
+                      if n['kind'] in WIRELESS_KINDS),
+                tuple((l['kind'], l['a'], l['b'])
+                      for _, l in sorted(self.links.items())),
+                tuple(tuple(w.get(k) for k in WALL_KEYS)
+                      for _, w in sorted(self.walls.items())),
+                repr(sorted(self.netp.items())))
+
+    def _associations_calc(self):
         """ap id -> [(device id, 'link' | 'auto')].
         'link' = explicit Wi-Fi link. 'auto' = no link but inside an AP's
         range while auto association is on (nearest AP wins, like a
@@ -3919,10 +3572,14 @@ class Editor(object):
         """world -> (screen x, screen y, depth). Bigger depth = farther."""
         tx, ty, tz = self.target
         dx, dy, dz = x - tx, y - ty, z - tz
-        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        k = (self.yaw, self.pitch)
+        if k != getattr(self, '_trig_k', None):    # once per camera change
+            self._trig_k = k
+            self._trig = (math.cos(self.yaw), math.sin(self.yaw),
+                          math.cos(self.pitch), math.sin(self.pitch))
+        cy, sy, cp, sp = self._trig
         x1 = dx * cy - dy * sy
         y1 = dx * sy + dy * cy
-        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         up = y1 * cp + dz * sp
         depth = y1 * sp - dz * cp
         w, h = self.size()
@@ -3942,8 +3599,15 @@ class Editor(object):
         return dx + self.target[0], dy + self.target[1]
 
     def size(self):
-        return (max(self.canvas.winfo_width(), 200),
-                max(self.canvas.winfo_height(), 200))
+        """Canvas size, cached until the canvas is resized (asking Tk for
+        it thousands of times per frame was the slowest part of drawing)."""
+        sz = getattr(self, '_sz', None)
+        if sz is None:
+            w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+            sz = (max(w, 200), max(h, 200))
+            if w > 1 and h > 1:
+                self._sz = sz
+        return sz
 
     def world_box(self):
         if not self.nodes and not self.pics and not self.walls:
@@ -3995,6 +3659,7 @@ class Editor(object):
         self.fit()
 
     def on_resize(self, e):
+        self._sz = None
         if self.user_view:
             self.redraw()
         else:
@@ -4055,6 +3720,12 @@ class Editor(object):
     def on_press(self, e):
         self.canvas.focus_set()
         self.press = (e.x, e.y)
+        act = self.navpad.at(e.x, e.y) if self.v_navpad.get() else None
+        if act:                                  # on-screen camera button
+            self.drag = None
+            self.navpad.press(act)
+            return
+        self.longpress.begin(e)
         w = self.sel_wall()
         if w and self.tool == 'select' and not w.get('locked'):
             h = self.wall_handle_at(e.x, e.y)
@@ -4154,17 +3825,24 @@ class Editor(object):
             self.drag = {'mode': 'pic_move', 'id': pid, 'moved': False,
                          'off': (pic['x'] - mx, pic['y'] - my)}
             return
-        # empty space or an unselected picture: rotate the view;
-        # a click without dragging selects the picture
-        self.drag = {'mode': 'rotate', 'last': (e.x, e.y), 'moved': False,
-                     'pick': pid}
+        # empty space or an unselected picture: rotate the view (Shift:
+        # pan); a click without dragging selects the picture
+        self.drag = {'mode': 'pan' if e.state & 0x0001 else 'rotate',
+                     'last': (e.x, e.y), 'moved': False, 'pick': pid}
 
     def on_drag(self, e):
         d = self.drag
         if not d:
             return
         self.mouse = (e.x, e.y)
+        self.longpress.moved(e)
         far = math.hypot(e.x - self.press[0], e.y - self.press[1]) > 3
+        if d['mode'] == 'pan':
+            if far:
+                d['moved'] = True
+            lx, ly = d['last']
+            d['last'] = (e.x, e.y)
+            return cam_pan(self, e.x - lx, e.y - ly)
         if d['mode'] == 'rotate':
             if far:
                 d['moved'] = True
@@ -4354,10 +4032,13 @@ class Editor(object):
         self.redraw()
 
     def on_release(self, e):
+        self.longpress.cancel()
+        self.navpad.release()
         d, self.drag = self.drag, None
         if not d:
             return
-        if d['mode'] == 'rotate' and not d['moved'] and self.tool == 'select':
+        if d['mode'] in ('rotate', 'pan') and not d['moved'] and \
+                self.tool == 'select':
             self.select(('pic', d['pick']) if d.get('pick') is not None
                         else None)
             return
@@ -4404,24 +4085,113 @@ class Editor(object):
 
     def on_pan_start(self, e):
         self.pan_last = (e.x, e.y)
+        self.pan_from, self.pan_moved = (e.x, e.y), False
 
     def on_pan(self, e):
-        self.user_view = True
+        if math.hypot(e.x - self.pan_from[0], e.y - self.pan_from[1]) > 4:
+            self.pan_moved = True
         lx, ly = self.pan_last
-        self.pan[0] += e.x - lx
-        self.pan[1] += e.y - ly
         self.pan_last = (e.x, e.y)
-        self.redraw()
+        cam_pan(self, e.x - lx, e.y - ly)
+
+    def on_pan_end(self, e):
+        """Right click (or two-finger tap) without dragging: menu."""
+        right = 2 if self.root.tk.call('tk', 'windowingsystem') == 'aqua' \
+            else 3                      # macOS numbers the right button 2
+        if not getattr(self, 'pan_moved', True) and e.num == right:
+            self.context_menu(e.x, e.y, e.x_root, e.y_root)
 
     def zoom(self, e, direction):
-        self.user_view = True
-        k = 1.15 if direction > 0 else 1 / 1.15
-        w, h = self.size()
-        mx, my = e.x - w / 2, e.y - h / 2
-        self.pan[0] = mx - (mx - self.pan[0]) * k        # zoom toward mouse
-        self.pan[1] = my - (my - self.pan[1]) * k
-        self.scale *= k
-        self.redraw()
+        cam_zoom(self, 1.15 if direction > 0 else 1 / 1.15, e.x, e.y)
+
+    def _nav_hover(self, act):
+        if act != self.navpad.hover:
+            self.navpad.hover = act
+            self.redraw()
+
+    # ---------------------------------------------------- context menu ----
+    def context_menu(self, x, y, xr, yr):
+        """Right click / two-finger tap / press and hold / Menu key."""
+        m = self._menu(self.root)
+        nid = self.node_at(x, y, include_locked=True)
+        wid = None if nid else self.wall_at(x, y, include_locked=True)
+        pid = None if nid or wid is not None else self.pic_at(x, y)
+        lid = None if nid or wid is not None or pid is not None else \
+            self.link_at(x, y)
+        if nid:
+            n = self.nodes[nid]
+            self.select(('node', nid))
+            m.add_command(label='%s  (%s)' % (n['name'], KIND_LABEL[n['kind']]),
+                          state='disabled')
+            m.add_command(label='Inspector', command=self.open_inspector)
+            m.add_command(label='Duplicate', command=self.duplicate_selection)
+            m.add_command(label='Unlock' if n.get('locked') else 'Lock',
+                          command=self.toggle_lock)
+            m.add_command(label='Center the view here',
+                          command=lambda: self.center_on(nid))
+            m.add_command(label='Save config as preset...',
+                          command=lambda: self.save_node_preset(n))
+            m.add_separator()
+            m.add_command(label='Delete', command=self.delete_selection)
+        elif wid is not None:
+            self.select(('wall', wid))
+            w = self.walls[wid]
+            m.add_command(label='%s  (%s, %s dB)' % (
+                w['name'], w['material'], fmt_num(round(wall_db(w), 1))),
+                state='disabled')
+            m.add_command(label='Inspector', command=self.open_inspector)
+            m.add_command(label='Duplicate', command=self.duplicate_wall)
+            m.add_command(label='Unlock' if w.get('locked') else 'Lock',
+                          command=self.toggle_lock)
+            m.add_separator()
+            m.add_command(label='Delete', command=self.delete_selection)
+        elif pid is not None:
+            self.select(('pic', pid))
+            m.add_command(label='Picture', state='disabled')
+            m.add_command(label='Inspector (crop, adjust...)',
+                          command=self.open_inspector)
+            m.add_command(label='Rotate 90', command=self.pic_rotate)
+            m.add_command(label='Lock / unlock', command=self.toggle_lock)
+            m.add_separator()
+            m.add_command(label='Delete', command=self.delete_selection)
+        elif lid is not None:
+            self.select(('link', lid))
+            m.add_command(label='Link inspector', command=self.open_inspector)
+            m.add_separator()
+            m.add_command(label='Delete link', command=self.delete_selection)
+        else:
+            add = self._menu(m)
+            for kind in KINDS:
+                add.add_command(label=KIND_LABEL[kind].capitalize(),
+                                command=lambda k=kind: self.add_node(k, x, y))
+            m.add_cascade(label='Add here', menu=add)
+            m.add_command(label='Draw a wall', command=lambda: self.set_tool(
+                'wall'))
+            m.add_command(label='Insert picture...',
+                          command=self.insert_picture)
+            m.add_separator()
+            m.add_command(label='Fit everything', command=self.fit)
+            m.add_command(label='Top view', command=self.view_top)
+            m.add_command(label='3D view', command=self.view_3d)
+            m.add_separator()
+            m.add_command(label='Check network', command=self.check_network)
+            m.add_command(label='Search actions...  (Ctrl+K)',
+                          command=self.open_palette)
+        try:
+            m.tk_popup(int(xr), int(yr))
+        finally:
+            m.grab_release()
+
+    def menu_for_selection(self):
+        cv = self.canvas
+        n = self.sel_node()
+        if n:
+            x, y, _ = self.project(*n['xyz'])
+        else:
+            w, h = self.size()
+            x, y = w / 2, h / 2
+        self.context_menu(x, y, cv.winfo_rootx() + int(x),
+                          cv.winfo_rooty() + int(y))
 
     def set_hover(self, node, axis):
         if (node, axis) != (self.hover, self.hover_axis):
@@ -4430,6 +4200,11 @@ class Editor(object):
 
     def on_motion(self, e):
         self.mouse = (e.x, e.y)
+        act = self.navpad.at(e.x, e.y) if self.v_navpad.get() else None
+        self._nav_hover(act)
+        if act:
+            self.canvas.config(cursor='hand2')
+            return
         h = self.axis_at(e.x, e.y) if self.tool != 'link' else None
         axis = h[0] if h else None
         node = None if h else self.node_at(e.x, e.y, include_locked=True)
@@ -4460,9 +4235,15 @@ class Editor(object):
             else ''
         if cls in ('Entry', 'TEntry', 'TCombobox', 'Text', 'Spinbox'):
             return
-        if e.state & 0x0004:                           # Ctrl combos
-            return
         k = e.keysym
+        if e.state & 0x0004:                           # Ctrl combos
+            if k in ('Left', 'Right', 'Up', 'Down'):
+                self.nudge(k, fine=bool(e.state & 0x0001))
+            return
+        if k in ('Menu', 'App'):
+            return self.menu_for_selection()
+        if nav_key(self, e):
+            return
         if k in ('Delete', 'BackSpace'):
             self.delete_selection()
         elif k == 'Escape':
@@ -4485,8 +4266,56 @@ class Editor(object):
         elif k in ('f', 'F'):
             self.fit()
 
+    def nudge(self, key, fine=False):
+        """Ctrl+arrows: move the selected device / wall / picture by the
+        snap step (Ctrl+Shift: 0.1 m) - no mouse needed."""
+        step = 0.1 if fine else max(float(self.SNAP), 0.5)
+        dx, dy = {'Left': (-step, 0), 'Right': (step, 0), 'Up': (0, step),
+                  'Down': (0, -step)}[key]
+        n = self.sel_node()
+        if n is not None:
+            if n.get('locked'):
+                return self.say('!  %s is locked.' % n['name'])
+            new = [round(n['xyz'][0] + dx, 2), round(n['xyz'][1] + dy, 2),
+                   n['xyz'][2]]
+            if self.point_in_wall(new):
+                return self.say('!  Devices cannot go inside walls.')
+            self.push_undo(key=('nudge', n['id']))
+            n['xyz'] = new
+            return self.changed()
+        w = self.sel_wall()
+        if w is not None and not w.get('locked'):
+            self.push_undo(key=('nudge', 'w%d' % w['id']))
+            w['x'], w['y'] = round(w['x'] + dx, 3), round(w['y'] + dy, 3)
+            return self.changed()
+        pic = self.sel_pic()
+        if pic is not None and not pic.get('locked'):
+            self.push_undo(key=('nudge', 'p%d' % pic['id']))
+            pic['x'], pic['y'] = round(pic['x'] + dx, 3), round(pic['y'] + dy, 3)
+            return self.changed()
+
+    def say(self, text):
+        self.msg = text
+        self.redraw()
+
+    def persist_camera(self):
+        """Called by the camera saver: view.last goes into the topology
+        file (only that key), so custom_gui.py opens where you left."""
+        cam = camera_state(self)
+        self._view_last = cam
+        if self.path and os.path.isfile(self.path):
+            write_view(self.path, cam, 'editor')
+
+    def open_net_options(self):
+        self.select(None)
+        self.open_inspector()
+
+    def show_controls(self):
+        show_help(self.root, 'Controls & shortcuts', NAV_HELP + EDITOR_HELP)
+
     # --------------------------------------------------------- drawing ----
-    def circle_pts(self, x, y, z, r, n=56):
+    def circle_pts(self, x, y, z, r, n=None):
+        n = n or self.perf.q('circle')
         pts = []
         for i in range(n):
             a = 2 * math.pi * i / n
@@ -4495,27 +4324,32 @@ class Editor(object):
         return pts
 
     def sphere(self, p, r, color, width=1.5, dash=None, fill=None,
-               rings=(-60, -30, 0, 30, 60), meridians=3, soft=0.55):
-        """Wireframe sphere of radius r (world units) centred on p."""
+               rings=None, meridians=3, soft=0.55):
+        """Wireframe sphere of radius r (world units) centred on p.
+        Detail follows the quality level (Settings > Performance)."""
         cv = self.canvas
         x, y, z = p
         cx, cy, _ = self.project(x, y, z)
         R = r * self.scale
-        if fill:
+        if rings is None:
+            rings = self.perf.q('rings')
+        meridians = min(meridians, self.perf.q('meridians'))
+        seg = self.perf.q('ring_seg')
+        if fill and self.perf.q('stipple'):
             cv.create_oval(cx - R, cy - R, cx + R, cy + R,
                            fill=fill, stipple='gray12', outline='')
         inner = _mix(color, C['bg'], soft)
         for lat in rings:
             a = math.radians(lat)
             pts = self.circle_pts(x, y, z + r * math.sin(a),
-                                  r * math.cos(a), 40)
+                                  r * math.cos(a), seg)
             cv.create_polygon(pts, fill='', outline=inner,
                               width=1.5 if lat == 0 else 1, dash=dash)
         for k in range(meridians):
             az = math.pi * k / meridians
             pts = []
-            for i in range(41):
-                t = 2 * math.pi * i / 40
+            for i in range(seg + 1):
+                t = 2 * math.pi * i / seg
                 sx, sy, _ = self.project(x + r * math.cos(t) * math.cos(az),
                                          y + r * math.cos(t) * math.sin(az),
                                          z + r * math.sin(t))
@@ -4525,6 +4359,38 @@ class Editor(object):
                        outline=color, width=width, dash=dash)
 
     def redraw(self):
+        """Ask for a redraw. Many requests in a row (mouse moves, drags,
+        touchpad scrolls) become one frame, drawn when Tk is idle."""
+        if self._rd_pending or not hasattr(self, 'root'):
+            return
+        self._rd_pending = True
+        try:
+            self.root.after_idle(self._redraw_flush)
+        except Exception:
+            self._rd_pending = False
+
+    def _redraw_flush(self):
+        self._rd_pending = False
+        if not hasattr(self, 'canvas'):
+            return
+        t0 = time.perf_counter()
+        try:
+            self.redraw_now()
+            w, h = self.size()
+            if self.v_navpad.get():
+                self.navpad.draw(self.canvas, w, h)
+            else:
+                self.navpad.hits = []
+            if self.v_fps.get():
+                self.canvas.create_text(w - 12, 34, anchor='ne',
+                                        text=self.perf.text(),
+                                        fill=C['muted'],
+                                        font=('TkFixedFont', 8))
+        finally:
+            self.perf.record(time.perf_counter() - t0)
+        self.cam_saver.check()
+
+    def redraw_now(self):
         if not hasattr(self, 'canvas'):
             return
         cv = self.canvas
@@ -5154,12 +5020,17 @@ class Editor(object):
             cv.create_text(x + 30, y, text=text, anchor='w', fill=C['text'],
                            font=('TkDefaultFont', 9))
             x += 40 + 7 * len(text)
+        if self.nav_mode.get() == 'touchpad':
+            hint = ('drag: rotate   two-finger scroll: pan   Ctrl+scroll: '
+                    'zoom   Shift+scroll: rotate   press and hold: menu   '
+                    'drag device: move   F1: all controls   Ctrl+K: search')
+        else:
+            hint = ('drag: rotate   right-drag or Shift+drag: pan   wheel: '
+                    'zoom   right-click: menu   drag device: move   '
+                    'double-click: inspector   F1: all controls   Ctrl+K: '
+                    'search')
         cv.create_text(12, h - 12, anchor='sw', fill=C['muted'],
-                       font=('TkDefaultFont', 8),
-                       text='drag: rotate   right-drag: pan   wheel: zoom   '
-                            'drag device: move   Shift+drag: height   '
-                            'drag arrow: move on axis   double-click: '
-                            'inspector   Del: delete   Ctrl+Z: undo')
+                       font=('TkDefaultFont', 8), text=hint)
         if self.hover and not self.drag and self.hover in self.nodes:
             self.draw_tip()
 
@@ -5308,6 +5179,633 @@ class Editor(object):
         else:
             self.inspector = Inspector(self)
 
+    # ------------------------------------------------- network tools ----
+    CH_PLAN = {'2.4': ['1', '6', '11'],
+               '5': ['36', '40', '44', '48', '149', '153', '157', '161'],
+               '6': ['1', '5', '9', '13', '17', '21']}
+    AUTOCONF = (('ips', 'Unique IP for every host, station and car', True),
+                ('channels', 'Non-overlapping channels for neighbouring APs '
+                 '(1 / 6 / 11; 5 GHz: 36 / 40 / 44 / 48...)', True),
+                ('ssid', 'Same SSID on every AP (stations can roam)', True),
+                ('backbone', 'Connect the APs and switches with cables when '
+                 'they are not connected (shortest tree, no loops)', True),
+                ('hosts', 'Wire hosts that have no cable to the nearest AP '
+                 '/ switch', True),
+                ('coverage', 'Grow AP ranges so every station is inside one',
+                 False))
+    CTRL_CHOICES = (('standalone', 'No controller: make APs / switches '
+                     'standalone (works without any controller program)'),
+                    ('add', 'Add a controller c0 if there is none'),
+                    ('keep', 'Leave controllers and fail modes as they are'))
+
+    def infra(self):
+        return [n for n in self.nodes.values() if n['kind'] in ('ap', 'switch')]
+
+    def wired_components(self, members):
+        """Groups of node ids joined by cables (only through members)."""
+        ids = set(n['id'] for n in members)
+        parent = dict((i, i) for i in ids)
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        for l in self.links.values():
+            if l['kind'] == 'wired' and l['a'] in ids and l['b'] in ids:
+                parent[find(l['a'])] = find(l['b'])
+        comps = {}
+        for i in ids:
+            comps.setdefault(find(i), set()).add(i)
+        return list(comps.values()), find
+
+    def _new_link(self, a, b, kind='wired'):
+        lid = self.next_id
+        self.next_id += 1
+        self.links[lid] = {'id': lid, 'kind': kind, 'a': a, 'b': b,
+                           'p': default_link_params(kind)}
+        return lid
+
+    def auto_configure(self, opts, ctrl='standalone'):
+        """Fix the usual problems. Returns the list of changes (text)."""
+        done = []
+        nodes = sorted(self.nodes.values(), key=lambda n: n['id'])
+        aps = [n for n in nodes if n['kind'] == 'ap']
+        if opts.get('ips'):
+            seen = set()
+            for n in nodes:
+                if n['kind'] not in ('sta', 'car', 'host'):
+                    continue
+                ip = str(n['p'].get('ip') or '').strip()
+                try:
+                    addr = str(ipaddress.ip_interface(ip).ip) if ip else ''
+                except ValueError:
+                    addr = ''
+                if addr and addr not in seen:
+                    seen.add(addr)
+                    continue
+                n['p']['ip'] = ''
+                new = self.next_ip()
+                n['p']['ip'] = new
+                seen.add(new.split('/')[0])
+                done.append('%s: IP %s -> %s' % (n['name'], ip or '(none)',
+                                                  new))
+        if opts.get('channels') and aps:
+            by_band = {}
+            for a in aps:
+                by_band.setdefault(a['p'].get('band') or '2.4', []).append(a)
+            for band, lst in by_band.items():
+                plan = self.CH_PLAN.get(band, self.CH_PLAN['2.4'])
+
+                def near(a, b):
+                    return math.dist(a['xyz'], b['xyz']) < \
+                        self.rng(a) + self.rng(b)
+                order = sorted(lst, key=lambda a: -sum(near(a, b) for b in lst
+                                                       if b is not a))
+                got = {}
+                for a in order:
+                    used = [got[b['id']] for b in lst
+                            if b['id'] in got and b is not a and near(a, b)]
+                    free = [c for c in plan if c not in used]
+                    cur = str(a['p'].get('channel'))
+                    ch = cur if cur in free else (free[0] if free else min(
+                        plan, key=used.count))
+                    got[a['id']] = ch
+                    if ch != cur:
+                        a['p']['channel'] = ch
+                        done.append('%s: channel %s -> %s' % (a['name'], cur,
+                                                             ch))
+        if opts.get('ssid') and len(aps) > 1:
+            names = [a['p'].get('ssid') or '' for a in aps]
+            common = max(set(names), key=names.count) if names else 'lab'
+            if names.count(common) == 1:
+                common = 'mininet-wifi'
+            for a in aps:
+                if a['p'].get('ssid') != common:
+                    done.append('%s: SSID %s -> %s' % (
+                        a['name'], a['p'].get('ssid'), common))
+                    a['p']['ssid'] = common
+        ctrls = [n for n in nodes if n['kind'] == 'ctrl']
+        infra = self.infra()
+        if ctrl == 'add' and infra and not ctrls:
+            lo_x, lo_y, hi_x, hi_y = self.world_box()
+            nid = self.next_id
+            self.next_id += 1
+            name = self.unique_name('ctrl')
+            spot = [round((lo_x + hi_x) / 2, 2), round(hi_y + 10, 2), 0.0]
+            self.nodes[nid] = {'id': nid, 'kind': 'ctrl', 'name': name,
+                               'xyz': spot,
+                               'p': default_params('ctrl', name, '')}
+            done.append('added controller %s' % name)
+            for n in infra:
+                if n['p'].get('failMode') == 'standalone':
+                    n['p']['failMode'] = ''
+                    done.append('%s: fail mode -> secure (uses %s)' % (
+                        n['name'], name))
+        elif ctrl == 'standalone' and not ctrls:
+            for n in infra:
+                if n['p'].get('failMode') != 'standalone':
+                    n['p']['failMode'] = 'standalone'
+                    done.append('%s: fail mode -> standalone' % n['name'])
+        if opts.get('backbone') and len(infra) > 1:
+            comps, find = self.wired_components(infra)
+            if len(comps) > 1:
+                pairs = sorted((math.dist(a['xyz'], b['xyz']), a['id'], b['id'])
+                               for i, a in enumerate(infra)
+                               for b in infra[i + 1:])
+                parent = {}
+
+                def root(c):
+                    c = find(c)
+                    while parent.get(c, c) != c:
+                        c = parent[c]
+                    return c
+                for d, a, b in pairs:
+                    ra, rb = root(a), root(b)
+                    if ra != rb:
+                        parent[ra] = rb
+                        self._new_link(a, b)
+                        done.append('cable %s - %s (%.0f m)' % (
+                            self.nodes[a]['name'], self.nodes[b]['name'], d))
+        if opts.get('hosts'):
+            infra = self.infra()
+            for h in [n for n in nodes if n['kind'] == 'host']:
+                wired = any(l['kind'] == 'wired' and h['id'] in (l['a'], l['b'])
+                            for l in self.links.values())
+                if wired or not infra:
+                    continue
+                t = min(infra, key=lambda n: math.dist(n['xyz'], h['xyz']))
+                self._new_link(h['id'], t['id'])
+                done.append('cable %s - %s' % (h['name'], t['name']))
+        if opts.get('coverage') and aps:
+            for n in nodes:
+                if n['kind'] not in ('sta', 'car'):
+                    continue
+                if any(math.dist(n['xyz'], a['xyz']) <= self.rng(a)
+                       for a in aps):
+                    continue
+                a = min(aps, key=lambda a: math.dist(n['xyz'], a['xyz']))
+                need = round(math.dist(n['xyz'], a['xyz']) * 1.1 + 1, 1)
+                if need <= 150:
+                    done.append('%s: range %s -> %s m (covers %s)' % (
+                        a['name'], fmt_num(self.rng(a)), fmt_num(need),
+                        n['name']))
+                    a['p']['range'] = need
+        return done
+
+    def auto_configure_dialog(self):
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        top.title('Auto-configure')
+        top.configure(bg=C['bg'])
+        top.transient(self.root)
+        top.resizable(False, False)
+        tk.Label(top, text='Auto-configure the network', bg=C['bg'],
+                 fg=C['text'], font=('TkDefaultFont', 13, 'bold')).pack(
+            anchor='w', padx=16, pady=(14, 2))
+        tk.Label(top, text='Everything can be undone with Ctrl+Z.',
+                 bg=C['bg'], fg=C['muted']).pack(anchor='w', padx=16)
+        vs = {}
+        box = tk.Frame(top, bg=C['bg'])
+        box.pack(fill='x', padx=12, pady=8)
+        for key, text, dflt in self.AUTOCONF:
+            v = vs[key] = tk.BooleanVar(
+                value=self.props.get('autoconf', key, dflt))
+            tk.Checkbutton(box, text=text, variable=v, bg=C['bg'],
+                           fg=C['text'], selectcolor=C['btn'],
+                           activebackground=C['bg'], anchor='w',
+                           activeforeground=C['text'], highlightthickness=0,
+                           wraplength=520, justify='left').pack(fill='x',
+                                                                pady=1)
+        tk.Label(top, text='Controller', bg=C['bg'], fg=C['text'],
+                 font=('TkDefaultFont', 10, 'bold')).pack(anchor='w', padx=16)
+        cv = tk.StringVar(value=self.props.get('autoconf', 'controller',
+                                               'standalone'))
+        for key, text in self.CTRL_CHOICES:
+            tk.Radiobutton(top, text=text, value=key, variable=cv,
+                           bg=C['bg'], fg=C['text'], selectcolor=C['btn'],
+                           activebackground=C['bg'], anchor='w',
+                           activeforeground=C['text'], highlightthickness=0,
+                           wraplength=520, justify='left').pack(
+                fill='x', padx=12)
+
+        def ok(e=None):
+            opts = dict((k, v.get()) for k, v in vs.items())
+            for k, v in opts.items():
+                self.props.set('autoconf', k, v)
+            self.props.set('autoconf', 'controller', cv.get())
+            self.props.save()
+            top.destroy()
+            self.run_auto_configure(opts, cv.get())
+        bar = tk.Frame(top, bg=C['bg'])
+        bar.pack(fill='x', padx=12, pady=12)
+        tk.Button(bar, text='Apply', command=ok, relief='flat', bg=C['ap'],
+                  fg='white', padx=16, activebackground=C['ap_ring']).pack(
+            side='right')
+        tk.Button(bar, text='Cancel', command=top.destroy, relief='flat',
+                  bg=C['btn'], fg=C['text'], padx=10).pack(side='right',
+                                                          padx=6)
+        top.bind('<Return>', ok)
+        top.bind('<Escape>', lambda e: top.destroy())
+
+    def run_auto_configure(self, opts, ctrl='standalone', quiet=False):
+        if not self.nodes:
+            return self.say('!  Nothing to configure: add devices first '
+                            '(or Network > Random topology).')
+        self.push_undo()
+        done = self.auto_configure(opts, ctrl)
+        if not done:
+            self.undo_stack.pop()
+            return self.say('Auto-configure: everything was already fine.')
+        self.changed()
+        self.say('Auto-configure: %d change%s (Ctrl+Z to undo).' % (
+            len(done), '' if len(done) == 1 else 's'))
+        if not quiet:
+            self.report('Auto-configure: %d change%s' % (
+                len(done), '' if len(done) == 1 else 's'),
+                [('ok', t, None) for t in done])
+
+    # ---------------------------------------------------------- check ----
+    def check_network(self):
+        """Things that would stop the simulation from working."""
+        issues = []                      # (level, text, node id or None)
+        nodes = sorted(self.nodes.values(), key=lambda n: n['id'])
+        aps = [n for n in nodes if n['kind'] == 'ap']
+        ctrls = [n for n in nodes if n['kind'] == 'ctrl']
+        if not nodes:
+            return self.report('Check network', [
+                ('info', 'The network is empty. Insert devices, or use '
+                 'Network > Random topology.', None)])
+        assoc = self.associations()
+        served = set()
+        for lst in assoc.values():
+            served.update(i for i, _ in lst)
+        peers = set()
+        for l in self.links.values():
+            if l['kind'] in ('adhoc', 'mesh'):
+                peers.update((l['a'], l['b']))
+        for n in nodes:
+            if n['kind'] in ('sta', 'car') and n['id'] not in served and \
+                    n['id'] not in peers:
+                why = 'no AP in range' if not aps else (
+                    'outside every AP range (or walls make the signal too '
+                    'weak)')
+                issues.append(('bad', '%s will not connect: %s.' % (
+                    n['name'], why), n['id']))
+        for l in self.links.values():
+            if l['kind'] == 'wifi':
+                s, a = self.nodes[l['a']], self.nodes[l['b']]
+                if math.dist(s['xyz'], a['xyz']) > self.rng(a):
+                    issues.append(('warn', '%s has a Wi-Fi link to %s but is '
+                                   'out of its range (%.0f m > %s m).' % (
+                                       s['name'], a['name'],
+                                       math.dist(s['xyz'], a['xyz']),
+                                       fmt_num(self.rng(a))), s['id']))
+        infra = self.infra()
+        for n in infra:
+            fm = n['p'].get('failMode') or ''
+            if not ctrls and fm == 'secure':
+                issues.append(('bad', '%s: fail mode "secure" and no '
+                               'controller: it will drop every packet.'
+                               % n['name'], n['id']))
+        if ctrls:
+            for c in ctrls:
+                if (c['p'].get('cls') or 'Controller') == 'Controller':
+                    issues.append(('info', '%s uses the reference controller '
+                                   '(program "controller"). If it is not '
+                                   'installed, choose OVSController or make '
+                                   'the APs standalone.' % c['name'], c['id']))
+        if len(infra) > 1:
+            comps, _ = self.wired_components(infra)
+            if len(comps) > 1:
+                names = [', '.join(sorted(self.nodes[i]['name'] for i in c))
+                         for c in comps]
+                issues.append(('bad', 'APs / switches are not connected to '
+                               'each other: %s. Devices on different groups '
+                               'cannot reach each other (add cables, or '
+                               'Auto-configure).' % ' | '.join(
+                                   '[%s]' % n for n in names), None))
+            edges = sum(1 for l in self.links.values() if l['kind'] == 'wired'
+                        and l['a'] in self.nodes and l['b'] in self.nodes and
+                        self.nodes[l['a']]['kind'] in ('ap', 'switch') and
+                        self.nodes[l['b']]['kind'] in ('ap', 'switch'))
+            if edges >= len(infra) - len(comps) + 1:
+                issues.append(('warn', 'The cables between APs / switches '
+                               'form a loop: without STP broadcasts circle '
+                               'forever. Remove a cable or add stp=True '
+                               '(Inspector > extra).', None))
+        if len(aps) > 1:
+            ssids = set(a['p'].get('ssid') or '' for a in aps)
+            if len(ssids) > 1:
+                issues.append(('info', 'The APs have different SSIDs: '
+                               'stations will not roam between them '
+                               '(Auto-configure can give them one SSID).',
+                               None))
+        for i, a in enumerate(aps):
+            for b in aps[i + 1:]:
+                if (a['p'].get('band') or '2.4') != (b['p'].get('band') or
+                                                     '2.4'):
+                    continue
+                if math.dist(a['xyz'], b['xyz']) >= self.rng(a) + self.rng(b):
+                    continue
+                try:
+                    ca, cb = int(a['p'].get('channel')), int(
+                        b['p'].get('channel'))
+                except (TypeError, ValueError):
+                    continue
+                band = a['p'].get('band') or '2.4'
+                gap = 5 if band == '2.4' else 1
+                if abs(ca - cb) < gap:
+                    crowd = sum(1 for o in aps if o is not a and (
+                        o['p'].get('band') or '2.4') == band and math.dist(
+                        a['xyz'], o['xyz']) < self.rng(a) + self.rng(o))
+                    if crowd >= len(self.CH_PLAN.get(band, '123')):
+                        issues.append(('info', '%s and %s share channel %d: '
+                                       'too many APs overlap for the %d '
+                                       'free channels (smaller ranges or '
+                                       '5 GHz would avoid it).' % (
+                                           a['name'], b['name'], ca,
+                                           len(self.CH_PLAN.get(band, '123'))),
+                                       a['id']))
+                    else:
+                        issues.append(('warn', '%s (ch %d) and %s (ch %d) '
+                                       'overlap and interfere.' % (
+                                           a['name'], ca, b['name'], cb),
+                                       a['id']))
+        seen = {}
+        for n in nodes:
+            ip = str(n['p'].get('ip') or '').strip()
+            if n['kind'] not in ('sta', 'car', 'host'):
+                continue
+            if not ip:
+                issues.append(('warn', '%s has no IP address.' % n['name'],
+                               n['id']))
+                continue
+            try:
+                addr = str(ipaddress.ip_interface(ip).ip)
+            except ValueError:
+                issues.append(('bad', '%s: "%s" is not a valid IP.' % (
+                    n['name'], ip), n['id']))
+                continue
+            if addr in seen:
+                issues.append(('bad', '%s and %s have the same IP %s.' % (
+                    seen[addr], n['name'], addr), n['id']))
+            seen.setdefault(addr, n['name'])
+        for h in nodes:
+            if h['kind'] == 'host' and not any(
+                    l['kind'] == 'wired' and h['id'] in (l['a'], l['b'])
+                    for l in self.links.values()):
+                issues.append(('warn', '%s has no cable: it cannot reach '
+                               'anything.' % h['name'], h['id']))
+        if not issues:
+            issues.append(('ok', 'No problems found. The network should '
+                           'work as drawn.', None))
+        bad = sum(1 for i in issues if i[0] == 'bad')
+        self.report('Check network: %d problem%s, %d warning%s' % (
+            bad, '' if bad == 1 else 's',
+            sum(1 for i in issues if i[0] == 'warn'),
+            '' if sum(1 for i in issues if i[0] == 'warn') == 1 else 's'),
+            issues, fix=bad > 0 or any(i[0] == 'warn' for i in issues))
+        return issues
+
+    def report(self, title, items, fix=False):
+        """Results window: one line per item, 'show' selects the device."""
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        top.title(title)
+        top.configure(bg=C['bg'])
+        top.transient(self.root)
+        top.geometry('640x420')
+        tk.Label(top, text=title, bg=C['bg'], fg=C['text'],
+                 font=('TkDefaultFont', 12, 'bold')).pack(anchor='w', padx=14,
+                                                         pady=(12, 4))
+        bar = tk.Frame(top, bg=C['bg'])
+        bar.pack(side='bottom', fill='x', padx=10, pady=10)
+        tk.Button(bar, text='Close', command=top.destroy, relief='flat',
+                  bg=C['btn'], fg=C['text'], padx=12).pack(side='right')
+        if fix:
+            tk.Button(bar, text='Auto-configure...', relief='flat',
+                      bg=C['ap'], fg='white', padx=12,
+                      command=lambda: (top.destroy(),
+                                       self.auto_configure_dialog())).pack(
+                side='right', padx=6)
+            tk.Button(bar, text='Check again', relief='flat', bg=C['btn'],
+                      fg=C['text'], padx=10,
+                      command=lambda: (top.destroy(), self.check_network())
+                      ).pack(side='left')
+        txt = tk.Text(top, bg=C['bg'], fg=C['text'], relief='flat',
+                      wrap='word', padx=12, highlightthickness=0,
+                      font=('TkDefaultFont', 10), spacing1=3, spacing3=3,
+                      cursor='arrow')
+        txt.pack(fill='both', expand=True)
+        cols = {'bad': C['warn'], 'warn': '#d08a17', 'info': C['ap'],
+                'ok': C['rf']}
+        marks = {'bad': 'PROBLEM', 'warn': 'WARNING', 'info': 'NOTE',
+                 'ok': 'OK'}
+        for lvl, col in cols.items():
+            txt.tag_configure(lvl, foreground=col,
+                              font=('TkDefaultFont', 9, 'bold'))
+        txt.tag_configure('body', lmargin1=4, lmargin2=80)
+        txt.tag_configure('link', foreground=C['ap'], underline=True)
+        for i, (lvl, text, nid) in enumerate(items):
+            txt.insert('end', '%-9s' % marks[lvl], lvl)
+            txt.insert('end', text, 'body')
+            if nid is not None and nid in self.nodes:
+                tag = 'go%d' % i
+                txt.insert('end', '   show', ('link', tag))
+                txt.tag_bind(tag, '<Button-1>', lambda e, n=nid: (
+                    self.select(('node', n)), self.center_on(n)))
+                txt.tag_bind(tag, '<Enter>', lambda e: txt.config(
+                    cursor='hand2'))
+                txt.tag_bind(tag, '<Leave>', lambda e: txt.config(
+                    cursor='arrow'))
+            txt.insert('end', '\n')
+        txt.config(state='disabled')
+        top.bind('<Escape>', lambda e: top.destroy())
+        return top
+
+    # --------------------------------------------------------- random ----
+    RANDOM_FIELDS = (('aps', 'Access points', 3, 1, 30),
+                     ('stas', 'Stations', 8, 0, 80),
+                     ('cars', 'Cars', 0, 0, 30),
+                     ('hosts', 'Hosts (wired)', 1, 0, 20),
+                     ('width', 'Area width (m)', 0, 0, 2000),
+                     ('depth', 'Area depth (m)', 0, 0, 2000))
+
+    def random_dialog(self):
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        top.title('Random topology')
+        top.configure(bg=C['bg'])
+        top.transient(self.root)
+        top.resizable(False, False)
+        tk.Label(top, text='Generate a random topology', bg=C['bg'],
+                 fg=C['text'], font=('TkDefaultFont', 13, 'bold')).grid(
+            row=0, column=0, columnspan=2, sticky='w', padx=16, pady=(14, 8))
+        vs = {}
+        r = 1
+        for key, label, dflt, lo, hi in self.RANDOM_FIELDS:
+            tk.Label(top, text=label, bg=C['bg'], fg=C['text']).grid(
+                row=r, column=0, sticky='w', padx=16, pady=2)
+            v = vs[key] = tk.StringVar(value=str(self.props.get(
+                'random', key, dflt)))
+            sp = tk.Spinbox(top, from_=lo, to=hi, textvariable=v, width=7,
+                            relief='flat', bg=C['btn'], fg=C['text'],
+                            buttonbackground=C['btn'],
+                            insertbackground=C['text'])
+            sp.grid(row=r, column=1, sticky='w', padx=8)
+            r += 1
+        tk.Label(top, text='(area 0 = sized from the number of APs)',
+                 bg=C['bg'], fg=C['muted'], font=('TkDefaultFont', 8)).grid(
+            row=r, column=0, columnspan=2, sticky='w', padx=16)
+        r += 1
+        v_walls = tk.BooleanVar(value=self.props.get('random', 'walls', True))
+        v_auto = tk.BooleanVar(value=self.props.get('random', 'autoconf',
+                                                    True))
+        for var, text in ((v_walls, 'Building with rooms (walls of several '
+                           'materials)'),
+                          (v_auto, 'Auto-configure afterwards (channels, '
+                           'cables, IPs, controller)')):
+            tk.Checkbutton(top, text=text, variable=var, bg=C['bg'],
+                           fg=C['text'], selectcolor=C['btn'],
+                           activebackground=C['bg'],
+                           activeforeground=C['text'],
+                           highlightthickness=0).grid(
+                row=r, column=0, columnspan=2, sticky='w', padx=12)
+            r += 1
+        tk.Label(top, text='Seed (blank = new every time)', bg=C['bg'],
+                 fg=C['text']).grid(row=r, column=0, sticky='w', padx=16,
+                                    pady=(6, 0))
+        v_seed = tk.StringVar(value='')
+        tk.Entry(top, textvariable=v_seed, width=9, relief='flat',
+                 bg=C['btn'], fg=C['text'], insertbackground=C['text']).grid(
+            row=r, column=1, sticky='w', padx=8, pady=(6, 0))
+        r += 1
+
+        def ok(e=None):
+            try:
+                vals = dict((k, max(lo, min(hi, int(float(vs[k].get() or 0)))))
+                            for k, _, _, lo, hi in self.RANDOM_FIELDS)
+            except ValueError:
+                return self.mb.showerror('Random topology',
+                                         'Numbers only, please.', parent=top)
+            for k, v in vals.items():
+                self.props.set('random', k, v)
+            self.props.set('random', 'walls', v_walls.get())
+            self.props.set('random', 'autoconf', v_auto.get())
+            self.props.save()
+            top.destroy()
+            self.generate_random(vals, walls=v_walls.get(),
+                                 autoconf=v_auto.get(),
+                                 seed=v_seed.get().strip() or None)
+        bar = tk.Frame(top, bg=C['bg'])
+        bar.grid(row=r, column=0, columnspan=2, sticky='ew', padx=12,
+                 pady=12)
+        tk.Button(bar, text='Generate', command=ok, relief='flat',
+                  bg=C['ap'], fg='white', padx=16,
+                  activebackground=C['ap_ring']).pack(side='right')
+        tk.Button(bar, text='Cancel', command=top.destroy, relief='flat',
+                  bg=C['btn'], fg=C['text'], padx=10).pack(side='right',
+                                                          padx=6)
+        top.bind('<Return>', ok)
+        top.bind('<Escape>', lambda e: top.destroy())
+
+    def generate_random(self, vals, walls=True, autoconf=True, seed=None,
+                        ask=True):
+        """A new random network. vals: aps, stas, cars, hosts, width,
+        depth (0 = automatic)."""
+        import random
+        if ask and not self.confirm_discard():
+            return
+        self.cam_saver.flush()
+        rnd = random.Random(seed)
+        n_ap = max(1, int(vals.get('aps', 3)))
+        cols = max(1, int(round(math.sqrt(n_ap * 1.5))))
+        rows = int(math.ceil(n_ap / float(cols)))
+        W = float(vals.get('width') or 0) or cols * 45.0
+        D = float(vals.get('depth') or 0) or rows * 40.0
+        self.from_doc({'net': default_net(), 'nodes': [], 'links': []})
+        self.path, self.fmt = None, 'normalized'
+        t = 0.25
+        if walls:
+            def wall(x, y, length, rot, material, thick):
+                w = default_wall(material)
+                wid = self.next_id
+                self.next_id += 1
+                w.update(id=wid, name=self.unique_wall_name(), x=round(x, 2),
+                         y=round(y, 2), length=round(length, 2),
+                         thickness=thick, rotation=rot, height=3.0, z=0.0)
+                self.walls[wid] = w
+            wall(W / 2, 0, W + t, 0, 'concrete', t)
+            wall(W / 2, D, W + t, 0, 'concrete', t)
+            wall(0, D / 2, D - t - 0.02, 90, 'concrete', t)
+            wall(W, D / 2, D - t - 0.02, 90, 'concrete', t)
+            inner = ('brick', 'drywall', 'wood', 'glass')
+            for c in range(1, cols):
+                x = W * c / cols + rnd.uniform(-0.08, 0.08) * W / cols
+                door = rnd.uniform(D * 0.2, D * 0.8)
+                lo, hi = t / 2 + 0.03, D - t / 2 - 0.03
+                mat = rnd.choice(inner)
+                for a, b in ((lo, door - 1.0), (door + 1.0, hi)):
+                    if b - a > 0.5:
+                        wall(x, (a + b) / 2, b - a, 90, mat, 0.12)
+        def free_spot(x0, x1, y0, y1):
+            for _ in range(60):
+                p = [round(rnd.uniform(x0, x1), 2),
+                     round(rnd.uniform(y0, y1), 2), 0.0]
+                if not self.point_in_wall(p) and all(
+                        math.dist(p, n['xyz']) > 2.0
+                        for n in self.nodes.values()):
+                    return p
+            return [round(rnd.uniform(x0, x1), 2),
+                    round(rnd.uniform(y0, y1), 2), 0.0]
+
+        def add(kind, xyz, **params):
+            name = self.unique_name(kind)
+            nid = self.next_id
+            self.next_id += 1
+            ip = self.next_ip() if kind in ('sta', 'car', 'host') else ''
+            p = default_params(kind, name, ip)
+            p.update(params)
+            self.nodes[nid] = {'id': nid, 'kind': kind, 'name': name,
+                               'xyz': xyz, 'p': p}
+            return nid
+        cw, ch = W / cols, D / rows
+        ap_ids = []
+        for i in range(n_ap):
+            cx = (i % cols + 0.5) * cw + rnd.uniform(-0.15, 0.15) * cw
+            cy = (i // cols + 0.5) * ch + rnd.uniform(-0.15, 0.15) * ch
+            p = free_spot(cx - 1, cx + 1, cy - 1, cy + 1)
+            rng_ = round(max(math.hypot(cw, ch) * 0.62, 20.0), 1)
+            ap_ids.append(add('ap', p, range=rng_))
+        m = 2.0
+        for _ in range(int(vals.get('stas', 0))):
+            add('sta', free_spot(m, W - m, m, D - m))
+        for _ in range(int(vals.get('cars', 0))):
+            add('car', free_spot(m, W - m, m, D - m))
+        for _ in range(int(vals.get('hosts', 0))):
+            a = self.nodes[rnd.choice(ap_ids)]
+            hid = add('host', free_spot(a['xyz'][0] - 6, a['xyz'][0] + 6,
+                                        a['xyz'][1] - 6, a['xyz'][1] + 6))
+            self._new_link(hid, a['id'])
+        self.dirty = True
+        self.msg = 'Random topology: %d APs, %d stations, %d cars, %d hosts%s.' \
+            % (n_ap, vals.get('stas', 0), vals.get('cars', 0),
+               vals.get('hosts', 0), ', %d walls' % len(self.walls)
+               if self.walls else '')
+        if autoconf:
+            opts = dict((k, self.props.get('autoconf', k, d))
+                        for k, _, d in self.AUTOCONF)
+            done = self.auto_configure(opts, self.props.get(
+                'autoconf', 'controller', 'standalone'))
+            self.msg += '  Auto-configured (%d changes).' % len(done)
+        self.user_view = False
+        self.changed()
+        self.update_title()
+        self.root.update_idletasks()
+        self.fit()
+        self.cam_saver.arm()
+
     # ----------------------------------------------------------- files ----
     def update_title(self):
         name = os.path.basename(self.path) if self.path else 'untitled'
@@ -5333,10 +5831,12 @@ class Editor(object):
         if self.view_saved:
             view['saved'] = self.view_saved
         return {'net': copy.deepcopy(self.netp), 'nodes': nodes,
+                'meta': copy.deepcopy(self.meta),
                 'links': links, 'pictures': pics, 'walls': walls,
                 'view': view}
 
     def from_doc(self, doc):
+        self.meta = copy.deepcopy(doc.get('meta') or {})
         self.nodes, self.links, self.next_id = {}, {}, 1
         self.netp = default_net()
         self.netp.update(doc.get('net') or {})
@@ -5394,6 +5894,7 @@ class Editor(object):
     def new(self):
         if not self.confirm_discard():
             return
+        self.cam_saver.flush()
         self.from_doc({'net': default_net(), 'nodes': [], 'links': []})
         self.path, self.fmt, self.dirty = None, 'normalized', False
         self.msg = 'New network.'
@@ -5402,6 +5903,7 @@ class Editor(object):
         self.dirty = False
         self.update_title()
         self.fit()
+        self.cam_saver.arm()
 
     def open(self):
         if not self.confirm_discard():
@@ -5419,6 +5921,7 @@ class Editor(object):
             self.mb.showerror('Open', 'Could not read %s\n\n%s' % (path, e),
                               parent=self.root)
             return
+        self.cam_saver.flush()                  # old file keeps its camera
         self.from_doc(doc)
         self.path, self.fmt = path, fmt
         self.add_recent(path)
@@ -5428,11 +5931,13 @@ class Editor(object):
         self.dirty = False
         self.update_title()
         self.root.update_idletasks()
-        if self._view_last and apply_camera(self, self._view_last):
-            self.msg += '  Camera restored from the file.'
+        cam = self._view_last or self.view_saved
+        if cam and apply_camera(self, cam):
+            self.msg += '  Camera restored where you left it.'
             self.redraw()
         else:
             self.fit()
+        self.cam_saver.arm()
 
     def save(self):
         if not self.path:
@@ -5540,7 +6045,7 @@ class Editor(object):
                             time.strftime('%H:%M'))
                 else:                            # never saved: recovery copy
                     rp = self.recovery_path()
-                    os.makedirs(os.path.dirname(rp), exist_ok=True)
+                    makedirs_owned(os.path.dirname(rp))
                     write_doc(self.to_doc(), rp, 'normalized')
                     self.msg = ('Auto-saved a recovery copy at %s (File > '
                                 'Start page to reopen it).' %
@@ -5551,23 +6056,6 @@ class Editor(object):
         self.root.after(int(self.autosave_min * 60000), self.autosave_tick)
 
     # ----------------------------------------------------- camera view ----
-    def save_view(self):
-        self.view_saved = dict(camera_state(self), by='editor',
-                               time=datetime.datetime.now().isoformat(
-                                   timespec='seconds'))
-        self.dirty = True
-        self.update_title()
-        self.msg = ('View saved in the topology (written on the next save). '
-                    'custom_gui.py can restore it too.')
-        self.redraw()
-
-    def restore_view(self):
-        if self.view_saved and apply_camera(self, self.view_saved):
-            self.msg = 'Saved view restored.'
-        else:
-            self.msg = 'No saved view in this topology yet (View > Save view).'
-        self.redraw()
-
     def ask_format(self):
         tk = self.tk
         top = tk.Toplevel(self.root)
@@ -5630,6 +6118,7 @@ class Editor(object):
             pass
 
     def on_close(self):
+        self.cam_saver.flush()
         self.save_window_props()
         if not self.dirty and self.path:
             self.root.destroy()

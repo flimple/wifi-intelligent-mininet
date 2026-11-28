@@ -1,5 +1,13 @@
 # Current project capabilities audit
 
+> **Historical snapshot (2026-11-15).** This audit describes the code before
+> the connectivity, office and enterprise work. Several findings are out of
+> date: `main.py` now uses the shared builder, the viewer ships as source
+> (`custom_gui.py`), and `src/ai/main.py` contains a classifier. See
+> [guide.md](../guide.md) and [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md) for
+> the current state, and [REVIEW_FIXES.md](REVIEW_FIXES.md) for the review of
+> 2026-11-28.
+
 Date: 2026-11-15. Scope: quick static inspection of this working tree, including untracked source and the locally present, Git-ignored Mininet-WiFi library. No dependencies installed, simulations launched, or tests run. Completed within the five-minute limit.
 
 **Assessment:** The project implements topology construction/editing and a standalone OpenFlow learning switch. It does not yet implement intelligent routing, a monitoring pipeline, or ML. Network connectivity and packaged GUI behavior are unverified; an existing simulation log records failed connectivity.
