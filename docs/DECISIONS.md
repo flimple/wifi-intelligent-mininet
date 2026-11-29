@@ -27,8 +27,8 @@ and a key shown in the viewer; a registry directory lists running
 simulations. Works the same when the simulator is compiled, because callers
 only need the client. **Rejected:** importing the simulator in-process (needs
 root and Mininet in the caller, impossible from a compiled binary); HTTP
-framework (extra dependency); Unix sockets (not on Windows, where the AI may
-run against a remote PC later).
+framework (extra dependency); Unix sockets (TCP keeps the door open for an
+AI running on another PC later).
 
 ## ADR-4 Enterprise Wi-Fi without third-party apps: hostapd's internal EAP server (2026-11-29)
 
@@ -55,3 +55,15 @@ files and older editors keep working.
 `python3 -m unittest discover -s tests`: no root, no Mininet, GUI tests skip
 without a display. Live checks (`tests/checks/`, `tests/live_network_smoke.py`)
 run on a Mininet-WiFi machine before the merge, not on every commit.
+
+## ADR-8 Scope cut: no Windows build, no 802.11k/v/r roaming (2026-11-29)
+
+The user removed both from the plan. **Decision:** the editor is built for
+Linux only (`build/editor/build_linux.sh`, one CI job); the per-SSID
+802.11k/v/r feature, its schema keys (`Roaming`, `Ssid.roaming`) and the
+"roaming tour" routine generator are dropped. Routines that move stations
+(manual path, random walk) stay. The existing roaming demos
+(`experiments/check_enterprise.py --roam-*`, `benchmark_roaming.py`) are
+working code the request did not name, so they stay until the user says
+otherwise. **Rejected:** keeping Windows as "best effort" (untestable here,
+and the user asked to remove it).

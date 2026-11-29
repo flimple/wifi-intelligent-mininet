@@ -29,7 +29,7 @@ src/top/
 src/ai/                  # dataset, models, optimiser (D2)
 src/wifi/                # SDN controller (D1)
 tests/                   # unit tests by owner; tests/checks/ = live checks (D2)
-build/editor/            # editor builds, Linux and Windows (D2)
+build/editor/            # editor build, Linux (D2)
 ```
 
 **Rule:** personal and generated data never enters Git. Topologies you make,
@@ -40,9 +40,9 @@ results, AI datasets and models, the auth database and logs live in
 
 | Component | Device | What it does | Talks to |
 |---|---|---|---|
-| Editor (`custom_edit.py` D2 regions, `editor_ui.py`, `routes.py`) | D2 | Draws the network and every new setting (VLANs, firewall, DHCP, security, accounts, commands, routines, day/night, roaming); saves JSON into `src/top/data/`; compiled for Linux and Windows | writes `schema.py` sections; reads/writes the auth DB through `authdb.py` |
+| Editor (`custom_edit.py` D2 regions, `editor_ui.py`, `routes.py`) | D2 | Draws the network and every new setting (VLANs, firewall, DHCP, security, accounts, commands, routines, day/night); saves JSON into `src/top/data/`; compiled for Linux | writes `schema.py` sections; reads/writes the auth DB through `authdb.py` |
 | Builder (`custom_edit.py` region `D1.runtime`) | D1 | Topology → running network | calls `runtime/` |
-| Runtime (`libs/runtime/`) | D1 | Applies VLANs, firewalls, DHCP servers, WPA2/WPA3 (PSK, SAE, Enterprise via hostapd's internal EAP server or FreeRADIUS), auth DB decisions, 802.11k/v/r, preplanned commands, routines, day/night clock, heatmap model | Mininet-WiFi nodes |
+| Runtime (`libs/runtime/`) | D1 | Applies VLANs, firewalls, DHCP servers, WPA2/WPA3 (PSK, SAE, Enterprise via hostapd's internal EAP server or FreeRADIUS), auth DB decisions, preplanned commands, routines, day/night clock, heatmap model | Mininet-WiFi nodes |
 | Library API (`libs/simapi/`) | D1 | Simulation id + key, registry, JSON-RPC server in the simulation, client for outsiders | `contracts/simapi.py` |
 | Viewer (`custom_gui.py`) | D1 | Shows id + key, clock, routines (click a station: its path), heatmaps (2D/3D, toggle) | runtime state |
 | AI (`src/ai/`) | D2 | Dataset over positions → CSV, random forest, heatmap export, layout optimiser, channel/band switching, traffic-zone prediction, evaluation | `simapi` client (measures, heatmap_load, set_channel, set_band) |
@@ -70,15 +70,12 @@ against the contract with a stub or fake of its own.
 | A clock jump mid-traffic leaves stale flows | `set_clock` stops traffic and routines, then restarts clock-bound routines |
 | VLAN tags on wireless need per-SSID bridges | Each SSID is its own radio interface on the AP bridge, tagged at the port (the enterprise demo's pattern) |
 | DHCP servers fight over port 67 on the host | Servers run inside the router/host namespace, never on the host; install_deps disables their services |
-| 802.11r breaks if the mobility domain or keys differ | One mobility domain per SSID, shared R0/R1 keys generated per run (check_enterprise pattern) |
 | Compiled programs cannot read their own source | Anything copied into exported scripts has a string fallback (`WALL_FUNCS_SRC`) |
-| Windows has no Mininet | The editor never imports Mininet at module level; `build_network` imports lazily |
 
 ## Risks
 
 | Risk | Mitigation |
 |---|---|
 | hostapd's internal EAP server lacks a feature FreeRADIUS has | Both are offered (`AuthService.kind`); FreeRADIUS uses `rlm_exec` to ask `authdb.decide` at run time |
-| Windows build of the editor not testable on this machine | D2 task 1 is a spike; GitHub Actions or a Windows PC builds it |
 | Heatmap drawing slows the viewer | Heatmaps are a static layer drawn once per change, hidden ones are not drawn |
 | Many devices in one big editor file | Regions in `custom_edit.py`; editor-only helpers go to `editor_ui.py` |
