@@ -1,8 +1,8 @@
 # Architecture
 
-Project-wide design for the work split across devices D1 and D2
-(task-coordinator v3, `docs/handoff/DEVICES.md`). Contracts are in
-`src/top/libs/contracts/`; this file explains how the parts fit.
+Project-wide design. The work was first split across two devices (D1, D2);
+the owner columns below record who built each part. One branch is now the
+product. This file explains how the parts fit.
 
 ## Repository layout (the clean structure, from `manual-test`)
 
@@ -28,7 +28,6 @@ src/top/
     ├── walls.py, ui_common.py, fsutil.py   # shared (merger)
 src/ai/                  # dataset, models, optimiser (D2)
 src/wifi/                # SDN controller (D1)
-tests/                   # unit tests by owner; tests/checks/ = live checks (D2)
 build/editor/            # editor build, Linux (D2)
 ```
 
@@ -46,7 +45,6 @@ results, AI datasets and models, the auth database and logs live in
 | Library API (`libs/simapi/`) | D1 | Simulation id + key, registry, JSON-RPC server in the simulation, client for outsiders | `contracts/simapi.py` |
 | Viewer (`custom_gui.py`) | D1 | Shows id + key, clock, routines (click a station: its path), heatmaps (2D/3D, toggle) | runtime state |
 | AI (`src/ai/`) | D2 | Dataset over positions → CSV, random forest, heatmap export, layout optimiser, channel/band switching, traffic-zone prediction, evaluation | `simapi` client (measures, heatmap_load, set_channel, set_band) |
-| Checks (`tests/checks/`) | D2 | Packet loss, WPA3 / RADIUS, purpose, integrity, end to end | `simapi` client, `main.py` |
 
 ## Contracts
 

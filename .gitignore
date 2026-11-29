@@ -27,9 +27,6 @@ roaming-*/
 /wmediumd/
 /mac80211_hwsim_mgmt/
 
-# task-coordinator v3: per-clone identity and state (never committed)
-local_device_number
-.tc/
 .claude/settings.local.json
 
 # Your add-on scripts (src/top/addons): local, like data/
