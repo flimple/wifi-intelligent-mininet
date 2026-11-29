@@ -162,7 +162,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, dhcp_station_names, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, saved_geometry, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -184,7 +184,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, dhcp_station_names, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, saved_geometry, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -6029,11 +6029,20 @@ class Editor(object):
                                        'overlap and interfere.' % (
                                            a['name'], ca, b['name'], cb),
                                        a['id']))
+        try:
+            nd = doc_to_normalized(self.to_doc())
+        except Exception as e:           # a broken record: say which
+            nd = None
+            issues.append(('bad', 'Network settings cannot be read: %s' % e,
+                           None))
+        dhcp_names = dhcp_station_names(nd) if nd else set()
         seen = {}
         for n in nodes:
             ip = str(n['p'].get('ip') or '').strip()
             if n['kind'] not in ('sta', 'car', 'host'):
                 continue
+            if not ip and n['name'] in dhcp_names:
+                continue                 # gets its address from DHCP
             if not ip:
                 issues.append(('warn', '%s has no IP address.' % n['name'],
                                n['id']))
@@ -6054,6 +6063,12 @@ class Editor(object):
                     for l in self.links.values()):
                 issues.append(('warn', '%s has no cable: it cannot reach '
                                'anything.' % h['name'], h['id']))
+        if nd is not None:               # settings, SSIDs, credentials
+            ids = dict((n['name'], n['id']) for n in nodes)
+            for text in schema_problems(nd):
+                issues.append(('bad', text, None))
+            for level, text, name in station_problems(nd):
+                issues.append((level, text, ids.get(name)))
         if not issues:
             issues.append(('ok', 'No problems found. The network should '
                            'work as drawn.', None))
@@ -8141,19 +8156,25 @@ AUTH_FIELDS = [
       hint='the secret itself is never saved'),
 ]
 SSID_FIELDS = [
-    UF('ssid', 'SSID', 'str', 'Corp'),
-    UF('bssid', 'BSSID', 'str', '', hint='blank = automatic'),
+    UF('ssid', 'SSID', 'str', 'Corp', hint='1-32 characters'),
+    UF('bssid', 'BSSID', 'str', '',
+       hint='radio MAC, e.g. 02:00:00:00:02:00; blank = automatic'),
     UF('vlan', 'VLAN (name)', 'str', ''),
     UF('security', 'Security', 'choice', 'wpa2-psk', SECURITIES),
-    UF('passphrase', 'Passphrase', 'str', '', hint='PSK / SAE only, demo'),
-    UF('auth', 'Auth service', 'str', '', hint='enterprise only'),
+    UF('passphrase', 'Passphrase', 'str', '',
+       hint='WPA2 / WPA3 personal: 8-63 characters (saved in plain text)'),
+    UF('auth', 'Auth service', 'str', '',
+       hint='enterprise only: a name from Network settings > Auth services'),
     UF('eap', 'EAP method', 'choice', 'peap', ('peap', 'ttls', 'tls')),
     UF('hidden', 'Hidden', 'bool', False),
 ]
 CRED_FIELDS = [
-    UF('identity', 'Identity', 'str', ''),
-    UF('password', 'Password', 'str', '', hint='demo only'),
-    UF('ssid', 'Preferred SSID', 'str', ''),
+    UF('identity', 'Identity', 'str', '', hint='enterprise SSIDs only'),
+    UF('password', 'Password', 'str', '',
+       hint='WPA2 / WPA3 personal: the SSID passphrase (8-63 characters); '
+            'enterprise: the account password. Saved in plain text'),
+    UF('ssid', 'Preferred SSID', 'str', '',
+       hint='blank = the linked AP, else an SSID the password fits'),
 ]
 CMD_FIELDS = [
     UF('when', 'When', 'choice', 'start', ('start', 'after_build')),
@@ -8474,6 +8495,66 @@ def schema_problems(nd):
     return out + _reference_problems(nd, names)
 
 
+def station_problems(nd):
+    """[(level, text, device name)]: stations that will not join or get an
+    address, and VLAN traffic that will not reach its host."""
+    out = []
+    names = set(s['ssid'] for s, _ in ssid_records(nd))
+    links = nd.get('links') or []
+    for e in (nd.get('stations') or []) + (nd.get('cars') or []):
+        nm = e['name']
+        cred = (e.get('x') or {}).get('credentials') or {}
+        linked = any(l.get('type') == 'wifi' and l.get('node1') == nm
+                     for l in links)
+        if cred.get('ssid') and cred['ssid'] not in names:
+            out.append(('bad', '%s: preferred SSID "%s" is on no AP.'
+                        % (nm, cred['ssid']), nm))
+            continue
+        rec, ap = station_ssid(nd, e)
+        if rec is None:
+            if not linked and (cred.get('password') or cred.get('identity')):
+                out.append(('bad', '%s: its credentials fit no SSID (no '
+                            'passphrase matches and no open SSID).' % nm, nm))
+            continue
+        sec = rec.get('security') or 'open'
+        pw = cred.get('password')
+        if sec in PERSONAL and pw and pw != rec.get('passphrase'):
+            out.append(('bad', '%s: password differs from the passphrase of '
+                        '"%s" on %s: it will not connect.'
+                        % (nm, rec['ssid'], ap), nm))
+        if sec.endswith('enterprise') and not cred.get('identity'):
+            out.append(('bad', '%s: "%s" is enterprise: set an identity and '
+                        'password (Device settings > Credentials).'
+                        % (nm, rec['ssid']), nm))
+        if (e.get('params') or {}).get('ip') and rec.get('vlan') in \
+                dhcp_vlan_names(nd):
+            out.append(('info', '%s has a static IP: it will not ask DHCP '
+                        'on VLAN %s.' % (nm, rec['vlan']), nm))
+    for v in nd.get('vlans') or []:
+        for s in v.get('ssids') or []:
+            if s not in names:
+                out.append(('warn', 'VLAN %s lists SSID "%s", which is on no '
+                            'AP.' % (v.get('name'), s), None))
+    # tagged Wi-Fi traffic reaches a host only through an access port
+    used = set(s.get('vlan') for s, _ in ssid_records(nd) if s.get('vlan'))
+    servers = dict((d.get('name'), d.get('node')) for d in nd.get('dhcp') or [])
+    hosts = set(h['name'] for h in nd.get('hosts') or [])
+    for v in nd.get('vlans') or []:
+        if v.get('name') not in used:
+            continue
+        for host in set([v.get('router'), servers.get(v.get('dhcp'))]) & hosts:
+            cables = [l for l in links if l.get('type') == 'wired' and
+                      host in (l.get('node1'), l.get('node2'))]
+            if cables and not any(((l.get('params') or {}).get('x') or {})
+                                  .get('vlan') for l in cables):
+                out.append(('warn', '%s serves VLAN %s but its cable is '
+                            'untagged: Wi-Fi traffic of that VLAN arrives '
+                            'tagged and is dropped. Redraw the cable and '
+                            'choose access, VLAN %s.' % (host, v['name'],
+                                                         v['name']), host))
+    return out
+
+
 def _reference_problems(nd, names):
     out = []
     vlans = nd.get('vlans') or []
@@ -8542,8 +8623,8 @@ def _reference_problems(nd, names):
                 out.append('%s: enterprise security needs an auth service'
                            % where)
             if sec in ('wpa2-psk', 'wpa3-sae', 'wpa2-wpa3') and \
-                    len(s.get('passphrase') or '') < 8:
-                out.append('%s: the passphrase needs 8 characters or more'
+                    not 8 <= len(s.get('passphrase') or '') <= 63:
+                out.append('%s: the passphrase needs 8 characters or more (63 at most)'
                            % where)
     for f in nd.get('firewalls') or []:
         if f.get('node') not in names:
@@ -8710,6 +8791,92 @@ def _tk():
     return tk, ttk, messagebox, simpledialog
 
 
+PERSONAL = ('wpa2-psk', 'wpa3-sae', 'wpa2-wpa3')
+MAC_RE = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
+
+
+def _ssid_record_problems(r):
+    out = []
+    ssid = r.get('ssid') or ''
+    if not 1 <= len(ssid.encode('utf-8')) <= 32:
+        out.append('SSID: 1-32 characters (now %d).' % len(ssid))
+    sec = r.get('security') or 'open'
+    pw = r.get('passphrase') or ''
+    if sec in PERSONAL and not 8 <= len(pw) <= 63:
+        out.append('Passphrase: %s needs 8-63 characters (now %d).'
+                   % (sec, len(pw)))
+    if sec.endswith('enterprise') and not r.get('auth'):
+        out.append('Auth service: %s needs one (Network settings > Auth '
+                   'services).' % sec)
+    if r.get('bssid') and not MAC_RE.match(r['bssid']):
+        out.append('BSSID: a MAC address like 02:00:00:00:02:00, or blank.')
+    return out
+
+
+def _vlan_record_problems(r):
+    out = []
+    try:
+        if not 1 <= int(r.get('id') or 0) <= 4094:
+            out.append('VLAN id: 1-4094.')
+    except (TypeError, ValueError):
+        out.append('VLAN id: a number 1-4094.')
+    if not r.get('name'):
+        out.append('Name: required (SSIDs and DHCP refer to it).')
+    net = None
+    if r.get('subnet'):
+        try:
+            net = ipaddress.ip_network(r['subnet'], strict=False)
+        except ValueError:
+            out.append('Subnet: like 192.168.10.0/24.')
+    if net and r.get('gateway'):
+        try:
+            if ipaddress.ip_address(r['gateway']) not in net:
+                out.append('Gateway: must be inside %s.' % net)
+        except ValueError:
+            out.append('Gateway: an IP address, or blank.')
+    return out
+
+
+def _dhcp_record_problems(r):
+    out = []
+    if not r.get('name'):
+        out.append('Name: required (VLANs refer to it).')
+    if not r.get('node'):
+        out.append('Runs on: the host that runs the server.')
+    rng = r.get('range') or []
+    if rng and len(rng) != 2:
+        out.append('Range: first and last address, e.g. '
+                   '192.168.1.10, 192.168.1.99.')
+    for ip in rng:
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            out.append('Range: %s is not an IP address.' % ip)
+    if not rng and not r.get('vlan'):
+        out.append('Range: needed when no VLAN (with a subnet) is set.')
+    return out
+
+
+def _cred_record_problems(r):
+    pw = r.get('password') or ''
+    if pw and not r.get('identity') and not 8 <= len(pw) <= 63:
+        return ['Password: a WPA2 / WPA3 passphrase needs 8-63 characters '
+                '(now %d). For an enterprise account, fill in the identity '
+                'too.' % len(pw)]
+    return []
+
+
+def record_problems(fields, rec):
+    """Problems of one record, by the field list it was edited with."""
+    for fl, fn in ((SSID_FIELDS, _ssid_record_problems),
+                   (VLAN_FIELDS, _vlan_record_problems),
+                   (DHCP_FIELDS, _dhcp_record_problems),
+                   (CRED_FIELDS, _cred_record_problems)):
+        if fields is fl:
+            return fn(rec)
+    return []
+
+
 class RecordForm(object):
     """Modal form for one record. result = the new record or None."""
 
@@ -8783,6 +8950,11 @@ class RecordForm(object):
                 rec[f['key']] = from_text(f, raw)
         except ValueError as e:
             self.mb.showerror('Check the values', str(e), parent=self.top)
+            return
+        probs = record_problems(self.fields, rec)
+        if probs:                       # anything that will not work: say so
+            self.mb.showerror('This will not work', '\n'.join(probs),
+                              parent=self.top)
             return
         self.result = compact(rec, self.fields)
         self.top.destroy()
