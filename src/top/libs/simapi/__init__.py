@@ -30,7 +30,9 @@ def serve(net, gui=None, data=None, topology='', name=None, directory=None,
     server = SimServer(runtime, name=name, topology=topology,
                        directory=directory).start()
     runtime.server = server
+    runtime.start()                     # routines, clock
     if gui is not None and hasattr(gui, 'set_api'):
+        gui.runtime = runtime           # clock and routine paths
         gui.set_api({'id': server.id, 'key': server.key, 'port': server.port,
                      'name': name})
     if not quiet:

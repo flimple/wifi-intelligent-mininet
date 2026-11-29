@@ -155,6 +155,12 @@ class SimServer(object):
             return
         self._stop.set()
         registry.unregister(self.id, self.directory)
+        stop = getattr(self.backend, 'stop', None)
+        if callable(stop):
+            try:
+                stop()                  # e.g. the routine engine
+            except Exception:
+                pass
         try:
             self._sock.close()
         except (OSError, AttributeError):

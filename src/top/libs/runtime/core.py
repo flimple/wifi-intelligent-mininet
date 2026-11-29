@@ -11,11 +11,13 @@ try:
     from ..simapi.errors import Busy, NoDevice
     from .netops import NetOps
     from .measures import Measures
+    from .routines import Routines
 except ImportError:                     # libs/ on sys.path
     from walls import active_walls, wall_contains_point, wall_crossed
     from simapi.errors import Busy, NoDevice
     from runtime.netops import NetOps
     from runtime.measures import Measures
+    from runtime.routines import Routines
 
 KINDS = ('station', 'ap', 'switch', 'host', 'router', 'controller')
 GROUPS = {'station': 'stations', 'ap': 'aps', 'switch': 'switches',
@@ -87,12 +89,13 @@ def stop_at_walls(walls, a, b, margin=WALL_MARGIN):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-class Runtime(Measures, NetOps):
+class Runtime(Routines, Measures, NetOps):
     """Live view and control of one Mininet-WiFi network."""
 
     API = ('devices', 'get_stats', 'get_position', 'set_position') + \
-        NetOps.NETOPS_API + Measures.MEASURES_API
-    DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT
+        NetOps.NETOPS_API + Measures.MEASURES_API + Routines.ROUTINES_API
+    DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT + \
+        Routines.ROUTINES_DIRECT
 
     def __init__(self, net, gui=None, data=None, walls=None):
         self.net = net
@@ -108,6 +111,7 @@ class Runtime(Measures, NetOps):
                     self._entries[entry['name']] = entry
         self._init_netops()
         self._init_measures()
+        self._init_routines()
 
     # ----------------------------------------------------------- nodes ----
     def walls(self):
@@ -197,17 +201,22 @@ class Runtime(Measures, NetOps):
             start = self._xyz_of(node)
             if start is not None and kind == 'station':
                 goal = stop_at_walls(self.walls(), start, goal)
-        if wireless and hasattr(node, 'setPosition'):
-            node.setPosition('%.2f,%.2f,%.2f' % goal)
+        self._place(node, kind, goal)
+        return _position(self._xyz_of(node) or goal)
+
+    def _place(self, node, kind, xyz):
+        """Put a node at xyz: Mininet-WiFi moves wireless nodes (links,
+        RSSI, association follow); others are only drawn there."""
+        if getattr(node, 'wintfs', None) and hasattr(node, 'setPosition'):
+            node.setPosition('%.2f,%.2f,%.2f' % tuple(xyz))
             self.overrides.pop(node.name, None)
             if self.gui is not None:
                 getattr(self.gui, 'overrides', {}).pop(node.name, None)
                 getattr(self.gui, '_pending_moves', {}).pop(node.name, None)
         elif self.gui is not None and hasattr(self.gui, 'overrides'):
-            self.gui.overrides[node.name] = goal     # drawn there
+            self.gui.overrides[node.name] = tuple(xyz)   # drawn there
         else:
-            self.overrides[node.name] = goal
-        return _position(self._xyz_of(node) or goal)
+            self.overrides[node.name] = tuple(xyz)
 
     def get_stats(self, device):
         """What the editor's Inspector shows, live: kind, class, position,
@@ -260,6 +269,12 @@ class Runtime(Measures, NetOps):
         if kind == 'station':
             stats['forced_off'] = node.name in self.forced_off
         stats['routine'] = None
+        if kind == 'station':
+            r = self.get_routine(node.name)
+            if r is not None:
+                stats['routine'] = dict((k, r[k]) for k in (
+                    'name', 'play', 'state', 'progress', 'laps', 'planner'))
+            stats['controlled'] = node.name in self.controlled
         return stats
 
     # --------------------------------------------------------- helpers ----

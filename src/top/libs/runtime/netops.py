@@ -124,6 +124,7 @@ class NetOps(object):
         self.ip_lists = {}              # device -> {'banned': [], 'allowed': []}
         self.forced_off = set()         # stations force_disconnect()ed
         self.refresh_hooks = []         # fn() -> [names stopped] (routines)
+        self.refresh_done_hooks = []    # fn() after a refresh (resume)
         self.last_refresh = None
         for fw in self.data.get('firewalls') or []:
             name = fw.get('node') if isinstance(fw, dict) else None
@@ -267,6 +268,12 @@ class NetOps(object):
                     problems.append({'device': ap.name, 'problem':
                                      'channel %s (%s GHz) does not match mode '
                                      '%s (%s GHz)' % (ch, band, w.mode, mband)})
+        for hook in list(self.refresh_done_hooks):
+            try:
+                hook()
+            except Exception as e:
+                problems.append({'device': '-', 'problem':
+                                 'resume after refresh failed: %s' % e})
         self.last_refresh = {'stopped': stopped, 'problems': problems,
                              'fixed': fixed, 'time': time.time()}
         return {'stopped': stopped, 'problems': problems, 'fixed': fixed}
