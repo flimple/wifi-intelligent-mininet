@@ -19,6 +19,9 @@ from src.top.libs import custom_gui as connectivity
 from src.top.libs import custom_edit
 from src.top.libs import custom_gui as fsutil
 from src.top.libs import custom_gui as ui_common
+
+# unit tests use fake networks: never wait for Wi-Fi / DHCP to settle
+connectivity.WIFI_SETTLE = 0
 from src.top.libs import custom_gui as walls
 
 ROOT = Path(__file__).resolve().parents[1]

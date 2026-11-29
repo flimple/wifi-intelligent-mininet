@@ -1218,6 +1218,7 @@ open_db = authdb.open_db
 NODE_GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
 PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
 CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
+WIFI_SETTLE = 20  # seconds stations may take to associate and get a DHCP lease
 
 
 def connected_bssid(output):
@@ -1302,7 +1303,60 @@ class Validator:
             raise TimeoutError('startup validation budget exhausted; rerun checks in CLI')
         return run_command(argv, timeout, node)
 
+    def settle(self, limit=None):
+        """Wait until every Wi-Fi station is associated and, without a
+        static IP, has an IPv4 address (wpa_supplicant and DHCP finish a few
+        seconds after the build), so the checks below do not fail early."""
+        wifi = set(l['node1'] for l in self.data.get('links', [])
+                   if l.get('type') == 'wifi')
+        dhcp = dhcp_station_names(self.data)
+        waiting = {}
+        for group in ('stations', 'cars'):
+            for e in self.data.get(group, []):
+                if e['name'] not in wifi and \
+                        station_ssid(self.data, e)[0] is None:
+                    continue
+                try:
+                    node = self.net.get(e['name'])
+                except Exception:
+                    node = None
+                if node is not None:
+                    waiting[e['name']] = (node, e['name'] in dhcp)
+        limit = WIFI_SETTLE if limit is None else limit
+        start = time.monotonic()
+        while waiting and time.monotonic() - start < limit:
+            for name, (node, dhcp) in list(waiting.items()):
+                try:
+                    up = any(connected_bssid(run_command(
+                        ['iw', 'dev', i.name, 'link'], 2, node))
+                        for i in getattr(node, 'wintfs', {}).values())
+                    if up and dhcp:
+                        up = any(a.get('family') == 'inet' and
+                                 a.get('scope') != 'host'
+                                 for i in json.loads(run_command(
+                                     ['ip', '-j', 'address', 'show'], 2, node))
+                                 for a in i.get('addr_info', []))
+                except Exception:
+                    up = False
+                if up:
+                    del waiting[name]
+                    if dhcp:             # pingall / snapshot read the cache
+                        for i in getattr(node, 'wintfs', {}).values():
+                            try:
+                                i.updateIP()
+                            except Exception:
+                                pass
+            if waiting:
+                time.sleep(0.5)
+        took = time.monotonic() - start
+        if took >= 1:
+            self.emit('*** waited %.0f s for Wi-Fi association and DHCP%s'
+                      % (took, ' (still waiting: %s)' % ', '.join(
+                          sorted(waiting)) if waiting else ''))
+        self.deadline = time.monotonic() + self.options['timeout']
+
     def run(self):
+        self.settle()
         entries = {e['name']: e for g in NODE_GROUPS for e in self.data.get(g, [])}
         nodes = {}
         graph = {name: set() for name in entries}
@@ -3997,6 +4051,77 @@ def eap_user_file(db, ssid):
     return '\n'.join(lines) + '\n'
 
 
+def ssid_records(nd):
+    """[(SSID record, AP name)] of every AP, in topology order."""
+    return [(s, e['name']) for e in nd.get('accessPoints') or []
+            for s in (e.get('x') or {}).get('ssids') or [] if s.get('ssid')]
+
+
+def station_ssid(nd, entry):
+    """(SSID record, AP name) a station joins, or (None, None).
+
+    1. its credentials' preferred SSID;
+    2. the first SSID of the AP its Wi-Fi link goes to;
+    3. no link: an SSID its credentials fit (a PSK / SAE passphrase equal to
+       its password, an enterprise SSID when it has an identity), else an
+       open SSID. Stations without credentials and without a link stay as
+       Mininet-WiFi left them."""
+    recs = ssid_records(nd)
+    cred = (entry.get('x') or {}).get('credentials') or {}
+    link = next((l['node2'] for l in nd.get('links') or []
+                 if l.get('type') == 'wifi' and l.get('node1') ==
+                 entry.get('name')), None)
+    if cred.get('ssid'):                 # the linked AP's copy first
+        same = [(s, ap) for s, ap in recs if s['ssid'] == cred['ssid']]
+        return next((r for r in same if r[1] == link),
+                    same[0] if same else (None, None))
+    if link:
+        return next(((s, ap) for s, ap in recs if ap == link), (None, None))
+    if not (cred.get('identity') or cred.get('password')):
+        return None, None
+
+    def fits(s):
+        sec = s.get('security') or 'open'
+        if sec.endswith('enterprise'):
+            return bool(cred.get('identity'))
+        if sec != 'open':
+            return bool(cred.get('password')) and \
+                s.get('passphrase') == cred.get('password')
+        return False
+    for test in (fits, lambda s: (s.get('security') or 'open') == 'open'):
+        for s, ap in recs:
+            if test(s):
+                return s, ap
+    return None, None
+
+
+def dhcp_vlan_names(nd):
+    """VLAN names served by a DHCP server: a VLAN names its server
+    (vlan.dhcp, what the editor saves) or a server names its VLAN."""
+    nodes = set(e.get('name') for g in ('hosts', 'stations', 'cars',
+                                         'switches', 'accessPoints')
+                for e in nd.get(g) or [])
+    # a server on a missing node never starts: its clients keep a static IP
+    dhcp = [d for d in nd.get('dhcp') or [] if d.get('node') in nodes]
+    names = set(d['name'] for d in dhcp if d.get('name'))
+    return set(d['vlan'] for d in dhcp if d.get('vlan')) | set(
+        v['name'] for v in nd.get('vlans') or []
+        if v.get('name') and v.get('dhcp') in names)
+
+
+def dhcp_station_names(nd):
+    """Stations / cars without a static IP that get one from DHCP."""
+    vlans = dhcp_vlan_names(nd)
+    out = set()
+    for e in (nd.get('stations') or []) + (nd.get('cars') or []):
+        if (e.get('params') or {}).get('ip'):
+            continue
+        rec, _ = station_ssid(nd, e)
+        if rec is not None and rec.get('vlan') in vlans:
+            out.add(e['name'])
+    return out
+
+
 def supplicant_conf(rec, cred, ctrl='/var/run/wpa_supplicant'):
     """wpa_supplicant file for a station joining SSID rec with cred."""
     sec = rec.get('security') or 'open'
@@ -4222,6 +4347,15 @@ def _addr(spec, nd, ips):
         return str(ipaddress.ip_network(v['subnet'], strict=False))
     if spec in ips:
         return ips[spec]
+    sta = next((e for g in ('stations', 'cars') for e in nd.get(g) or []
+                if e.get('name') == spec), None)
+    if sta is not None:                  # DHCP station: no address yet
+        rec, _ = station_ssid(nd, sta)
+        v = vlan_by_name(nd).get((rec or {}).get('vlan'))
+        if v and v.get('subnet'):
+            return str(ipaddress.ip_network(v['subnet'], strict=False))
+        raise ValueError('firewall: %s has no address yet (DHCP) and its '
+                         'VLAN has no subnet' % spec)
     ipaddress.ip_network(spec, strict=False)      # raises on garbage
     return spec
 
@@ -4709,32 +4843,27 @@ class NetConfig(object):
 
     def apply_stations(self):
         vlans = vlan_by_name(self.nd)
-        # a VLAN names its server (vlan.dhcp, what the editor saves); a
-        # server may also name its VLAN (dhcp.vlan)
-        dnames = set(d.get('name') for d in self.entries('dhcp'))
-        dhcp_vlans = set(d.get('vlan') for d in self.entries('dhcp')) | set(
-            v.get('name') for v in self.entries('vlans')
-            if v.get('dhcp') in dnames)
-        links = dict((l['node1'], l['node2']) for l in self.entries('links')
-                     if l.get('type') == 'wifi')
+        dhcp_names = dhcp_station_names(self.nd)
         for e in self.entries('stations') + self.entries('cars'):
             cred = (e.get('x') or {}).get('credentials') or {}
-            ssid = cred.get('ssid')
-            if not ssid and links.get(e['name']) in self.hostapd:
-                ssid = self.hostapd[links[e['name']]][1][0]['ssid']
-            rec, _ = self._ssid_rec(ssid) if ssid else (None, None)
+            rec, ap = station_ssid(self.nd, e)
+            ssid = rec and rec['ssid']
             sta = self.node(e['name'])
-            if rec is None or sta is None:
+            # an AP whose security step failed broadcasts nothing new: leave
+            # the station on its Mininet-WiFi association
+            if rec is None or sta is None or ap not in self.hostapd:
                 continue
             intf = self.rt._wintf(sta)
+            if intf is None:
+                self.problem('%s: no Wi-Fi interface' % e['name'])
+                continue
             self.rt._run(['pkill', '-f', 'wpa_supplicant.*%s' % intf.name])
             conf = self.write(os.path.join(self.work, 'sta-%s.conf'
                                            % e['name']),
                               supplicant_conf(rec, cred))
             self.run(sta, ['wpa_supplicant', '-B', '-D', 'nl80211', '-i',
                            intf.name, '-c', conf])
-            if rec.get('vlan') in dhcp_vlans and not (
-                    e.get('params') or {}).get('ip'):
+            if e['name'] in dhcp_names:
                 self.spawn(sta, ['busybox', 'udhcpc', '-f', '-i', intf.name,
                                  '-x', 'hostname:%s' % e['name']],
                            os.path.join(self.work, 'udhcpc-%s.log'

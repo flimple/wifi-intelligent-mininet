@@ -162,7 +162,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, saved_geometry, dhcp_station_names, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -184,7 +184,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, saved_geometry, dhcp_station_names, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -1517,9 +1517,14 @@ def build_network(nd, validate=None):
     # Resolve classes and check link endpoints before allocating anything,
     # so a typo in the file fails with a clear message and no leftovers.
     specs = []
+    # stations that get their address from DHCP start without one (no
+    # automatic 10.0.0.x address from Mininet-WiFi's ipBase)
+    dhcp_names = dhcp_station_names(nd)
     for kind in KINDS:
         for e in nd.get(LIST_KEY[kind]) or []:
             params = dict(e.get('params') or {})
+            if e.get('name') in dhcp_names:
+                params['ip'] = None
             for ck in ('cls', 'controller'):
                 if isinstance(params.get(ck), str):
                     if params[ck] not in classes:

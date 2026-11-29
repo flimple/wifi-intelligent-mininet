@@ -8,6 +8,7 @@ from src.top.libs import custom_gui as connectivity
 from src.top.libs import custom_edit
 
 c = connectivity
+c.WIFI_SETTLE = 0  # fake networks: no Wi-Fi / DHCP wait
 
 
 class ConnectivityTests(unittest.TestCase):
