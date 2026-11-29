@@ -5,7 +5,6 @@ src/top/libs/wmediumd/
 src/top/libs/mac80211_hwsim_mgmt/
 src/top/libs/__pycache__/
 src/top/data/*
-!src/top/data/README.md
 src/top/libs/profile/*
 src/top/libs/data/*
 src/top/profile/*
@@ -31,4 +30,3 @@ roaming-*/
 
 # Your add-on scripts (src/top/addons): local, like data/
 src/top/addons/*
-!src/top/addons/.gitkeep

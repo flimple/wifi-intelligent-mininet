@@ -1656,17 +1656,19 @@ def build_network(nd, validate=None):
 
 
 def _data_dir():
-    """src/top/data/: where topologies are saved by default. A compiled
-    binary sits in src/top/libs/ (its __file__ is a temp dir), so look next
-    to argv[0]; MINIEDIT_DATA overrides; APP_DIR/data when neither fits."""
+    """src/top/data/: where topologies are saved by default (made when
+    needed). A compiled binary sits in src/top/libs/ (its __file__ is a temp
+    dir), so look next to argv[0]; MINIEDIT_DATA overrides; APP_DIR/data
+    when neither is in src/top/."""
     env = os.environ.get('MINIEDIT_DATA')
     if env:
         return os.path.abspath(env)
     for base in (os.path.dirname(os.path.abspath(__file__)),
                  os.path.dirname(os.path.abspath(sys.argv[0] or '.'))):
-        cand = os.path.normpath(os.path.join(base, '..', 'data'))
-        if os.path.isfile(os.path.join(cand, 'README.md')):
-            return cand
+        top = os.path.normpath(os.path.join(base, '..'))
+        # src/top/ (next to main.py): data/ is made on the first save
+        if os.path.isfile(os.path.join(top, 'main.py')):
+            return os.path.join(top, 'data')
     return os.path.join(APP_DIR, 'data')
 
 

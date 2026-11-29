@@ -51,7 +51,7 @@ The user is the only author.
 
 - Personal and generated data stays local: topologies, results, logs,
   accounts and profiles live in `src/top/data/` and `src/top/libs/profile/`,
-  which Git ignores (only `src/top/data/README.md` is tracked).
+  which Git ignores entirely (the folders are made when first needed).
 - Live simulations need root (`sudo`). A new simulation cleans up what
   earlier ones left behind; `sudo mn -c` does it by hand. Never leave a
   simulation running at the end of a session.
