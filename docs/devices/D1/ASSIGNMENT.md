@@ -42,7 +42,7 @@ finished when its acceptance passes and it is committed and pushed.
 |---|---|---|---|
 | 1 | Library API core (riskiest): `simapi/registry.py`, `server.py` (JSON-RPC 2.0, 127.0.0.1, key check, one worker thread for node commands), `client.py` (`list_simulations`, `connect`); id + key in the viewer status panel and printed by `main.py`; first methods: `devices`, `get_stats`, `get_position`, `set_position` | `python3 -m unittest tests.test_simapi` → OK; live: `sudo python3 src/top/main.py` then `python3 -c "from src.top.libs.simapi import client; print(client.list_simulations())"` lists it | | finished |
 | 2 | Restructure: experiment scripts → `src/top/experiments/` (path bootstrap so `libs` imports work), `main.py` default topology `src/top/data/topology.json` with fallback to `resources/topology.json`, launcher log → `data/logs/`, collector default output → `data/results/`; update `guide.md` and docs paths | check command → OK; `sudo python3 src/top/experiments/check_segmentation.py` → all PASS | | finished |
-| 3 | Network operations: `refresh_network`, `force_connect`, `force_disconnect`, ban/allow lists (iptables/ebtables in the device's namespace or OVS flows), `get_ip_list`, `run_commands`, `set_channel`, `set_band`; every change triggers refresh | `python3 -m unittest tests.test_runtime_netops` → OK; live demo in Notes | todo |
+| 3 | Network operations: `refresh_network`, `force_connect`, `force_disconnect`, ban/allow lists (iptables/ebtables in the device's namespace or OVS flows), `get_ip_list`, `run_commands`, `set_channel`, `set_band`; every change triggers refresh | `python3 -m unittest tests.test_runtime_netops` → OK; live demo in Notes | | finished |
 | 4 | Measurements: `get_measures` for every kind in `MEASURE_KINDS`, exact dict formats of the contract | `python3 -m unittest tests.test_runtime_measures` → OK; live: every kind returns its format for one device of each type | todo |
 | 5 | Routines + clock: playback engine (`start`, `after`, `loop`, `clock`, `manual`), `stop_routine(None)` stops all, `take_control`, `create_routine` (uses `routes.plan_path`; straight-line stub until D2's module lands), day/night clock (viewer display, `get_clock`, `set_clock` stops traffic + routines, clock-bound routines restart); viewer: clicking a station draws its planned path | `python3 -m unittest tests.test_runtime_routines` → OK; live: a looped routine moves a station and stop_routine stops it | todo |
 | 6 | Network config at run time: VLANs (named, SSID → VLAN, per-SSID radios, trunk/access ports), firewalls (rules, default policy, banned/allowed), DHCP (dnsmasq, udhcpd, kea, isc-dhcpd inside the router/host namespace), preplanned commands | `python3 -m unittest tests.test_runtime_config` → OK; live: a two-VLAN topology gets leases from each of the four servers | todo |
@@ -109,4 +109,36 @@ board branch, never mixed into device work.
   /tmp) → 4/4 PASS; `collect_wifi.py --seconds 1` wrote its CSV into
   `data/results/`, owned by the user. Doc paths (`guide.md`, `README.md`,
   `docs/PROJECT_PROGRESS.md`) are updated by the merger on the board branch.
+
+### Task 3 — network operations (2026-11-29)
+
+- `src/top/libs/runtime/netops.py` (mixin of `Runtime`): `refresh_network`,
+  `force_connect`, `force_disconnect`, `ban_ip` / `unban_ip` / `allow_ip` /
+  `disallow_ip`, `get_ip_list`, `run_commands`, `set_channel`, `set_band`.
+  Every change ends with a refresh.
+- Only `force_connect` and re-associations use a node's shell (Mininet-WiFi's
+  `setAssociation`, so `E_BUSY` applies); everything else runs through
+  `pexec` (own process in the node's namespace), `ovs-ofctl` or `/proc`.
+- Refresh: kills ping / iperf / curl ... started from any node's shell (iperf
+  servers kept), runs routine hooks (task 5), re-applies IP lists, reports
+  stations out of range (and disconnects them, as Mininet-WiFi does when one
+  moves), in range but not connected (unless forced off), inside a wall,
+  duplicate IPs, AP channel / mode band mismatch.
+- IP lists: OVS APs and switches get OpenFlow rules with cookie `0x57494d`
+  above controller rules (banned = drop both ways; whitelist = listed IPs
+  and DHCP pass with NORMAL, other IP dropped, ARP untouched); routers,
+  hosts and stations get the iptables chain `WIM-LISTS`. Lists start from
+  the topology (`firewalls[].banned/allowed`, node `x.firewall`).
+- Channels: `hostapd_cli chan_switch`, then clients whose radio did not
+  follow (mac80211_hwsim often does not) are associated again. Bands:
+  hostapd is restarted on its edited file (`hw_mode`, `channel`,
+  `country_code`), on the 2.4 / 5 GHz channel the fewest other APs use.
+- Live demo (default topology, client as a normal user, every line passed):
+  sta1 → h1 3/3; refresh with a CLI `sta1 ping h1 &` running stopped
+  `sta1:ping`; ban h1 on ap1 → 2 drop flows, 0/3; unban → 3/3; whitelist
+  sta1 → 3/3; whitelist only sta2 → 0/3; emptied → 3/3; force_disconnect →
+  not associated, 0/2, not reconnected by refresh; force_connect → True,
+  3/3; set_channel 6 → hostapd freq 2437, 3/3; set_band 5 → channel 36,
+  mode a, sta1 back on ap1, 3/3; set_band 2.4 → 3/3. Router iptables are
+  covered by unit tests; the live router check comes with task 6.
 

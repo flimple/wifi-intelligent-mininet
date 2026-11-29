@@ -9,9 +9,11 @@ import math
 try:
     from ..walls import active_walls, wall_contains_point, wall_crossed
     from ..simapi.errors import Busy, NoDevice
+    from .netops import NetOps
 except ImportError:                     # libs/ on sys.path
     from walls import active_walls, wall_contains_point, wall_crossed
     from simapi.errors import Busy, NoDevice
+    from runtime.netops import NetOps
 
 KINDS = ('station', 'ap', 'switch', 'host', 'router', 'controller')
 GROUPS = {'station': 'stations', 'ap': 'aps', 'switch': 'switches',
@@ -83,11 +85,12 @@ def stop_at_walls(walls, a, b, margin=WALL_MARGIN):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-class Runtime(object):
+class Runtime(NetOps):
     """Live view and control of one Mininet-WiFi network."""
 
-    API = ('devices', 'get_stats', 'get_position', 'set_position')
-    DIRECT = ('devices', 'get_position')
+    API = ('devices', 'get_stats', 'get_position', 'set_position') + \
+        NetOps.NETOPS_API
+    DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT
 
     def __init__(self, net, gui=None, data=None, walls=None):
         self.net = net
@@ -101,6 +104,7 @@ class Runtime(object):
             for entry in self.data.get(section) or []:
                 if isinstance(entry, dict) and entry.get('name'):
                     self._entries[entry['name']] = entry
+        self._init_netops()
 
     # ----------------------------------------------------------- nodes ----
     def walls(self):
@@ -247,6 +251,11 @@ class Runtime(object):
                                         params.get('failMode'))
         entry = self._entries.get(node.name) or {}
         stats['x'] = _plain(entry.get('x') or {})
+        lists = self.ip_lists.get(node.name) or {}
+        stats['ip_lists'] = {'banned': list(lists.get('banned', [])),
+                             'allowed': list(lists.get('allowed', []))}
+        if kind == 'station':
+            stats['forced_off'] = node.name in self.forced_off
         stats['routine'] = None
         return stats
 
