@@ -4,7 +4,7 @@ An intelligent Wi-Fi project in a startup model environment that uses multiple p
 
 It is built on [Mininet-WiFi](https://github.com/intrig-unicamp/mininet-wifi): you **draw** a Wi-Fi network in an editor, **run** it as a real emulated network (real Linux network stacks, real `hostapd`, `wpa_supplicant`, DHCP and RADIUS), **watch** it live in a 3D viewer, and **measure** it.
 
-This README walks through the whole workflow, from installing to building an enterprise Wi-Fi with RADIUS. For how the code is organised, see [src/guide.md](src/guide.md); for writing scripts against a running simulation, see [Step 7](#11-step-7-measure-automate-analyse).
+This README walks through the whole workflow, from installing to building an enterprise Wi-Fi with RADIUS. For writing scripts against a running simulation, see [Step 7](#11-step-7-measure-automate-analyse).
 
 ---
 
