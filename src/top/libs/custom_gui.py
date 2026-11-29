@@ -4717,7 +4717,11 @@ class NetConfig(object):
                 self.problem('DHCP %s: host %r does not exist'
                              % (d.get('name'), d.get('node')))
                 continue
-            vlan = vlans.get(d.get('vlan'))
+            # the server names its VLAN (dhcp.vlan) or the VLAN names its
+            # server (vlan.dhcp, what the editor saves): both count
+            vlan = vlans.get(d.get('vlan')) or next(
+                (v for v in vlans.values() if d.get('name') and
+                 v.get('dhcp') == d.get('name')), None)
             intf = self._dhcp_intf(node, vlan)
             argv, files = dhcp_setup(d, vlan, intf, self.work)
             for p, text in files.items():

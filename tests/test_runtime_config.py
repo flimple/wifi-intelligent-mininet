@@ -404,6 +404,17 @@ class ApplyTests(unittest.TestCase):
                             for _, a in self.rt.pexecs))
         cfg.stop()
 
+    def test_a_server_named_only_by_its_vlan_serves_that_vlan(self):
+        def dnsmasq_argv():
+            self.nodes['r1'].spawned.clear()
+            self.apply()
+            return next(p.argv for p in self.nodes['r1'].spawned
+                        if 'dnsmasq' in p.argv)
+        named_by_server = dnsmasq_argv()
+        del self.nd['dhcp'][0]['vlan']                # the editor's way
+        self.nd['vlans'][0]['dhcp'] = 'd1'
+        self.assertEqual(dnsmasq_argv(), named_by_server)
+
     def test_kea_or_isc_cannot_share_a_device_with_another_server(self):
         second = {'name': 'd2', 'software': 'udhcpd', 'node': 'r1',
                   'vlan': 'staff'}
