@@ -519,8 +519,11 @@ class ViewerNavigationTests(unittest.TestCase):
                                                  'title': 't', 'theme': None,
                                                  'allow_move': True})
             try:
-                for _ in range(20):
+                import time
+                end = time.time() + 5            # first tick runs after 50 ms
+                while not w.data['nodes'] and time.time() < end:
                     w.root.update()
+                    time.sleep(0.02)
                 self.assertIn('Settings', w.ribbon.tabs)
                 labels = [l for l, _ in w.palette_actions()]
                 self.assertIn('Go to: ap1', labels)
