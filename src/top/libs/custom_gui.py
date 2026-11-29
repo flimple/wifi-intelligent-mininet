@@ -144,6 +144,13 @@ except ImportError:                     # run as a script / loaded by path
         _NoShift, _touchpad, nav_key, typing_in, _NavPad, _LongPress, _Hint,
         _Palette, show_help, NAV_HELP)
     from fsutil import atomic_write, makedirs_owned, match_owner
+try:                                    # shared with the simulator API worker
+    from .runtime.locks import NODE_LOCK
+except ImportError:
+    try:
+        from runtime.locks import NODE_LOCK
+    except ImportError:                 # loaded alone (tests): own lock
+        NODE_LOCK = threading.RLock()
 
 
 # Part 1 - walls: wall math is imported from walls.py (see the top).
@@ -694,6 +701,7 @@ class WifiGUI(object):
         self._thread = None
         self._pending_moves = {}     # name -> xyz, while its shell is busy
         self._walls_dirty = False    # a wall moved; stations not re-linked
+        self.api = None              # {'id', 'key', 'port', 'name'} (simapi)
 
     # ------------------------------------------------------- bridge ----
     def load_json(self, path, apply_walls=True, fill_positions=True):
@@ -771,11 +779,18 @@ class WifiGUI(object):
             data['links'] = [link for link in data['links'] if self.hidden_nodes.isdisjoint(link[:2])]
         if self.roam:
             data['roam'] = self.roam
+        if self.api:
+            data['api'] = self.api
         try:
             data['traffic'] = self.meter.rates()
         except Exception:
             data['traffic'] = []
         return data
+
+    def set_api(self, api):
+        """Show the simulator API id and key in the status panel
+        (simapi.serve() calls it)."""
+        self.api = dict(api) if api else None
 
     def show_roam(self, station, message, candidates=()):
         self.roam = {'station': station, 'message': message, 'candidates': tuple(candidates)}
@@ -1144,10 +1159,12 @@ class WifiGUI(object):
                 except (EOFError, OSError):
                     break
                 try:
-                    self._handle(msg)
+                    with NODE_LOCK:            # never beside an API call
+                        self._handle(msg)
                 except Exception as e:         # keep serving the window
                     self._notice('request %s failed (%s)' % (msg[0], e))
-            self._retry_pending()
+            with NODE_LOCK:
+                self._retry_pending()
             # 2) send fresh data if something changed
             if not self._proc.is_alive():      # window was closed
                 self.closed.set()
@@ -2082,6 +2099,9 @@ class _Window(object):
         for act, fn in NAV_ACTIONS.items():
             acts.append(('Camera: %s' % NAV_TIPS.get(act, act),
                          lambda f=fn: f(self)))
+        if self.data.get('api'):
+            acts.append(('API: copy simulation id and key',
+                         self.copy_api))
         for n in self.data['nodes']:
             acts.append(('Go to: %s' % n['name'], lambda nm=n['name']: (
                 self.go_to(nm), self.open_details(nm))))
@@ -2089,6 +2109,15 @@ class _Window(object):
 
     def open_palette(self):
         _Palette(self.root, self.palette_actions())
+
+    def copy_api(self):
+        api = self.data.get('api') or {}
+        text = ('from src.top.libs.simapi import client\n'
+                'sim = client.connect(%r, %r)\n' % (api.get('id'),
+                                                    api.get('key')))
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.notice = ('API id and key copied (as Python)', time.time() + 4)
 
     def show_controls(self):
         show_help(self.root, 'Controls & shortcuts', NAV_HELP + VIEWER_HELP)
@@ -3032,6 +3061,11 @@ class _Window(object):
 
     def update_status(self, pos, nodes):
         lines, warn = [], False
+        api = self.data.get('api')
+        if api:                                  # always the first line
+            lines.append('API  id %s   key %s   127.0.0.1:%s   (Ctrl+K > '
+                         'copy)' % (api.get('id'), api.get('key'),
+                                    api.get('port')))
         roam = self.data.get('roam')
         if roam:
             lines.append(roam['message'])

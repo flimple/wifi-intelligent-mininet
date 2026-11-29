@@ -38,18 +38,21 @@ def default_topology_test(net : Mininet_wifi):
 
 
 def json_topology(json_file, validate=None):
-    # Reuse the editor's complete builder; do not maintain a second loader.
+    """(net, data): the network built by the editor's builder (no second
+    loader to maintain) and the normalized topology it came from."""
     from libs.custom_edit import build_network, load_normalized
     data = load_normalized(json_file)
-    return build_network(data, validate=validate)
+    return build_network(data, validate=validate), data
 
 
-def topology(json_file=TOPOLOGY_FILE, validate=None):
+def topology(json_file=TOPOLOGY_FILE, validate=None, api=True):
     net = None
     gui = None
+    server = None
+    data = None
     try:
         if os.path.exists(json_file):
-            net = json_topology(json_file, validate)
+            net, data = json_topology(json_file, validate)
         else:
             from libs.custom_edit import install_wifi_fixes
             install_wifi_fixes()
@@ -68,9 +71,18 @@ def topology(json_file=TOPOLOGY_FILE, validate=None):
         gui = WifiGUI(net)
         if os.path.exists(json_file):
             gui.load_json(json_file, apply_walls=False)
+        if api:
+            # The simulator as a library: outside modules list and control
+            # this simulation with the id and key printed here and shown
+            # in the viewer (src/top/libs/simapi/client.py).
+            from libs.simapi import serve
+            server = serve(net, gui=gui, data=data,
+                           topology=json_file if data is not None else '')
         gui.start()
         CLI(net)
     finally:
+        if server:
+            server.stop()
         if gui:
             gui.stop()
         if net:
@@ -84,6 +96,8 @@ if __name__ == '__main__':
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument('--validate-connectivity', dest='validate', action='store_true')
     flags.add_argument('--no-validate-connectivity', dest='validate', action='store_false')
+    parser.add_argument('--no-api', dest='api', action='store_false',
+                        help='do not start the simulator API (simapi)')
     parser.set_defaults(validate=None)
     args = parser.parse_args()
-    topology(args.topology, args.validate)
+    topology(args.topology, args.validate, args.api)
