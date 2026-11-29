@@ -186,6 +186,7 @@ except ImportError:                     # run as a script / loaded by path
     from fsutil import atomic_write, makedirs_owned, match_owner
 
 
+# tc:region D2.model
 # ==========================================================================
 # Part 1 - the data model (no Tkinter, no Mininet: usable anywhere)
 # ==========================================================================
@@ -1302,6 +1303,10 @@ def script_from_normalized(nd):
     return '\n'.join(L) + '\n'
 
 
+# tc:end
+
+
+# tc:region D1.runtime
 # ----------------------------------------------------------- running ----
 
 def _retry_wifi_association(net, links):
@@ -1613,8 +1618,10 @@ def run_topology(path, gui=False, validate=None):
         if viewer:
             viewer.stop()
         net.stop()
+# tc:end
 
 
+# tc:region D2.editor
 # ==========================================================================
 # Part 2 - the editor window (Tkinter only)
 # ==========================================================================
@@ -7564,6 +7571,9 @@ def main(argv):
         sys.exit('*** custom_edit: could not open the window (%s)\n'
                  '*** Install Tkinter: sudo apt install python3-tk' % e)
     ed.run()
+
+
+# tc:end
 
 
 if __name__ == '__main__':

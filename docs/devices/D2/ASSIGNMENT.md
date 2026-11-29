@@ -1,0 +1,71 @@
+# Assignment: D2 — editor (standalone, Linux + Windows), AI, checks
+
+Written by the merger at setup. The device holding D2 works through it;
+it changes only the State column and the Notes section. Anything else is a
+request to the merger (`docs/handoff/DEVICES.md`, "Requests").
+
+| | |
+|---|---|
+| Device | D2 |
+| Branch | `device/D2` |
+| Owns | `src/top/libs/miniedit`, `src/top/libs/routes.py`, `src/top/libs/editor_ui.py`, `src/ai/`, `build/editor/`, `.github/workflows/build-editor.yml`, `tests/test_editor.py`, `tests/test_routes.py`, `tests/test_ai*.py`, `tests/checks/`, `docs/devices/D2/` |
+| Owns regions | `src/top/libs/custom_edit.py`: `D2.model`, `D2.editor` |
+| Uses contracts | `src/top/libs/contracts/schema.py`, `src/top/libs/contracts/simapi.py`, `src/top/libs/contracts/authdb.py` |
+| Provides contracts | `src/top/libs/contracts/routes.py` |
+| Check command | `python3 -m unittest discover -s tests` |
+
+## Goal
+
+The editor is a standalone program (compiled for Linux and Windows) whose end
+product is a topology JSON in `src/top/data/`, with GUI configuration for
+everything the simulator now applies: named VLANs and subnets (prompted when
+linking), multiple SSIDs/BSSIDs per AP, WPA2/WPA3 personal and enterprise,
+the account database and its access rules, station credentials, firewalls,
+DHCP servers, preplanned commands, routines (walls-aware generator or manual
+path, play options, time of day), day/night and 802.11k/v/r. The AI turns
+measurements into a random-forest signal model, heatmaps the simulator shows,
+a better AP layout with its evaluation, automatic channel/band switching and
+traffic-zone prediction. A check suite proves zero packet loss, working
+WPA3 / RADIUS, and the integrity of the whole system.
+
+## Context to read first
+
+- `CLAUDE.md`, `docs/handoff/DEVICES.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`
+- every file in `src/top/libs/contracts/`
+- `src/top/libs/custom_edit.py` regions `D2.model` (formats, `NORMALIZED_KEYS`, meta) and `D2.editor` (Editor, Inspector, Network tab)
+- `src/ai/main.py` (current classifier), `src/top/collect_wifi.py` (CSV columns)
+- `docs/REVIEW_FIXES.md` (Nuitka build commands)
+
+## Tasks
+
+Take them in order. Before each one, `tools/tc/board.sh refresh`. A task is
+finished when its acceptance passes and it is committed and pushed.
+
+| # | Task | Acceptance (command → must show) | State |
+|---|---|---|---|
+| 1 | Standalone editor (riskiest): default save and export into `src/top/data/` (`topology.json`, `topologies/`); no Mininet import at module level; `build/editor/build_linux.sh` and `build_windows.ps1` (Nuitka one-file), `.github/workflows/build-editor.yml` building both | Linux binary opens and saves to `data/`; the workflow produces `miniedit` and `miniedit.exe` artifacts | todo |
+| 2 | `routes.py` (contract): wall-free paths on a grid with clearance, random and roaming walks, sampling for playback | `python3 -m unittest tests.test_routes` → OK (paths never cross a wall, deterministic with a seed) | todo |
+| 3 | VLANs in the GUI: named VLANs with subnet, gateway, router, DHCP server; prompt to create or pick a VLAN/subnet when linking switch ↔ host/router/AP; access/trunk per port; several SSIDs (name, BSSID, VLAN) per AP; written to `vlans` and node `x` keys | `python3 -m unittest tests.test_editor` → round trip keeps every new key | todo |
+| 4 | Security in the GUI: per-SSID open / WPA2-PSK / WPA3-SAE / WPA2+3 / WPA2-Enterprise / WPA3-Enterprise, auth service (internal EAP or FreeRADIUS), account database editor (accounts, attributes, rules with conditions → VLAN, through `authdb.py`; a stub until D1's lands), station credentials (identity, password), 802.11k/v/r options | `python3 -m unittest tests.test_editor` → OK; saved JSON matches `schema.py` | todo |
+| 5 | Firewall, DHCP and commands in the GUI: firewall per device (default policy, ordered rules, banned/allowed lists), DHCP server per VLAN (dnsmasq, udhcpd, kea, isc-dhcpd; range, lease, static), preplanned commands per configurable device | `python3 -m unittest tests.test_editor` → OK | todo |
+| 6 | Routines and day/night in the editor: generator (manual path by clicking, random walk, roaming tour of APs, all walls-aware through `routes.py`), play options (start, after t, loop, at clock time, manual), per-waypoint times; day/night settings; clicking a station draws the path it would take | `python3 -m unittest tests.test_editor tests.test_routes` → OK; screenshot of a path | todo |
+| 7 | AI (`src/ai/`): dataset generator over a grid of positions (live through `simapi` measures, or modeled RSSI offline) → CSV in `src/top/data/ai/`; random forest good/bad signal model; heatmap export (`schema.Heatmap`) and live display through `heatmap_load`; layout optimiser proposing better AP positions with before/after evaluation; automatic channel and band (2.4 / 5 GHz) switching policy through `set_channel` / `set_band`; traffic-zone prediction | `python3 -m unittest tests.test_ai` → OK; report in `docs/devices/D2/AI-REPORT.md` with the evaluation numbers | todo |
+| 8 | Checks (`tests/checks/`): zero packet loss on allowed paths, WPA3-SAE and WPA2/WPA3-Enterprise (internal EAP and RADIUS) accept/refuse, purpose (stations get service where the model says they should), whole-system integrity; runnable live with one command | `sudo python3 tests/checks/run_all.py` → all PASS on a Mininet-WiFi machine (after merge for the D1 parts) | todo |
+| 9 | Rebuild `src/top/libs/miniedit` (Linux) and the Windows build from the final source | binary opens; `--export` works | todo |
+
+States: `todo` · `doing` · `finished` · `blocked` (say why under Notes).
+
+## Quality bar
+
+- Every new section the editor writes validates against `contracts/schema.py`, and a file saved by the new editor opens in the old one without losing data (unknown keys kept).
+- The editor runs and builds on Windows: no Linux-only imports at module level, paths through `os.path`.
+- AI: the evaluation compares the proposed layout with the current one on held-out positions, with numbers (coverage %, mean RSSI, poor-service rate), not only a picture.
+- Nothing personal or generated is committed: datasets, models and topologies stay in `src/top/data/`.
+
+## Out of scope
+
+The simulator runtime, API server, viewer and `authdb.py` (D1). Shared files
+(`walls.py`, `ui_common.py`, `fsutil.py`, contracts, `install_deps.sh`, docs
+outside `docs/devices/`) belong to the merger (D1): ask under "Requests".
+
+## Notes

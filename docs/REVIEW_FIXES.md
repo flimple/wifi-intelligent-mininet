@@ -330,7 +330,7 @@ Exported scripts that use `--gui` need `custom_gui.py`, `walls.py`,
 | `src/top/libs/custom_gui.so.disabled` (20 MB) | Dead: the viewer runs from `custom_gui.py`. Still in Git history |
 | `src/top/libs/custom_edit.py.before-recovery-437c4bd4655c.bak` (5,104 lines) | An older editor (`wifi_edit.py`) superseded twice |
 | `exit`, `xterm` (empty files at the repo root) | Created by mistyped shell commands in `818012f` |
-| 9 CSVs at the repo root → [data/results/](../data/results/) | Results kept together. The reproduce commands in PROJECT_PROGRESS were updated |
+| 9 CSVs at the repo root → [src/top/data/results/](../src/top/data/results/) | Results kept together. The reproduce commands in PROJECT_PROGRESS were updated |
 | `.gitignore` | Also ignores `*.tmp`, `*.bak`, default collector output and `roaming-*/` benchmark folders |
 
 Docs updated:
@@ -353,7 +353,7 @@ Docs updated:
 
 | Status | Files |
 | --- | --- |
-| New | `src/top/launcher.py`, `src/top/libs/walls.py`, `src/top/libs/ui_common.py`, `src/top/libs/fsutil.py`, `tests/test_review_fixes.py`, `docs/REVIEW_FIXES.md`, `data/results/*.csv` (moved) |
+| New | `src/top/launcher.py`, `src/top/libs/walls.py`, `src/top/libs/ui_common.py`, `src/top/libs/fsutil.py`, `tests/test_review_fixes.py`, `docs/REVIEW_FIXES.md`, `src/top/data/results/*.csv` (moved) |
 | Rebuilt | `src/top/libs/miniedit`, `src/top/mininet-launcher` |
 | Changed | `src/top/main.py`, `src/top/libs/custom_edit.py`, `src/top/libs/custom_gui.py`, `src/top/libs/connectivity.py`, `src/wifi/sdn_controller.py`, `src/top/collect_wifi.py`, `src/top/benchmark_roaming.py`, `src/top/check_enterprise.py`, `src/top/check_segmentation.py`, `src/top/check_wall_effect.py`, `install_deps.sh`, `.gitignore`, `README.md`, `guide.md`, `docs/CURRENT_PROJECT_CAPABILITIES_AUDIT.md`, `docs/NETWORK_CONNECTIVITY_IMPLEMENTATION.md`, `docs/PROJECT_PROGRESS.md` |
 | Removed | `src/top/libs/custom_gui.so.disabled`, `src/top/libs/custom_edit.py.before-recovery-437c4bd4655c.bak`, `exit`, `xterm`, the 9 root-level CSVs (moved) |

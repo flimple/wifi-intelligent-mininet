@@ -23,26 +23,30 @@ same computer. Two devices never share one working folder.
 
 | | |
 |---|---|
-| Collaboration mode | <single: one device, no device rules / shared: every device commits to one branch / branches: one branch per device, merged at the end (always, when a file is split)> |
-| Sync | <commits (default): push at the end of each task; others read commits (`board.sh feed`) / live: push every commit at once and keep the board note on the current task> |
-| Working branch | <shared: `<shared branch>` (the board branch unless named otherwise) / branches: the `Device branch` pattern, one per device, cut from the board branch / single: the board branch> |
-| Remote | `<origin url>` (<private GitHub repo / local bare repo for devices on one computer>) |
-| Check command | `<check command>` |
-| Workflow (one device only) | <none (default) / boss-worker>. With several devices each board row says it |
-| Co-author credit | <off (default): no model or tool is credited / on: the user asked for it> |
-| Decided on | <YYYY-MM-DD>, by the user in the first prompt / when asked |
+| Collaboration mode | branches: one branch per device, merged at the end (a file is split: `src/top/libs/custom_edit.py`) |
+| Sync | live: push every commit at once and keep the board note on the current task |
+| Working branch | the `Device branch` pattern (`device/D1`, `device/D2`), cut from `review-fixes` |
+| Remote | `https://github.com/flimple/wifi-intelligent-mininet` (existing GitHub repository) |
+| Check command | `python3 -m unittest discover -s tests` |
+| Workflow (one device only) | each board row says it (D1: none) |
+| Co-author credit | off: no model or tool is credited |
+| Decided on | 2026-11-29: devices, mode, sync and branch by the user in the first prompt; the rest by the merger on the user's instruction (below) |
 
 ## Devices and their assignments
 
 | Device | Assignment | Owns | Branch |
 |---|---|---|---|
-| D1 | `docs/devices/D1/ASSIGNMENT.md` — <one line> | `<paths>` | `<branch>` |
-| D2 | `docs/devices/D2/ASSIGNMENT.md` — <one line> | `<paths>` | `<branch>` |
+| D1 | `docs/devices/D1/ASSIGNMENT.md` — simulator runtime, library API, viewer, restructure | `src/top/main.py`, `src/top/launcher.py`, `src/top/mininet-launcher`, `src/top/experiments/` (+ the scripts moving there), `src/top/libs/custom_gui.py`, `connectivity.py`, `simapi/`, `runtime/`, `authdb.py`, `src/wifi/`, simulator/viewer tests; region `custom_edit.py` `D1.runtime` | `device/D1` |
+| D2 | `docs/devices/D2/ASSIGNMENT.md` — standalone editor (Linux + Windows), AI, checks | `src/top/libs/miniedit`, `routes.py`, `editor_ui.py`, `src/ai/`, `build/editor/`, `.github/workflows/build-editor.yml`, `tests/test_editor.py`, `tests/test_routes.py`, `tests/test_ai*.py`, `tests/checks/`; regions `custom_edit.py` `D2.model`, `D2.editor` | `device/D2` |
 
 Owned paths never overlap. A path not listed for any device is **shared**
 and belongs to the merger: `CLAUDE.md`, `docs/` outside `docs/devices/`,
 `.gitignore`, `.claude/`, `tools/tc/`, dependency manifests and lockfiles,
-build and CI config, and <project-specific shared paths>.
+build and CI config, and here also: `install_deps.sh`, `README.md`, `guide.md`,
+`src/top/libs/walls.py`, `ui_common.py`, `fsutil.py`, `contracts/`,
+`src/top/resources/`, `src/top/data/README.md`, `tests/helpers.py`,
+`tests/test_shared.py`, `tests/__init__.py`. The exact per-device lists are in
+each `ASSIGNMENT.md` ("Owns").
 
 ## Split files
 
@@ -52,7 +56,7 @@ markers; the markers and every line outside a region are the merger's.
 
 | File | Regions (key → device) | Why it is split |
 |---|---|---|
-| `<path>` | `D1.<name>` → D1, `D2.<name>` → D2 | <one line> |
+| `src/top/libs/custom_edit.py` | `D2.model` → D2, `D1.runtime` → D1, `D2.editor` → D2 | The editor (D2) and the network builder `build_network` (D1) live in one file; the import block and module docstring stay the merger's |
 
 Markers sit on their own comment lines: `tc:region D<n>.<name>` opens a
 region, `tc:end` closes it. Only the merger adds, moves or removes markers;
@@ -68,7 +72,10 @@ the board branch at setup.
 
 | Contract | File | Provided by | Used by |
 |---|---|---|---|
-| <name> | `<path>` | D<n> | D<m> |
+| Topology sections | `src/top/libs/contracts/schema.py` | D2 (writes) | D1 (applies) |
+| Simulator API | `src/top/libs/contracts/simapi.py` | D1 | D2, outside modules |
+| Path planning | `src/top/libs/contracts/routes.py` | D2 | D1 |
+| Auth database | `src/top/libs/contracts/authdb.py` | D1 | D2 |
 
 A device that finds a contract wrong does not change it. It writes a request
 (below) and sets its board row to `blocked` if it cannot go on.
@@ -111,32 +118,12 @@ A device that finds a contract wrong does not change it. It writes a request
 11. **Prompt before you move.** When your row is `done`, ask the user whether
    to take an open number. Change numbers only through `board.sh claim`.
 
-<!-- shared mode only -->
-### Shared mode: everyone on `<shared branch>`
-
-Not available when a file is split: one working branch cannot hold two
-devices' unmerged edits of one file.
-
-- `git pull --rebase` before starting each task and before every push.
-  Push after every commit that passes the check command, so the others see
-  it quickly.
-- A rebase that conflicts means two devices touched one path: `git rebase
-  --abort`, set your row to `blocked` with the paths, and stop. The merger
-  decides who owns the path.
-- If the check command fails after a pull because of another device's code,
-  do not fix it. Note the failing command in your row and tell the user;
-  keep working on parts that do not depend on it, but do not push until the
-  branch is green again.
-- A device using the boss/worker workflow keeps its milestone and task
-  branches local and pushes only `<shared branch>`.
-
-<!-- branches mode only -->
 ### Branches mode: one branch per device
 
 - Work on `device/D<n>` only. Create it from the board branch at the setup
   commit, push it with `-u` on the first push.
 - To pick up a change the merger made on the board branch (a contract fix,
-  a shared file), `git merge origin/<board branch>` into your branch.
+  a shared file), `git merge origin/review-fixes` into your branch.
   Never merge another device's branch.
 - A device using the boss/worker workflow branches its milestones from
   `device/D<n>` and merges them back into it.
@@ -151,14 +138,14 @@ when the user confirms the holder is gone.
 
 | | |
 |---|---|
-| Merge into | `<board branch>` |
-| Order | <D1, D2, ...: providers of contracts first, then the rest by least risk> |
-| Merge type | branches: `git merge --no-ff origin/<device branch>`, one merge commit per device, in the order above. Shared: `git merge --no-ff <shared branch>` once, after every device is done (if the shared branch is `<board branch>` itself, there is nothing to merge: the holder runs the final checks, tags, and marks every device merged) |
-| Before each merge | `git pull --ff-only` on `<board branch>`: board updates from other devices land on it during the merge |
+| Merge into | `review-fixes` |
+| Order | D1, then D2 (D1 provides simapi and authdb; D2's routes is used by D1 through a stub until the merge) |
+| Merge type | `git merge --no-ff origin/device/D<n>`, one merge commit per device, in the order above |
+| Before each merge | `git pull --ff-only` on `review-fixes`: board updates from other devices land on it during the merge |
 | After each merge | the check command. Passes: push, then `board.sh merged <n>`. A rejected push means a board update landed: `git pull --rebase=merges`, check again, push. Fails: `git reset --hard ORIG_HEAD` (that merge was never pushed), then `board.sh reopen <n> "<failing command and output>"` |
 | Split files | before merging D<n>: `regions.sh check <file> <n> origin/device/D<n>` (fails: reopen). After `git merge`, conflict or not: `regions.sh compose <file> <n>`, `git add <file>`. Conflicts in split files are expected and resolved only this way |
-| Conflicts | in shared paths: the reservation holder resolves them. In a device's owned paths: abort, `board.sh reopen <n>` with the paths; that device merges `origin/<board branch>` into its branch, resolves, and marks done again |
-| When all are merged | the full check command, the product run once end to end, push, tag `<tag>`, `board.sh merge-finish` |
+| Conflicts | in shared paths: the reservation holder resolves them. In a device's owned paths: abort, `board.sh reopen <n>` with the paths; that device merges `origin/review-fixes` into its branch, resolves, and marks done again |
+| When all are merged | the full check command, `sudo python3 tests/checks/run_all.py` and `sudo python3 tests/live_network_smoke.py` on a Mininet-WiFi machine, push, tag `tc-v3-merge-1`, `board.sh merge-finish` |
 | Device branches afterwards | kept. Deleted only if the user asks |
 
 ## Decisions made for the user
@@ -168,7 +155,19 @@ per decision, so anyone can see what was chosen and why.
 
 | Decision | Chosen | Why |
 |---|---|---|
-| <e.g. Mode> | <branches> | <one line> |
+| Merger | this PC (setup device), also D1 | the skill's default; the setup device knows the repository state |
+| D1 workflow | none | the skill's default; the user asked for the default workflow |
+| Remote | the existing GitHub `origin` | the repository already exists; no new repository needed |
+| Split | by layer: D1 runtime + API + viewer + restructure, D2 editor + AI + checks | the request's per-person lists cut across the same files; a layer split keeps files apart (ADR-1) |
+| Split file | `custom_edit.py` in 3 regions | it holds both the editor (D2) and `build_network` (D1) |
+| Check command | `python3 -m unittest discover -s tests` | no root, no Mininet, runs on both PCs (ADR-7) |
+| Data | `src/top/data/` local only; result CSVs untracked | the user's rule: personal and generated data stays local (ADR-2) |
+| Tests | split by owner (`test_simulator`, `test_viewer`, `test_editor`, `test_shared`, `helpers`) | each device owns its tests |
+| API transport | JSON-RPC over 127.0.0.1 with per-simulation id + key | works from outside and when compiled (ADR-3) |
+| Enterprise auth | hostapd internal EAP by default, FreeRADIUS optional | "without third-party apps" (ADR-4) |
+| DHCP servers | dnsmasq default + udhcpd, Kea, ISC dhcpd | all packaged for Ubuntu 26.04 (ADR-5) |
+| New settings | top-level sections + node `x` keys | node params must stay Mininet kwargs (ADR-6) |
+| Merge order | D1, D2 | contract providers first |
 
 ## Requests to the merger
 
@@ -183,4 +182,4 @@ Answer column.
 
 | Date | Change | By |
 |---|---|---|
-| <YYYY-MM-DD> | Split into <n> devices, mode <mode> | merger (<device id>) |
+| 2026-11-29 | Split into 2 devices, mode branches, sync live | merger (778da479) |
