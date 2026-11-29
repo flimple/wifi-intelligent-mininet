@@ -57,6 +57,8 @@ def configure_policy(net, radius=None, ap_trunks=None):
     if not router.inNamespace:
         raise RuntimeError('r1 must run in its own network namespace')
     enterprise = ap_trunks is not None
+    if enterprise and radius is None:
+        raise ValueError('enterprise policy (ap_trunks) needs the RADIUS host')
     vlans = (10, 20, 30, 40, 50) if enterprise else (10, 20, 30)
     command = ['ovs-vsctl', '--timeout=3']
     access = [(ap, 10 if ap.name in ('ap1', 'ap4') else 20) for ap in net.aps]

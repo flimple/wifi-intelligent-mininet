@@ -4,10 +4,14 @@ An intelligent Wi-Fi project in a startup model environment that will use multip
 
 ## Features :
 
-* A simulation of devices and routines + daynight cycle
-* A database to include the sign in informations of each device
-* Multi-program intercommunication API
-* AI models trained to predict bad service and traffic times.
+* Topology editor and live 3D viewer for Mininet-WiFi networks, with walls and floor plans
+* Office scenario with WPA2-Enterprise, staff / guest / admin VLANs, DHCP and 802.11r roaming
+* Measurement collector (RSSI, throughput, latency, loss) and a first poor-service classifier
+* Startup connectivity diagnostics and roaming benchmarks
+
+Planned: routines with a day/night cycle, a device sign-in database and a multi-program API.
+
+See [guide.md](guide.md) for how the parts fit together.
 
 ## Requirements :
 
@@ -17,7 +21,7 @@ An intelligent Wi-Fi project in a startup model environment that will use multip
 ## Installation :
 
 1. Open your terminal and type ; `git clone https://github.com/flimple/wifi-intelligent-mininet`
-2. Then use `./install_deps.sh` inside your installed folder to check the installation of requirements and dependencies.
+2. Then run `./install_deps.sh` inside the cloned folder. It installs the system packages and Mininet-WiFi, and can be run again safely. Set `MININET_WIFI_REF=<commit>` to install a fixed Mininet-WiFi version.
 
 ## Office Wi-Fi demo
 
@@ -81,7 +85,6 @@ The test builds a small topology through the application's shared builder. A Wi-
 
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
 ![Mininet](https://img.shields.io/badge/Mininet-Emulator-orange?style=flat)
-![SQL](https://img.shields.io/badge/SQL-Database-blue?style=flat)
-![Pandas](https://img.shields.io/badge/Pandas-Data%20Analysis-150458?style=flat)
-![AI](https://img.shields.io/badge/AI-Machine%20Learning-orange?style=flat)
+![Open vSwitch](https://img.shields.io/badge/Open%20vSwitch-OpenFlow-blue?style=flat)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-Classifier-orange?style=flat)
 ![License](https://img.shields.io/badge/License-MIT-green)

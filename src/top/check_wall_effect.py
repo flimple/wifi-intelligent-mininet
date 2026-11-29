@@ -25,7 +25,10 @@ def main():
     topology['start'] = {'ap1': [], 's1': []}
     topology['network'].update(wmediumd=True, interference=False)
     noise_dbm = topology['network']['mininet_wifi']['noise_th']
-    host_ip = topology['hosts'][0]['params']['ip'].split('/')[0]
+    h1 = next((h for h in topology['hosts'] if h['name'] == 'h1'), None)
+    if h1 is None or not h1['params'].get('ip'):
+        raise SystemExit('The office topology must define h1 with an IPv4 address.')
+    host_ip = h1['params']['ip'].split('/')[0]
 
     net = build_network(topology, validate=False)
     try:
