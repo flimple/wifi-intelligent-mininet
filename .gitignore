@@ -17,3 +17,7 @@ __pycache__/
 # Default collector output and benchmark runs (keep finished results in data/results/)
 wifi_measurements.csv
 roaming-*/
+
+# Built by Mininet-WiFi's installer (install_deps.sh) in the repo root
+/wmediumd/
+/mac80211_hwsim_mgmt/

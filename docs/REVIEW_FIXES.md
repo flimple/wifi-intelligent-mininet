@@ -10,7 +10,8 @@ the `connectivity`, `manual-test` and `main` branches are unchanged.
 | Area | Result |
 | --- | --- |
 | Editor features restored | The newer editor (the source of the compiled `miniedit`) is merged back in with the connectivity work: command palette, navigation, auto-configure, random topology, network check, performance levels |
-| Bugs fixed | 10 groups (below), including the editor menu crash, leaked networks, data lost on save and walls that didn't move in the simulation |
+| Live tests | Run on this machine with Mininet-WiFi installed: smoke test (both modes), wall check, VLAN pilot, office runner, full enterprise regression, launcher Simulate. All pass (one known topology-data issue, below) |
+| Bugs fixed | 13 groups (below), including the editor menu crash, leaked networks, data lost on save and walls that didn't move in the simulation |
 | Viewer | Now has the editor's navigation, command palette, help, Settings tab and quality levels |
 | Launcher | Source recreated as `src/top/launcher.py`; `miniedit` and `mininet-launcher` rebuilt from source |
 | Speed | Viewer: 46% → 30% CPU while animating. Editor redraw: 1.06 s → 0.37 s for 20 redraws |
@@ -25,7 +26,7 @@ the `connectivity`, `manual-test` and `main` branches are unchanged.
 - **Real windows:** a smoke test opened the real editor and viewer under Xvfb (a virtual display) and drove them: menus, the Inspector, adding devices, undo, hovering, the CLI, live config, theme switching, and the restored features. It reported 0 errors.
   - To make this possible, `python3-tk`, `python3-pil.imagetk` and `xvfb` were installed on this machine. `python3-dev` and `patchelf` were added later to build the binaries.
 - **Static checks:** two scripted checks over every file, one for undefined global names and one for `self.<attr>` uses that are never defined in their class. Both are clean.
-- **Not done:** no live Mininet-WiFi run. Installing Mininet-WiFi on this machine with `./install_deps.sh` was blocked by Claude Code's permission check, because it makes large system-wide changes (Open vSwitch, kernel radio modules, Mininet-WiFi in the system Python). Run `./install_deps.sh`, then `sudo python3 tests/live_network_smoke.py` and the office demo, on the lab machine to confirm.
+- **Live tests:** Mininet-WiFi was installed on this machine with `./install_deps.sh` (run by the user; it needed the fixes in #11). Everything below ran on real simulated radios, Open vSwitch and the real Mininet-WiFi — see "Live test results".
 
 ## Restored editor features (compiled `miniedit` source)
 
@@ -113,7 +114,7 @@ programs. Nuitka ran in a throwaway virtual environment in the scratchpad.
 | Binary | Built from | Checked |
 | --- | --- | --- |
 | `src/top/libs/miniedit` | the merged `custom_edit.py` (with `walls.py`, `ui_common.py`, `fsutil.py`, `connectivity.py`) | `--export` writes the fixed script (`finally`, wall registry); the window opens with the Network and Settings tabs and the camera pad |
-| `src/top/mininet-launcher` | the recreated `launcher.py` | the window opens; see the open items for a run with Simulate |
+| `src/top/mininet-launcher` | the recreated `launcher.py` | the window opens from any folder; Simulate was run live (see "Live test results") |
 
 Both binaries are built for this machine: x86-64 Linux, Python 3.14.
 
@@ -215,6 +216,51 @@ Now in [connectivity.py](../src/top/libs/connectivity.py):
   - `MININET_WIFI_REF=<commit>` installs a fixed Mininet-WiFi version.
 - **Files owned by root:** under `sudo`, saved topologies, views, presets, profile files, preferences, collector CSVs and benchmark output used to become root-owned. They now keep the original owner, or go to the user who ran `sudo`. This is the new [fsutil.py](../src/top/libs/fsutil.py).
 
+### 11. `install_deps.sh` stopped on Ubuntu 26.04
+
+Found while installing Mininet-WiFi on this machine:
+- Mininet-WiFi's own installer runs `pip install "numpy<2" ... requests`. Ubuntu 26.04 ships numpy 2 and certifi as apt packages, pip can't remove them ("no RECORD file") and the install stopped. The script now patches that one line after cloning: no numpy pin (Mininet-WiFi uses nothing numpy 2 removed; it runs on numpy 2.5.5 here), pillow and requests come from apt, and `--ignore-installed` makes pip install next to the apt packages instead of removing them.
+- `sudo` drops `DEBIAN_FRONTEND`, so apt still asked whether to run an iperf3 daemon. The variable is now passed through `sudo env`, and the iperf3 question is pre-answered "no".
+
+### 12. Controllers looked disconnected at startup
+
+On the default topology the startup diagnostics reported every AP and the
+switch as not connected to `c0`. The controller was fine: the APs were started
+before it listened, failed their first attempt, and Open vSwitch backed off
+(1, 2, 4, 8 s) so they connected only about 15 s later.
+
+`build_network()` (and `main.py`'s built-in topology) now waits until each
+started controller accepts connections, up to 5 s, before starting the APs and
+switches (`wait_for_controllers`). The diagnostics also give an expected
+controller up to 10 s, within their budget, before reporting FAIL. Live result:
+all five controller checks pass.
+
+### 13. Clean-up missed Wi-Fi leftovers
+
+`mn -c` is Mininet's clean-up. It leaves hostapd, wmediumd, the simulated
+radios and their interfaces behind (15 interfaces after a killed run). The
+launcher's "Clean up now" and "Clean up before each simulation" now also run
+Mininet-WiFi's clean-up (`Cleanup.cleanup_wifi()`). Live result: 15 leftover
+interfaces → 0.
+
+## Live test results
+
+Run on this machine (Ubuntu 26.04, kernel 7.0, Python 3.14, Mininet-WiFi
+2.7 at `90c2d1df`, numpy 2.5.5) after `./install_deps.sh`:
+
+| Test | Result |
+| --- | --- |
+| `sudo python3 tests/live_network_smoke.py` | PASS: interfaces, carrier, association, OVS ports, routes, ARP, pings both ways, startup diagnostics |
+| `... --interference` (wmediumd interference mode) | PASS, same checks |
+| `check_wall_effect.py` (new wall registry) | 0 dB: −54 dBm, 8 dB: −62 dBm, 8 dB: −62 dBm, 0 dB: −54 dBm; 0% ping loss. Same as the published results |
+| `check_segmentation.py` (VLAN pilot) | PASS: staff reaches the server, guest reaches the WAN, guest blocked from staff and server |
+| `main.py --topology resources/office_baseline.json` with the viewer | 3/3 associations, 12/12 parallel startup pings (reported in order), `pingall` 12/12, clean exit, no leftovers |
+| `check_enterprise.py --office` (full regression) | PASS: 10 stations, WPA2-Enterprise via FreeRADIUS, DHCP on VLANs 10/20/40, admin to all 6 AP management addresses and the switch, guest isolation, every wrong-password and wrong-SSID rejection |
+| Launcher, Simulate hidden (+ clean-up first) | Started `main.py`, CLI commands through the pipe work, Stop the simulation ends it ("main.py finished.") |
+| Launcher, Simulate in a terminal | Starts in xterm as root |
+| Launcher, Clean up now | 15 leftover interfaces → 0 |
+| `main.py` (default `topology.json`) | All controller checks PASS after #12. `sta1` doesn't associate: it sits about 45 m from its declared AP `ap3`, whose range is 40 m. That is the topology data (already noted in `WIFI_STARTUP_ASSOCIATION.md`) and was left as designed |
+
 ## Optimizations
 
 | Change | Measured effect |
@@ -284,7 +330,7 @@ Docs updated:
 
 ## Open items
 
-1. Run `./install_deps.sh` on the Mininet-WiFi machine, then `sudo python3 tests/live_network_smoke.py` and the office demo. Also press Simulate in the launcher once, both hidden and in a terminal. The builder, diagnostics, wall hook, viewer actions and launcher's simulation start were only tested with fakes and a virtual display. The install was blocked here by the permission check (see "How the changes were checked").
+1. In `resources/topology.json`, move `sta1` within 40 m of `ap3` (or link it to `ap1`, about 32 m away) if the default topology should start fully connected.
 2. Rebuild `miniedit` and `mininet-launcher` whenever their sources change. Command lines: `python3 -m nuitka --onefile --enable-plugin=tk-inter --nofollow-import-to=mininet,mn_wifi --output-filename=miniedit custom_edit.py` (in `src/top/libs`) and `python3 -m nuitka --onefile --enable-plugin=tk-inter --output-filename=mininet-launcher launcher.py` (in `src/top`).
 
 ## Files changed
@@ -293,7 +339,7 @@ Docs updated:
 | --- | --- |
 | New | `src/top/launcher.py`, `src/top/libs/walls.py`, `src/top/libs/ui_common.py`, `src/top/libs/fsutil.py`, `tests/test_review_fixes.py`, `docs/REVIEW_FIXES.md`, `data/results/*.csv` (moved) |
 | Rebuilt | `src/top/libs/miniedit`, `src/top/mininet-launcher` |
-| Changed | `src/top/libs/custom_edit.py`, `src/top/libs/custom_gui.py`, `src/top/libs/connectivity.py`, `src/wifi/sdn_controller.py`, `src/top/collect_wifi.py`, `src/top/benchmark_roaming.py`, `src/top/check_enterprise.py`, `src/top/check_segmentation.py`, `src/top/check_wall_effect.py`, `install_deps.sh`, `.gitignore`, `README.md`, `guide.md`, `docs/CURRENT_PROJECT_CAPABILITIES_AUDIT.md`, `docs/NETWORK_CONNECTIVITY_IMPLEMENTATION.md`, `docs/PROJECT_PROGRESS.md` |
+| Changed | `src/top/main.py`, `src/top/libs/custom_edit.py`, `src/top/libs/custom_gui.py`, `src/top/libs/connectivity.py`, `src/wifi/sdn_controller.py`, `src/top/collect_wifi.py`, `src/top/benchmark_roaming.py`, `src/top/check_enterprise.py`, `src/top/check_segmentation.py`, `src/top/check_wall_effect.py`, `install_deps.sh`, `.gitignore`, `README.md`, `guide.md`, `docs/CURRENT_PROJECT_CAPABILITIES_AUDIT.md`, `docs/NETWORK_CONNECTIVITY_IMPLEMENTATION.md`, `docs/PROJECT_PROGRESS.md` |
 | Removed | `src/top/libs/custom_gui.so.disabled`, `src/top/libs/custom_edit.py.before-recovery-437c4bd4655c.bak`, `exit`, `xterm`, the 9 root-level CSVs (moved) |
 
 ## How to verify

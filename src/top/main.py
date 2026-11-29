@@ -31,6 +31,8 @@ def default_topology_test(net : Mininet_wifi):
 
     net.build()
     c0.start()
+    from libs.custom_edit import wait_for_controllers
+    wait_for_controllers([c0])
     ap1.start([c0])
     ap2.start([c0])
 
