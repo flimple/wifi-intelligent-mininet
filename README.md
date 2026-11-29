@@ -28,8 +28,8 @@ See [guide.md](guide.md) for how the parts fit together.
 Run one of these commands from the repository root. The first opens the across-office roaming demo. The second measures a 2.4 GHz to 5 GHz handoff. Both open the viewer and pause at the `mininet-wifi>` prompt after the startup checks. Remove `--roam-only` to run the full security checks.
 
 ```sh
-sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-only --gui
-sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-only --gui
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario across-office --roam-only --gui
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario cross-band --roam-only --gui
 ```
 
 In the shared office, staff and guest stations start on the strongest in-range AP for their SSID according to modeled signal. The `[START]` lines show the selected AP, signal, and frequency. The scripted roaming test starts `sta6` on `ap1`, and the admin station uses `ap5`.

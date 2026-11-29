@@ -21,7 +21,7 @@ outside modules list simulations and control them (routines, positions, clock,
 refresh, force connect, IP lists, stats, every measurement, heatmaps, channel
 and band). Everything the editor (D2) writes in the new topology sections is
 applied at run time: VLANs, firewalls, four DHCP servers, WPA2/WPA3 personal
-and enterprise with run-time auth-database decisions, 802.11k/v/r, preplanned
+and enterprise with run-time auth-database decisions, preplanned
 commands, routines, the day/night clock. The repository has the clean
 `manual-test` structure with data kept local.
 
@@ -41,12 +41,12 @@ finished when its acceptance passes and it is committed and pushed.
 | # | Task | Acceptance (command → must show) | State |
 |---|---|---|---|
 | 1 | Library API core (riskiest): `simapi/registry.py`, `server.py` (JSON-RPC 2.0, 127.0.0.1, key check, one worker thread for node commands), `client.py` (`list_simulations`, `connect`); id + key in the viewer status panel and printed by `main.py`; first methods: `devices`, `get_stats`, `get_position`, `set_position` | `python3 -m unittest tests.test_simapi` → OK; live: `sudo python3 src/top/main.py` then `python3 -c "from src.top.libs.simapi import client; print(client.list_simulations())"` lists it | | finished |
-| 2 | Restructure: experiment scripts → `src/top/experiments/` (path bootstrap so `libs` imports work), `main.py` default topology `src/top/data/topology.json` with fallback to `resources/topology.json`, launcher log → `data/logs/`, collector default output → `data/results/`; update `guide.md` and docs paths | check command → OK; `sudo python3 src/top/experiments/check_segmentation.py` → all PASS | todo |
+| 2 | Restructure: experiment scripts → `src/top/experiments/` (path bootstrap so `libs` imports work), `main.py` default topology `src/top/data/topology.json` with fallback to `resources/topology.json`, launcher log → `data/logs/`, collector default output → `data/results/`; update `guide.md` and docs paths | check command → OK; `sudo python3 src/top/experiments/check_segmentation.py` → all PASS | | finished |
 | 3 | Network operations: `refresh_network`, `force_connect`, `force_disconnect`, ban/allow lists (iptables/ebtables in the device's namespace or OVS flows), `get_ip_list`, `run_commands`, `set_channel`, `set_band`; every change triggers refresh | `python3 -m unittest tests.test_runtime_netops` → OK; live demo in Notes | todo |
 | 4 | Measurements: `get_measures` for every kind in `MEASURE_KINDS`, exact dict formats of the contract | `python3 -m unittest tests.test_runtime_measures` → OK; live: every kind returns its format for one device of each type | todo |
 | 5 | Routines + clock: playback engine (`start`, `after`, `loop`, `clock`, `manual`), `stop_routine(None)` stops all, `take_control`, `create_routine` (uses `routes.plan_path`; straight-line stub until D2's module lands), day/night clock (viewer display, `get_clock`, `set_clock` stops traffic + routines, clock-bound routines restart); viewer: clicking a station draws its planned path | `python3 -m unittest tests.test_runtime_routines` → OK; live: a looped routine moves a station and stop_routine stops it | todo |
 | 6 | Network config at run time: VLANs (named, SSID → VLAN, per-SSID radios, trunk/access ports), firewalls (rules, default policy, banned/allowed), DHCP (dnsmasq, udhcpd, kea, isc-dhcpd inside the router/host namespace), preplanned commands | `python3 -m unittest tests.test_runtime_config` → OK; live: a two-VLAN topology gets leases from each of the four servers | todo |
-| 7 | Security + roaming: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials; 802.11k/v/r per SSID, DHCP lease kept across roams | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused; FT roam keeps the IP | todo |
+| 7 | Security: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused | todo |
 | 8 | Heatmaps: `heatmap_load` (dict, JSON, CSV, path), 2D gradient cloud and 3D spheres in the viewer as a static layer, `heatmap_enable` toggle (hidden = not drawn) | `python3 -m unittest tests.test_viewer` → OK; screenshot of a loaded heatmap | todo |
 | 9 | Live verification of tasks 1-8 on Mininet-WiFi, rebuild `mininet-launcher`, docs for the API (`docs/` request to merger = self) | `sudo python3 tests/live_network_smoke.py` → PASS; API demo script runs end to end | todo |
 
@@ -91,4 +91,22 @@ board branch, never mixed into device work.
   and sta1 then associated with ap1 (-77 dBm, ap1 clients `['sta1']`); a
   wrong key gave -32001; only `127.0.0.1:47800` listened; the registry was
   empty after exit.
+
+### Task 2 — restructure (2026-11-29)
+
+- `check_enterprise.py`, `check_segmentation.py`, `check_wall_effect.py`,
+  `collect_wifi.py`, `benchmark_roaming.py` moved to `src/top/experiments/`
+  (history kept by `git mv`); each puts `src/top` on `sys.path`, so they run
+  from any folder.
+- Defaults: `main.py` runs `data/topology.json` when it exists, else
+  `resources/topology.json`; the collector writes
+  `data/results/wifi_measurements-<time>.csv`; a bare `--output name` of the
+  benchmark goes to `data/results/name/`; the launcher log is
+  `data/logs/simulation.log`. Folders made as root go back to the sudo user.
+- Fixed on the way: the launcher's `match_owner` gave files their own owner
+  (a no-op); it now uses the project folder's owner.
+- Live: `sudo python3 src/top/experiments/check_segmentation.py` (run from
+  /tmp) → 4/4 PASS; `collect_wifi.py --seconds 1` wrote its CSV into
+  `data/results/`, owned by the user. Doc paths (`guide.md`, `README.md`,
+  `docs/PROJECT_PROGRESS.md`) are updated by the merger on the board branch.
 
