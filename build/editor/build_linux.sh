@@ -14,6 +14,7 @@ cd "$ROOT/src/top/libs"
 "$VENV/bin/python" -m nuitka --onefile --assume-yes-for-downloads \
   --enable-plugin=tk-inter --nofollow-import-to=mininet,mn_wifi \
   --include-module=walls --include-module=ui_common --include-module=fsutil \
+  --include-module=editor_ui --include-module=routes --include-package=contracts \
   --output-dir="$(dirname "$VENV")/out" --output-filename=miniedit \
   custom_edit.py
 install -m 0755 "$(dirname "$VENV")/out/miniedit" "$OUT/miniedit"

@@ -192,7 +192,7 @@ except ImportError:                     # run as a script / loaded by path
 # ==========================================================================
 
 FORMAT = 'mininet-wifi-topology'
-VERSION = 1
+VERSION = 2          # contracts.schema.FORMAT_VERSION: knows vlans, x keys...
 GENERATOR = 'custom_edit.py'
 
 KINDS = ('ap', 'sta', 'car', 'host', 'switch', 'ctrl')
@@ -727,6 +727,8 @@ def doc_to_normalized(doc):
         entry = {'name': name, 'params': params}
         if n.get('locked'):
             entry['locked'] = True             # editor only, not for Mininet
+        if n['p'].get('_x'):                   # schema.NODE_X_KEYS, never params
+            entry['x'] = copy.deepcopy(n['p']['_x'])
         if kind == 'ctrl':
             params['controller'] = params.pop('cls', 'Controller')
         if kind == 'ap':
@@ -815,6 +817,8 @@ def normalized_to_doc(d):
             if kind == 'ap':
                 p['band'] = e.get('band') or band_of_channel(p.get('channel'))
             p['extra'] = params
+            if e.get('x'):
+                p['_x'] = copy.deepcopy(e['x'])
             nodes.append({'kind': kind, 'name': name, 'xyz': xyz, 'p': p,
                           'locked': bool(e.get('locked'))})
     links = []
@@ -884,6 +888,8 @@ def doc_to_custom(doc):
         if n['kind'] in ('ap', 'switch'):
             dev['controllers'] = norm['start'].get(n['name'], [])
         dev['extra'] = dict(n['p'].get('extra') or {})
+        if n['p'].get('_x'):
+            dev['x'] = copy.deepcopy(n['p']['_x'])
         out['devices'].append(dev)
     for l in doc['links']:
         params = dict((f['key'], l['p'].get(f['key']))
@@ -936,9 +942,11 @@ def custom_to_doc(d):
             xyz = parse_pos(pos) or [0.0, 0.0, 0.0]
         p = default_params(kind, dev['name'], '')
         p['extra'] = dict(dev.get('extra') or {})
+        if dev.get('x'):
+            p['_x'] = copy.deepcopy(dev['x'])
         for g, vals in dev.items():
             if g in ('name', 'kind', 'position', 'controllers', 'extra',
-                     'locked') \
+                     'locked', 'x') \
                     or not isinstance(vals, dict):
                 continue
             for k, v in vals.items():
@@ -1628,6 +1636,16 @@ def run_topology(path, gui=False, validate=None):
 
 # The shared UI toolkit (themes, ribbon, device tree, picture adjustments,
 # icons) is imported from ui_common.py at the top of this file.
+# The windows for VLANs, security, firewalls, DHCP, commands and routines
+# are in editor_ui.py (Tk only; loaded on first use).
+
+
+def _ui():
+    try:
+        from . import editor_ui
+    except ImportError:
+        import editor_ui
+    return editor_ui
 
 
 def _data_dir():
@@ -1662,7 +1680,7 @@ def default_save_dir(path=None):
     return DATA_DIR if not os.path.exists(TOPOLOGY_PATH) else TOPOLOGIES_DIR
 
 
-PRESET_SKIP = ('ip', 'mac', 'dpid')        # identity, never copied
+PRESET_SKIP = ('ip', 'mac', 'dpid', '_x')  # identity + x keys (credentials)
 
 
 def preset_dir(kind):
@@ -1857,6 +1875,7 @@ class Editor(object):
         self._undo_key = None
         self.path, self.fmt, self.dirty = None, 'normalized', False
         self.inspector = None
+        self.pick_cb, self.pick_z = None, 0.0   # editor_ui: click the ground
         self._lock = False
         self.user_view = False
         # camera
@@ -2202,6 +2221,11 @@ class Editor(object):
         nm.add_separator()
         nm.add_command(label='Network options (Inspector)',
                        command=self.open_net_options)
+        nm.add_command(label='Network settings (VLANs, DHCP, firewalls, '
+                       'auth, accounts, routines, day/night)...',
+                       command=self.open_net_settings)
+        nm.add_command(label='Device settings...',
+                       command=self.open_device_settings)
         m.add_cascade(label='Network', menu=nm)
         hm = self._menu(m)
         hm.add_command(label='Controls & shortcuts', command=self.show_controls,
@@ -2497,6 +2521,16 @@ class Editor(object):
         self._btn(r2, 'Network options', self.open_net_options, width=15,
                   hint='Propagation model, wmediumd, auto association, IP '
                   'base... (Inspector with nothing selected)')
+        g = rb.group(nt, 'CONFIGURE')
+        r1, r2 = rows(g)
+        self._btn(r1, 'Network settings...', self.open_net_settings,
+                  width=17, hint='VLANs and subnets, DHCP servers, '
+                  'firewalls, auth services, accounts and access rules, '
+                  'routines, day/night.')
+        self._btn(r2, 'Device settings...', self.open_device_settings,
+                  width=17, hint='Selected device: SSIDs / BSSIDs / '
+                  'security (AP), credentials (station), preplanned '
+                  'commands.')
 
         # ---- Settings
         stt = self._tab(rb, 'Settings')
@@ -2892,6 +2926,8 @@ class Editor(object):
         self.msg = 'Linked %s and %s (%s).' % (na['name'], nb['name'], kind)
         self.select(('link', lid), quiet=True)
         self.changed()
+        if kind == 'wired':
+            _ui().ask_port_vlan(self, lid)
 
     def delete_selection(self):
         if not self.sel:
@@ -3839,6 +3875,10 @@ class Editor(object):
             self.drag = None
             self.navpad.press(act)
             return
+        if self.pick_cb:                         # routine: point on the map
+            self.drag = None
+            self.pick_cb(*self.unproject(e.x, e.y, self.pick_z))
+            return self.redraw()
         self.longpress.begin(e)
         w = self.sel_wall()
         if w and self.tool == 'select' and not w.get('locked'):
@@ -4226,6 +4266,9 @@ class Editor(object):
     # ---------------------------------------------------- context menu ----
     def context_menu(self, x, y, xr, yr):
         """Right click / two-finger tap / press and hold / Menu key."""
+        if self.pick_cb:                         # ends a routine path
+            self.pick_cb = None
+            return self.say('Path done.')
         m = self._menu(self.root)
         nid = self.node_at(x, y, include_locked=True)
         wid = None if nid else self.wall_at(x, y, include_locked=True)
@@ -4238,6 +4281,10 @@ class Editor(object):
             m.add_command(label='%s  (%s)' % (n['name'], KIND_LABEL[n['kind']]),
                           state='disabled')
             m.add_command(label='Inspector', command=self.open_inspector)
+            if n['kind'] != 'ctrl':
+                m.add_command(label='Device settings (SSIDs, credentials, '
+                              'commands)...',
+                              command=lambda: _ui().DeviceSettings(self, nid))
             m.add_command(label='Duplicate', command=self.duplicate_selection)
             m.add_command(label='Unlock' if n.get('locked') else 'Lock',
                           command=self.toggle_lock)
@@ -4362,6 +4409,9 @@ class Editor(object):
             self.delete_selection()
         elif k == 'Escape':
             self.drag = None
+            if self.pick_cb:
+                self.pick_cb = None
+                self.say('Path done.')
             self.set_tool('select')
         elif k in ('i', 'I'):
             self.open_inspector()
@@ -4423,6 +4473,14 @@ class Editor(object):
     def open_net_options(self):
         self.select(None)
         self.open_inspector()
+
+    def open_net_settings(self, tab=None):
+        _ui().NetworkSettings(self, tab)
+
+    def open_device_settings(self):
+        if self.sel and self.sel[0] == 'node' and self.sel[1] in self.nodes                 and self.nodes[self.sel[1]]['kind'] != 'ctrl':
+            return _ui().DeviceSettings(self, self.sel[1])
+        self.say('!  Select an AP, station, car, host or switch first.')
 
     def show_controls(self):
         show_help(self.root, 'Controls & shortcuts', NAV_HELP + EDITOR_HELP)
@@ -4701,6 +4759,8 @@ class Editor(object):
         # local axes of the selected device
         self.axis_hits = []
         self.range_hit = None
+        if sel_node in self.nodes:
+            _ui().draw_routine(self, sel_node)   # the path it would take
         if sel_node in self.nodes and not self.nodes[sel_node].get('locked'):
             self.draw_axes(self.nodes[sel_node])
             if self.tool == 'select':
