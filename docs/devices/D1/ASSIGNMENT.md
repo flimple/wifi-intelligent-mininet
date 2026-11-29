@@ -251,3 +251,24 @@ board branch, never mixed into device work.
   it (changing the system's AppArmor policy is the user's decision). The
   simulator now reports this as a problem instead of failing silently.
 
+### Merge prepared, waiting for D2 (2026-11-29, merger)
+
+- `ui/redesign` round 3 (1b3da3f) folds `src/top/libs` into `custom_gui.py`
+  (library: runtime, simapi, walls, routes, ...) and `custom_edit.py`
+  (editor). Trial merge review-fixes + D1 + D2 + ui/redesign: one
+  modify/delete conflict (`runtime/netconfig.py`, D1's 3b74b46), resolved by
+  taking the deletion and porting 3b74b46 into custom_gui's netconfig
+  section.
+- Ready on the local branch `trial/merge` (never pushed), to replay on
+  `review-fixes` once D2 is done: 2699488 (the port + `live_simapi_demo.py`
+  importing custom_gui), 715c401 (`docs/SIMAPI.md` for custom_gui), bb39824
+  (`mininet-launcher` rebuilt from the merged source: Nuitka 4.4,
+  custom_gui compiled in; opens on Xvfb).
+- Verified on it: check command 195 OK; `tests/checks/run_all.py` 6/6 PASS;
+  `tests/live_network_smoke.py` PASS; `tests/live_dhcp_vlans.py --run A`
+  PASS; `tests/live_simapi_demo.py` ALL OK (routine planned by
+  routes.plan_path). Run B (Kea, ISC dhcpd) waits for the user to run
+  `./install_deps.sh` (AppArmor override).
+- The user chose to wait for D2 to mark itself done rather than override
+  the board rule.
+
