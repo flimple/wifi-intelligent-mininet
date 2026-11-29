@@ -132,5 +132,36 @@ class SyncAssociationTests(unittest.TestCase):
         self.assertEqual(self.ap_i.associatedStations, [])
 
 
+class LeftoverTests(unittest.TestCase):
+    TABLE = {
+        959: (1, ['/usr/bin/wpa_supplicant', '-u', '-s', '-O',
+                  '/run/wpa_supplicant']),                      # system
+        89212: (1, ['hostapd', '-B', 'mn89022_ap1-wlan1.apconf']),
+        59389: (1, ['wpa_supplicant', '-B', '-D', 'nl80211', '-i',
+                    'sta2-wlan0', '-c', '/tmp/wim-config-qh25wl11/sta.conf']),
+        53878: (1, ['busybox', 'udhcpc', '-f', '-i', 'sta1-wlan0', '-x',
+                    'hostname:sta1']),
+        53874: (1, ['dnsmasq', '--interface=h1-eth0',
+                    '--dhcp-leasefile=/tmp/wim-config-vl0baqgl/d.leases']),
+        700: (1, ['dnsmasq', '--conf-file=/etc/dnsmasq.conf']),  # system
+        701: (1, ['hostapd', '/etc/hostapd/hostapd.conf']),     # system
+    }
+
+    def test_only_simulation_processes(self):
+        self.assertEqual(sorted(g.leftover_pids(self.TABLE)),
+                         [53874, 53878, 59389, 89212])
+
+    def test_interfaces(self):
+        self.assertEqual(g.leftover_interfaces(
+            ['lo', 'wlan0', 'enp3s0', 'ap1-eth2', 's1-eth1', 'sta1-wlan0',
+             'h1-eth0.10', 'hwsim0', 'docker0']),
+            ['ap1-eth2', 'h1-eth0.10', 'hwsim0', 's1-eth1', 'sta1-wlan0'])
+
+    def test_not_root_does_nothing(self):
+        from unittest.mock import patch
+        with patch.object(g.os, 'geteuid', return_value=1000):
+            self.assertEqual(g.cleanup_leftovers(lambda s: None), [])
+
+
 if __name__ == '__main__':
     unittest.main()

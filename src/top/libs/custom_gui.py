@@ -1819,6 +1819,95 @@ def _proc_table():
     return table
 
 
+# Processes a simulation starts, recognised by their arguments: a hostapd
+# file of Mininet-WiFi (mn<pid>_<intf>.apconf), a file in a work folder of
+# ours (/tmp/wim-config-*), or a DHCP client on a Mininet interface. The
+# system's own wpa_supplicant / NetworkManager never match.
+_LEFT_IFACE = re.compile(r'^[\w.]+-(eth|wlan|mp|wifi)\d+(\.\d+)?$')
+
+
+def leftover_pids(table=None):
+    """[pid] of processes earlier simulations left running."""
+    out = []
+    for pid, (_, argv) in (table if table is not None
+                           else _proc_table()).items():
+        if not argv or pid == os.getpid():
+            continue
+        prog = os.path.basename(argv[0])
+        if prog == 'busybox' and len(argv) > 1:
+            prog = argv[1]
+        line = ' '.join(argv)
+        if prog == 'hostapd' and re.search(r'mn\d+_\S+\.apconf', line):
+            out.append(pid)
+        elif prog in ('hostapd', 'wpa_supplicant', 'udhcpc', 'dnsmasq',
+                      'freeradius', 'radiusd', 'dhcpd', 'kea-dhcp4',
+                      'udhcpd') and '/wim-config-' in line:
+            out.append(pid)
+        elif prog == 'udhcpc' and any(_LEFT_IFACE.match(a) for a in argv):
+            out.append(pid)
+    return out
+
+
+def leftover_interfaces(names=None):
+    """Network interfaces of an earlier simulation (h1-eth0, ap1-wlan1...)."""
+    if names is None:
+        try:
+            names = os.listdir('/sys/class/net')
+        except OSError:
+            return []
+    return sorted(n for n in names if _LEFT_IFACE.match(n) or n == 'hwsim0')
+
+
+def cleanup_leftovers(say=print):
+    """Before a simulation starts: stop what earlier ones left behind
+    (hostapd holding a radio, wpa_supplicant, DHCP, RADIUS), remove their
+    interfaces (mn -c) and work folders. Nothing is touched while another
+    simulation is running, or without root."""
+    if os.geteuid() != 0 or os.environ.get('WIM_NO_CLEANUP'):
+        return []
+    others = [e for e in entries() if e.get('pid') != os.getpid()]
+    if others:
+        say('*** another simulation is running (%s): no clean-up'
+            % ', '.join(str(e.get('name') or e.get('id')) for e in others))
+        return []
+    done = []
+    pids = leftover_pids()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if pids:
+        time.sleep(0.5)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        done.append('%d process%s' % (len(pids), '' if len(pids) == 1
+                                      else 'es'))
+    left = leftover_interfaces()
+    if left:
+        try:
+            subprocess.run(['mn', '-c'], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=120)
+            done.append('%d interface%s (mn -c)' % (
+                len(left), '' if len(left) == 1 else 's'))
+        except (OSError, subprocess.SubprocessError) as e:
+            say('*** clean-up: mn -c failed (%s)' % e)
+    import glob
+    import shutil
+    olds = glob.glob(os.path.join(tempfile.gettempdir(), 'wim-config-*'))
+    for d in olds:
+        shutil.rmtree(d, ignore_errors=True)
+    if olds:
+        done.append('%d old work folder%s' % (len(olds), '' if len(olds) == 1
+                                              else 's'))
+    if done:
+        say('*** cleaned up an earlier simulation: %s' % ', '.join(done))
+    return done
+
+
 class NetOps(object):
     """Mixin of runtime.Runtime: needs self.net, self.node(), self._groups(),
     self._xyz_of(), self.check_idle(), self.walls(), self._entries."""
@@ -4582,14 +4671,21 @@ class NetConfig(object):
                 '%s (%s)' % (s['ssid'], s.get('security', 'open'))
                 for s in ssids)))
 
-    def _hostapd_pids(self, conf):
+    def _hostapd_pids(self, conf, intf=None):
+        """hostapd processes on this file, and (intf given) leftovers of
+        earlier simulations on the same interface (mn<pid>_<intf>.apconf):
+        they hold the radio and the new one fails with "Match already
+        configured"."""
         base = os.path.basename(conf)
+        tail = '_%s.apconf' % intf if intf else None
         return [pid for pid, (_, argv) in self.rt._processes().items()
                 if argv and os.path.basename(argv[0]) == 'hostapd' and
-                any(os.path.basename(a) == base for a in argv[1:])]
+                any(os.path.basename(a) == base or
+                    (tail and os.path.basename(a).endswith(tail))
+                    for a in argv[1:])]
 
     def _restart_hostapd(self, ap, conf, intf):
-        for pid in self._hostapd_pids(conf):
+        for pid in self._hostapd_pids(conf, intf):
             self.rt._kill(pid)
         for _ in range(25):
             if not os.path.exists('/var/run/hostapd/%s' % intf):
