@@ -27,7 +27,7 @@ def random_routine(start: Point, walls: Sequence[Dict], legs: int,
                    seed: Optional[int] = None,
                    targets: Iterable[Point] = ()) -> List[Point]:
     """A random wall-free walk of `legs` legs (each planned with plan_path),
-    optionally visiting `targets` (e.g. AP coverage areas, for roaming)."""
+    optionally visiting `targets` (points the walk must pass)."""
     raise NotImplementedError
 
 

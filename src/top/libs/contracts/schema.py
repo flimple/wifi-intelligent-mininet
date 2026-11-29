@@ -84,15 +84,7 @@ class Ssid(TypedDict, total=False):
     passphrase: str                 # *-psk / sae only; never real secrets in tracked files
     auth: str                       # AuthService name for *-enterprise
     eap: Literal['peap', 'ttls', 'tls']
-    roaming: 'Roaming'
     hidden: bool
-
-
-class Roaming(TypedDict, total=False):
-    k: bool                         # 802.11k neighbour reports (rrm_neighbor_report)
-    v: bool                         # 802.11v BSS transition (bss_transition)
-    r: bool                         # 802.11r fast transition (FT-EAP / FT-PSK / FT-SAE)
-    mobility_domain: str            # 4 hex digits, shared by the APs of one domain
 
 
 class AuthService(TypedDict, total=False):
@@ -136,7 +128,7 @@ class Routine(TypedDict, total=False):
     after_s: float                  # play == "after"
     start_at: str                   # play == "clock": "HH:MM"
     repeat_days: bool               # play == "clock": again every simulated day
-    generated: Literal['manual', 'random', 'roaming']   # how the editor made it
+    generated: Literal['manual', 'random']   # how the editor made it
 
 
 # ----------------------------------------------------------- day / night ----
