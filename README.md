@@ -17,7 +17,8 @@ FreeRADIUS, DHCP, a routed firewall, a simulated WAN, and a floor-plan viewer.
   model-driven handoff verification and office-wide validation are pending.
 
 Read the [critical project assessment](docs/PROJECT_ASSESSMENT.md) for the
-evidence, collection costs, and work needed to validate office-wide steering.
+evidence, collection costs, and work needed to validate office-wide steering. See the [technical project reference](docs/PROJECT_TECHNICAL_REFERENCE.md)
+for the repository structure, protocol stack, and end-to-end workflows.
 
 ## Setup
 
