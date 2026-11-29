@@ -46,8 +46,19 @@ class TopologyChoiceTests(unittest.TestCase):
         self.assertEqual(tracked_py, ['launcher.py', 'main.py'])
         self.assertEqual(list(top.glob('experiments/*.py')), [])
         # libs/: the simulator library and the standalone editor, nothing else
-        libs = sorted(p.relative_to(top / 'libs').as_posix()
-                      for p in (top / 'libs').rglob('*.py'))
+        # in the repository. install_deps.sh clones Mininet-WiFi into
+        # libs/mininet-wifi (ignored by Git), so count tracked files only.
+        import subprocess
+        try:
+            out = subprocess.run(
+                ['git', '-C', str(ROOT), 'ls-files', '--', 'src/top/libs'],
+                capture_output=True, text=True, check=True).stdout
+            libs = sorted(p[len('src/top/libs/'):] for p in out.split('\n')
+                          if p.endswith('.py'))
+        except (OSError, subprocess.CalledProcessError):   # no Git: on disk
+            libs = sorted(p.relative_to(top / 'libs').as_posix()
+                          for p in (top / 'libs').rglob('*.py')
+                          if 'mininet-wifi' not in p.parts)
         self.assertEqual(libs, ['custom_edit.py', 'custom_gui.py'])
 
     def test_radius_program_runs_without_the_library(self):
