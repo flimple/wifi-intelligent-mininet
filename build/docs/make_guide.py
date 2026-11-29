@@ -1,4 +1,5 @@
-"""The user guide PDF (docs/USER_GUIDE.pdf), with the app's own icons.
+"""The user guide PDF (docs/USER_GUIDE.pdf): network recipes with the app's
+own icons.
 
     python build/docs/assets.py ASSETS        # icons, devices, screenshot
     python build/docs/make_guide.py ASSETS docs/USER_GUIDE.pdf
@@ -134,393 +135,437 @@ def on_page(c, doc):
     c.restoreState()
 
 
+def C(text):
+    """Inline code."""
+    return '<font name="Courier">%s</font>' % text
+
+
+def steps(items, start=1):
+    """Numbered steps."""
+    out = []
+    for i, t in enumerate(items, start):
+        out.append(Paragraph(t, ParagraphStyle(
+            'st', parent=S['body'], leftIndent=16, bulletIndent=2,
+            spaceAfter=2.5), bulletText='%d.' % i))
+    return out
+
+
+def fields(rows):
+    """(field, what to put) table of a settings form."""
+    data = [[P('Field', 'cellb'), P('What to put', 'cellb')]] + \
+        [[P(a, 'cellb'), P(b, 'cell')] for a, b in rows]
+    t = Table(data, colWidths=[44 * mm, W - 44 * mm], repeatRows=1)
+    t.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#e3ebfd')),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, SOFT]),
+        ('BOX', (0, 0), (-1, -1), 0.8, LINE),
+        ('TOPPADDING', (0, 0), (-1, -1), 3),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    return t
+
+
+def recipe(ic, title, intro):
+    """Recipe header: the app's icon, the title, one line of why."""
+    t = Table([[icon(ic, 11 * mm), [P(title, 'rt'), P(intro, 'small')]]],
+              colWidths=[15 * mm, W - 15 * mm])
+    t.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('BACKGROUND', (0, 0), (-1, -1), SOFT),
+        ('LINEBEFORE', (0, 0), (0, -1), 3, ACCENT),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+    ]))
+    t.keepWithNext = True                   # never alone at a page end
+    return t
+
+
+def check(lines):
+    """'Check it' block: commands at the mininet-wifi> prompt."""
+    return [KeepTogether([
+        P('Check it in the simulation (viewer: C, or the mininet-wifi> '
+          'prompt):', 'small'),
+        Preformatted('\n'.join(lines), S['code'])])]
+
+
 def story():
+    S['rt'] = ParagraphStyle('rt', fontName='Helvetica-Bold', fontSize=13,
+                             leading=16, textColor=INK, spaceAfter=1)
     s = []
     # ------------------------------------------------------------ cover --
-    s += [Spacer(1, 28 * mm), icon('wifi', 22 * mm), Spacer(1, 6 * mm),
+    s += [Spacer(1, 24 * mm), icon('wifi', 22 * mm), Spacer(1, 6 * mm),
           P('Wi-Fi Intelligent Mininet', 'title'), Spacer(1, 3 * mm),
-          P('User guide: the launcher, the topology editor and the live '
-            'simulator, and how to do each main thing.', 'sub'),
-          Spacer(1, 14 * mm), devices_strip(), Spacer(1, 14 * mm)]
-    s += [P('What it is', 'h2')]
-    s += bullets([
-        'One app in three parts: a %s, a %s (build any Wi-Fi network in 3D) '
-        'and a live %s on top of Mininet-WiFi.' % (k('launcher'), k('editor'),
-                                                   k('simulator viewer')),
-        'Any Wi-Fi network: access points with several SSIDs, open / WPA2 / '
-        'WPA3 / Enterprise security (internal EAP or FreeRADIUS), VLANs and '
-        'subnets, DHCP servers, firewalls, accounts, routines, day / night, '
-        'walls on any floor over a floor plan.',
-        'In the simulation: move devices live, measure everything, test '
-        'roaming and walls, and plug in your own scripts (intelligent Wi-Fi, '
-        'AI agents) through the simulator API.',
-        'One look for all three: light or dark, a VS Code style title bar, '
-        'smooth or instant transitions, an optional GPU (OpenGL) view.',
+          P('Network recipes: VLANs, DHCP, firewalls, WPA3, WPA2 / WPA3-'
+            'Enterprise, RADIUS, guest networks, roaming - step by step in '
+            'the editor, then checked in the live simulation.', 'sub'),
+          Spacer(1, 12 * mm), devices_strip(), Spacer(1, 10 * mm)]
+    s += [P('Recipes in this guide', 'h2')]
+    s += [keys([
+        ('A', 'An access point and its Wi-Fi (open, WPA2, WPA3)'),
+        ('B', 'Several SSIDs on one access point'),
+        ('C', 'VLANs and subnets'),
+        ('D', 'Cables between VLANs: access and trunk ports'),
+        ('E', 'A router between VLANs'),
+        ('F', 'DHCP servers'),
+        ('G', 'Firewalls, banned IPs and whitelists'),
+        ('H', 'WPA2 / WPA3-Enterprise (internal EAP)'),
+        ('I', 'Enterprise with FreeRADIUS'),
+        ('J', 'Accounts and access rules (VLAN by user)'),
+        ('K', 'A guest network that cannot reach staff'),
+        ('L', 'Moving stations, roaming, day and night'),
+    ], widths=(12 * mm, None))]
+    s += [Spacer(1, 4 * mm),
+          P('Shortcut: %s builds recipes B to K at once (staff + guest '
+            'VLANs, WPA3-Enterprise, guest WPA3, two DHCP servers, a router '
+            'and a firewall). Open it and read its settings next to this '
+            'guide.' % k('File &gt; New from template &gt; Office with '
+                         'VLANs'), 'body')]
+    s.append(PageBreak())
+
+    # -------------------------------------------------------- workflow --
+    s += [P('1. The workflow', 'h1')]
+    s += steps([
+        'Install once: %s, then start the launcher: %s.'
+        % (C('./install_deps.sh'), C('sudo python3 src/top/launcher.py')),
+        'Launcher: %s. Start blank or from a template.' % k('Open editor'),
+        'Place devices (%s), connect them (%s, key L), then follow the '
+        'recipes below. The strip under the ribbon always says the next step '
+        'and has a %s button.' % (k('Insert &gt; Devices'),
+                                  k('Insert &gt; Link'), k('Do it')),
+        '%s (or Do it) fills in what is missing: IPs, channels, controller, '
+        'cables. %s lists what would stop the network from working.'
+        % (k('Network &gt; Auto-configure...'), k('Network &gt; Check '
+                                                   'network')),
+        'Save (Ctrl+S): files go to %s, local. Launcher: %s picks the file, '
+        'then %s.' % (C('src/top/data/'), k('Topology &gt; Change...'),
+                      k('Simulate')),
+        'In the viewer, check each recipe with its %s commands (key C opens '
+        'the command line).' % k('Check it'),
     ])
-    s += [P('Files', 'h2')]
-    s += [keys([
-        ('src/top/launcher.py', 'the launcher (compiled: mininet-launcher)'),
-        ('src/top/main.py', 'runs the chosen topology (started by the '
-                            'launcher)'),
-        ('src/top/libs/custom_edit.py', 'the editor, standalone (compiled: '
-                                        'libs/miniedit)'),
-        ('src/top/libs/custom_gui.py', 'the simulator library: network run '
-                                       'time, simulator API, viewer, design '
-                                       'system'),
-        ('src/top/data/', 'your topologies, results, logs (local, not in '
-                          'Git)'),
-        ('src/top/addons/', 'your add-on scripts (local, not in Git)'),
-        ('src/ai/', 'signal model, heatmaps, AP layout, poor-service '
-                    'classifier'),
+    s += [Spacer(1, 3 * mm), Image(os.path.join(ASSETS, 'shot_editor.png'),
+                                   W, W * 900 / 1518)]
+    s += [P('Where the settings are', 'h2')]
+    s += [howto([
+        ('vlan', 'Network > Network settings...',
+         'Network-wide: tabs %s, %s, %s, %s, %s, %s, %s. Each tab is a table: '
+         'Add, Edit, Delete; %s at the bottom checks everything.'
+         % (k('VLANs'), k('DHCP'), k('Firewalls'), k('Auth services'),
+            k('Routines'), k('Day / night'), k('Accounts'), k('Check'))),
+        ('shield', 'Network > Device settings... (or right-click a device)',
+         'Per device: tabs %s (access points), %s (stations), %s.'
+         % (k('SSIDs'), k('Credentials'), k('Commands'))),
+        ('link', 'Drawing a cable',
+         'A cable from a switch to a host, AP or switch asks for the port '
+         'VLAN (recipe D).'),
     ])]
     s.append(PageBreak())
 
-    # --------------------------------------------------------- install --
-    s += [P('1. Install and start', 'h1')]
-    s += [P('Ubuntu (LTS preferred) with the <font name="Courier">'
-            'mac80211_hwsim</font> module, Python 3.8 or newer.')]
-    s += [Preformatted(
-        'git clone -b ui/redesign --single-branch \\\n'
-        '    https://github.com/flimple/wifi-intelligent-mininet\n'
-        'cd wifi-intelligent-mininet\n'
-        './install_deps.sh                  # system packages, Mininet-WiFi, '
-        'OpenGL\n'
-        'sudo python3 src/top/launcher.py   # or: sudo src/top/'
-        'mininet-launcher', S['code'])]
-    s += [P('<font name="Courier">install_deps.sh</font> can be run again '
-            'safely. The simulation needs root, so start the launcher with '
-            '<font name="Courier">sudo</font>; the files it writes go back to '
-            'your user.', 'body')]
+    # ---------------------------------------------------------- recipes --
+    s += [P('2. Recipes', 'h1')]
 
-    # ---------------------------------------------------------- launcher --
-    s += [P('2. The launcher', 'h1')]
-    s += [howto([
-        ('play', 'Simulate',
-         'Builds the chosen topology in Mininet-WiFi and opens the simulator '
-         'viewer and its command line. %s ends it.' % k('Stop simulation')),
-        ('new', 'Open editor',
-         'Opens the topology editor (the compiled %s when present).'
-         % k('miniedit')),
-        ('open', 'Choose what to simulate',
-         '%s picks the file Simulate runs. Default: '
-         '<font name="Courier">data/topology.json</font> (what the editor '
-         'saves), else the example in <font name="Courier">resources/</font>.'
-         % k('Topology &gt; Change...')),
-        ('check', 'System check (F1)',
-         'Says what this computer is missing for Mininet-WiFi, with the fix '
-         'for each problem.'),
-        ('stop', 'Clean up now',
-         'Runs <font name="Courier">mn -c</font> and the Mininet-WiFi '
-         'clean-up after a crash; %s restores networking if needed.'
-         % k('Start NetworkManager again')),
-        ('terminal', 'Simulation output',
-         'Shows what the running simulation printed (errors included).'),
+    s += [recipe('ap', 'A. An access point and its Wi-Fi',
+                 'One AP, stations joining it, with open, WPA2 or WPA3 '
+                 'security.')]
+    s += steps([
+        '%s, click the grid. Place stations the same way (%s).'
+        % (k('Insert &gt; Access point'), k('Station')),
+        'Select the AP; drag the diamond on its range circle until the '
+        'stations are inside (or type the range on the %s tab).' % k('Home'),
+        'Right-click the AP, %s, tab %s, %s:' % (k('Device settings...'),
+                                                 k('SSIDs'), k('Add')),
+    ])
+    s += [fields([
+        ('SSID', 'the network name, e.g. Office'),
+        ('Security', '%s, %s (WPA2-Personal), %s (WPA3-Personal), %s '
+                     '(both, for old and new devices)'
+         % (C('open'), C('wpa2-psk'), C('wpa3-sae'), C('wpa2-wpa3'))),
+        ('Passphrase', '8 characters or more (PSK / SAE only). Stored in the '
+                       'topology file: demo passwords only.'),
+        ('Hidden', 'tick to stop broadcasting the name'),
     ])]
-    s.append(PageBreak())
+    s += steps([
+        'Each station: %s, tab %s: SSID = the same name; for PSK / SAE the '
+        'station uses the SSID\'s passphrase.' % (k('Device settings...'),
+                                                  k('Credentials')),
+    ], start=4)
+    s += check(['sta1 iw dev sta1-wlan0 link      # SSID, BSSID, signal',
+                'ap1 iw dev                       # one interface per SSID',
+                'sta1 ping -c 3 <ap or host IP>'])
 
-    # ------------------------------------------------------------ editor --
-    s += [P('3. The editor', 'h1')]
-    s += [Image(os.path.join(ASSETS, 'shot_editor.png'), W,
-                W * 900 / 1518)]
-    s += [P('Title bar with the menus and the command centre (search or type '
-            'what you want), the ribbon (Home, Insert, Walls, Picture, View, '
-            'Network, Settings), the next-step guide strip with its %s '
-            'button, the 3D canvas, and the status lines at the bottom.'
-            % k('Do it'), 'small')]
-    s += [P('Start', 'h2')]
-    s += [howto([
-        ('new', 'New, template or open',
-         '%s for an empty network, %s (Blank, Office, Office with VLANs + '
-         'WPA3-Enterprise + guest + DHCP + firewall, Two floors), or %s / '
-         '%s. The start page offers the same.'
-         % (k('File &gt; New'), k('File &gt; New from template'),
-            k('Open'), k('Recent'))),
-        ('help', 'Follow the guide strip',
-         'The strip under the ribbon always says what to do next ("place an '
-         'access point", "2 stations out of range", "APs not cabled"...). '
-         '%s does it for you; %s hides it.' % (k('Do it'), k('Hide'))),
-        ('search', 'Ask in plain words (Ctrl+K)',
-         'Type a request: "add 3 stations", "connect sta1 to ap2", "move '
-         'sta1 to 10 5", "delete ap3", "fix everything", "top view", "dark '
-         'mode", "save". Requests are listed first as "Do: ...".'),
-    ])]
-    s += [P('Build the network', 'h2')]
-    s += [howto([
-        ('ap', 'Place devices',
-         '%s: Access point, Station, Car, Host, Switch, Controller, then '
-         'click the grid. Esc goes back to Select. %s keeps settings you '
-         'reuse.' % (k('Insert &gt; Devices'), k('Device presets'))),
-        ('link', 'Connect devices',
-         '%s (L), then drag from one device to another: a cable between '
-         'wired devices, a Wi-Fi association from a station to an AP. '
-         'Stations also join the nearest AP in range automatically.'
-         % k('Insert &gt; Link')),
-        ('select', 'Select, move, edit',
-         'Click a device to select it; drag to move (Shift: height), or drag '
-         'an axis arrow to move along X, Y or Z only. Ctrl+arrows move 1 m. '
-         'Double-click (or I) opens the %s.' % k('Inspector')),
-        ('wifi', 'Set the range',
-         'Drag the diamond on a selected device\'s range circle, or type the '
-         'range on the %s tab.' % k('Home')),
-        ('auto', 'Auto-configure',
-         '%s fills in IPs, channels, SSID, controller and cables. %s makes '
-         'a test network.' % (k('Network &gt; Auto-configure...'),
-                              k('Random topology...'))),
-        ('check', 'Check the network',
-         '%s lists what would stop the simulation from working, before '
-         'you run it.' % k('Network &gt; Check network')),
-    ])]
-    s += [P('Walls and floor plans', 'h2')]
-    s += [howto([
-        ('wall', 'Draw walls on any level',
-         '%s: set %s (default 0) and %s, then %s (W) and drag a zone on the '
-         'ground. Walls snap to corners and edges. Their attenuation (dB) is '
-         'taken off every signal that crosses them, in the editor and in the '
-         'simulation.' % (k('Walls &gt; New walls'), k('base Z'),
-                          k('height'), k('Draw wall'))),
-        ('view3d', 'Shape a wall',
-         'Selected wall: squares set the length, the side dot the thickness, '
-         'the round handle rotates, the blue diamond (3D view) sets the '
-         'height. Shift+click several, Ctrl+G groups them.'),
-        ('picture', 'Floor plan under the network',
-         'P (or the %s tab) inserts a picture. Drag to move, corners to '
-         'scale, round handle to rotate; Crop, Flip, Grayscale, Invert and '
-         '"White to clear" adjust it.' % k('Picture')),
-    ])]
-    s += [P('Network settings and security', 'h2')]
-    s += [howto([
-        ('vlan', 'VLANs, DHCP, firewalls, authentication, routines',
-         '%s: named VLANs and subnets, DHCP servers, firewall rules, auth '
-         'services (internal EAP or FreeRADIUS) with accounts and access '
-         'rules, routines and day / night.' % k('Network &gt; Network '
-                                                 'settings...')),
-        ('shield', 'Per device: SSIDs, credentials, commands',
-         'Right-click a device, or %s: several SSIDs per AP with their '
-         'security (open, WPA2, WPA3, Enterprise) and VLAN, station '
-         'credentials, commands run at start.'
-         % k('Network &gt; Device settings...')),
-        ('route', 'Routines (moving stations)',
-         'Give a station waypoints and pauses; %s plans paths that never '
-         'cross walls.' % k('Plan around walls')),
-    ])]
-    s += [P('Look around, save, export', 'h2')]
-    s += [howto([
-        ('top', 'Top view, 3D view, fit',
-         'T top view, 3 3D view, F fit. Drag empty space to rotate, '
-         'right-drag to pan, wheel to zoom; the on-screen buttons do the '
-         'same.'),
-        ('eye', 'Less text when zoomed out',
-         '%s: auto (by zoom), all, names only, off. Labels never cover '
-         'each other; a note says how many were hidden.'
-         % k('View &gt; Labels')),
-        ('save', 'Save',
-         'Ctrl+S. Files go to <font name="Courier">src/top/data/</font> '
-         '(local, not in Git). Auto-save is on the Home tab.'),
-        ('export', 'Export a Python script',
-         'Ctrl+E (%s): a plain Mininet-WiFi script; it needs '
-         '<font name="Courier">custom_gui.py</font> next to it for the '
-         'viewer.' % k('Export .py')),
-        ('gpu', 'GPU preview',
-         '%s: GPU preview, an OpenGL window with the same camera.'
-         % k('Settings &gt; Window &amp; GPU &gt; 3D view')),
-    ])]
-    s += [P('Editor keys', 'h2')]
-    s += [keys([
-        ('Del / Esc', 'delete the selection / back to Select'),
-        ('I / D / P', 'Inspector / devices list / insert picture'),
-        ('L / W', 'Link tool / Wall tool'),
-        ('T / 3 / F', 'top view / 3D view / fit'),
-        ('Ctrl+D', 'duplicate (device, wall, picture)'),
-        ('Ctrl+G / Ctrl+Shift+G', 'group / ungroup walls'),
-        ('Ctrl+L', 'lock / unlock the selection'),
-        ('Ctrl+Z / Ctrl+Y', 'undo / redo'),
-        ('Ctrl+S / Ctrl+O / Ctrl+N', 'save / open / new'),
-        ('Ctrl+E', 'export a Python script'),
-        ('Ctrl+K / F1 / Ctrl+F1', 'search and requests / all controls / '
-                                  'collapse the ribbon'),
-    ])]
-    s.append(PageBreak())
+    s += [recipe('wifi', 'B. Several SSIDs on one access point',
+                 'Staff and guests on the same hardware, each SSID with its '
+                 'own security and VLAN.')]
+    s += steps([
+        'AP %s, tab %s: %s one row per network, e.g. %s (enterprise) and %s '
+        '(WPA3-Personal).' % (k('Device settings...'), k('SSIDs'), k('Add'),
+                              C('Corp-Staff'), C('Corp-Guest')),
+        'Give each SSID its %s (recipe C) so its clients land in their own '
+        'subnet. BSSID blank = automatic.' % k('VLAN (name)'),
+        'Do the same on every AP that should offer these networks: same '
+        'SSID names everywhere lets stations roam between APs.',
+    ])
 
-    # ----------------------------------------------------------- viewer --
-    s += [P('4. The simulator viewer', 'h1')]
-    s += [P('Opens with the simulation. It shows the running network in 3D, '
-            'live: associations, signal, traffic. Tabs: View, Show, Packets, '
-            'Tools, Settings.')]
-    s += [P('Watch and move', 'h2')]
-    s += [howto([
-        ('select', 'Move devices live',
-         'Drag a device: Mininet-WiFi moves it too (Shift: height). Drag an '
-         'unlocked wall: the simulation uses the new position.'),
-        ('tree', 'Details and devices list',
-         'Double-click a device for live details; right-click to go to it, '
-         'associate it, or open a terminal. D opens the devices list, '
-         '%s changes range, power, channel... for testing (not saved).'
-         % k('Tools &gt; Live config...')),
-        ('terminal', 'Mininet command line',
-         'C (or %s) opens the CLI terminal: e.g. '
-         '<font name="Courier">sta1 iw dev sta1-wlan0 link</font>, '
-         '<font name="Courier">pingall</font>.' % k('Tools &gt; CLI '
-                                                    'terminal')),
-        ('eye', 'Show or hide',
-         '%s: ranges, sphere, labels, links, walls, pictures, animation, '
-         'connected-devices badge. Keys: S sphere, A animation, W walls, P '
-         'pictures.' % k('Show')),
-        ('play', 'Live traffic',
-         '%s (K): packets as dots on links, rates on links, speed from real '
-         'time down to paused.' % k('Packets &gt; Show packets')),
-        ('gpu', 'GPU view',
-         '%s: the scene on the GPU; %s stops the CPU drawing meanwhile.'
-         % (k('Settings &gt; Window &amp; GPU &gt; GPU view'),
-            k('Pause canvas'))),
+    s += [recipe('vlan', 'C. VLANs and subnets',
+                 'Separate networks (staff, guest, servers) on the same '
+                 'switches and APs.')]
+    s += steps([
+        '%s, tab %s, %s, one row per VLAN:' % (k('Network &gt; Network '
+                                                 'settings...'),
+                                               k('VLANs'), k('Add')),
+    ])
+    s += [fields([
+        ('VLAN id (1-4094)', 'the 802.1Q tag, e.g. 10 for staff, 20 for '
+                             'guest'),
+        ('Name', 'what other settings refer to: %s, %s'
+         % (C('staff'), C('guest'))),
+        ('Subnet', 'e.g. %s' % C('192.168.10.0/24')),
+        ('Gateway', 'blank = first address (%s)' % C('192.168.10.1')),
+        ('Router (host name)', 'the host that routes between VLANs (recipe '
+                               'E), e.g. %s' % C('h1')),
+        ('DHCP server (name)', 'a server from the DHCP tab (recipe F); '
+                               'blank = static addresses'),
+        ('SSIDs', 'the SSIDs whose clients go in this VLAN, e.g. %s'
+         % C('Corp-Staff')),
+        ('Isolate clients', 'tick: clients of this VLAN cannot talk to each '
+                            'other (guest Wi-Fi)'),
     ])]
-    s += [P('Measure and test', 'h2')]
+    s += check(['sta1 ip -br -4 addr              # address in the VLAN subnet',
+                'sta1 ping -c 3 192.168.10.1      # its gateway'])
+
+    s += [recipe('link', 'D. Cables between VLANs: access and trunk ports',
+                 'Which VLANs each switch port carries.')]
+    s += steps([
+        '%s (L), drag from the switch to a host, AP or switch. A window asks '
+        'for the port VLAN:' % k('Insert &gt; Link'),
+        '%s: one VLAN, untagged on the device (a host in the staff VLAN). '
+        '%s: several tagged VLANs (switch to switch, switch to an AP with '
+        'several SSIDs). %s creates one on the spot; Cancel = untagged.'
+        % (k('access'), k('trunk'), k('New VLAN / subnet...')),
+        'To change it later: delete the cable and draw it again.',
+    ])
+
+    s += [recipe('route', 'E. A router between VLANs',
+                 'Staff reaches servers in another VLAN; the router is a '
+                 'host.')]
+    s += steps([
+        'Place a %s (e.g. %s) and cable it to the switch as a %s port with '
+        'every VLAN it routes.' % (k('Host'), C('h1'), k('trunk')),
+        'In each VLAN (recipe C) set %s = %s. The app gives %s one address '
+        'per VLAN, the gateway, and turns on forwarding.'
+        % (k('Router (host name)'), C('h1'), C('h1')),
+        'Stop traffic you do not want with a firewall on the router (recipe '
+        'G).',
+    ])
+    s += check(['h1 ip -br addr                   # one sub-interface per VLAN',
+                'sta1 ping -c 3 192.168.20.1      # another VLAN, through h1'])
+
+    s += [recipe('heat', 'F. DHCP servers',
+                 'Addresses handed out automatically, per VLAN.')]
+    s += steps([
+        '%s, tab %s, %s:' % (k('Network settings...'), k('DHCP'), k('Add')),
+    ])
+    s += [fields([
+        ('Name', 'e.g. %s; the VLAN\'s %s field points to it'
+         % (C('dhcp-staff'), k('DHCP server'))),
+        ('Software', '%s (default), %s, %s, %s'
+         % (C('dnsmasq'), C('udhcpd'), C('kea'), C('isc-dhcpd'))),
+        ('Runs on (host)', 'the host that serves it, often the router %s'
+         % C('h1')),
+        ('VLAN (name)', 'the VLAN it serves; blank = the untagged network'),
+        ('Range (first, last)', 'e.g. %s, %s' % (C('192.168.10.100'),
+                                                 C('192.168.10.199'))),
+        ('Lease (s)', 'e.g. 3600 (staff), 1800 (guest)'),
+        ('Gateway / DNS servers', 'blank gateway = the VLAN gateway'),
+        ('Static leases', 'one per line: %s' % C('MAC = IP')),
+    ])]
+    s += check(['sta1 ip -br -4 addr              # an address from the range'])
+
+    s += [recipe('shield', 'G. Firewalls, banned IPs and whitelists',
+                 'iptables rules on any host (usually the router).')]
+    s += steps([
+        '%s, tab %s, %s:' % (k('Network settings...'), k('Firewalls'),
+                             k('Add')),
+    ])
+    s += [fields([
+        ('Device', 'the host that filters, e.g. %s' % C('h1')),
+        ('Default policy', '%s or %s (what happens when no rule matches)'
+         % (C('accept'), C('drop'))),
+        ('Rules (first match wins)', 'each rule: %s (accept, drop, reject), '
+         '%s and %s (CIDR, node name, %s or %s), %s (any, tcp, udp, icmp), '
+         '%s (%s, %s, blank = any), comment'
+         % (k('Action'), k('Source'), k('Destination'), C('vlan:&lt;name&gt;'),
+            C('any'), k('Protocol'), k('Port(s)'), C('53'), C('1000-2000'))),
+        ('Banned IPs / CIDRs', 'always dropped'),
+        ('Allowed only (whitelist)', 'not empty = everything else is '
+                                     'dropped'),
+    ])]
+    s += [P('Example: %s, source %s, destination %s: guests never reach '
+            'staff. Live, %s / %s (viewer add-ons or the API) change the '
+            'lists without restarting.' % (C('drop'), C('vlan:guest'),
+                                           C('vlan:staff'), C('ban_ip'),
+                                           C('allow_ip')), 'body')]
+    s += check(['h1 iptables -S WIM-FW             # the rules applied',
+                'sta3 ping -c 3 192.168.10.100    # guest to staff: refused'])
+
+    s += [recipe('lock', 'H. WPA2 / WPA3-Enterprise (internal EAP)',
+                 'A login per person (802.1X): the AP checks it with its own '
+                 'EAP server.')]
+    s += steps([
+        '%s, tab %s, %s: Name %s, Service %s, Account database %s (local, '
+        'not in Git).' % (k('Network settings...'), k('Auth services'),
+                          k('Add'), C('corp'), C('internal'),
+                          C('auth/auth.json')),
+        'Tab %s: add accounts (Identity %s, Password, attributes such as '
+        '%s, %s). Add an access rule that allows them (recipe J).'
+        % (k('Accounts'), C('alice@corp.test'), C('level = 3'),
+           C('department = sales')),
+        'Each AP, tab %s: Security %s or %s, Auth service %s, EAP method %s '
+        '(or %s, %s).' % (k('SSIDs'), C('wpa2-enterprise'),
+                          C('wpa3-enterprise'), C('corp'), C('peap'),
+                          C('ttls'), C('tls')),
+        'Each station, tab %s: SSID, Identity and Password of its account.'
+        % k('Credentials'),
+        '%s checks that every enterprise SSID has an auth service.'
+        % k('Check'),
+    ])
+    s += check(['sta1 iw dev sta1-wlan0 link      # connected = login accepted',
+                'sta1 ip -br -4 addr'])
+
+    s += [recipe('settings', 'I. Enterprise with FreeRADIUS',
+                 'The same logins checked by a RADIUS server on a host, as '
+                 'in a real company.')]
+    s += steps([
+        'Install FreeRADIUS on the machine (%s does).' % C('install_deps.sh'),
+        'Tab %s: Service %s, %s = the host that runs it (e.g. %s), '
+        'Account database as in recipe H.' % (k('Auth services'),
+                                              C('freeradius'),
+                                              k('RADIUS host'), C('h1')),
+        '%s: the name of an environment variable (default %s) holding the '
+        'shared secret. Set it before Simulate; if it is not set, a random '
+        'secret is made for the run. The secret itself is never saved.'
+        % (k('Secret env variable'), C('RADIUS_SECRET')),
+        'SSIDs and stations exactly as in recipe H. Each login is decided '
+        'by the account database at that moment: change an account and %s '
+        '(API) applies it without restarting.' % C('auth_reload()'),
+    ])
+    s += check(['sta1 iw dev sta1-wlan0 link',
+                'sudo python3 tests/checks/run_all.py    # EAP + RADIUS '
+                'accept / refuse'])
+
+    s += [recipe('tree', 'J. Accounts and access rules (VLAN by user)',
+                 'Who may use which SSID, and which VLAN they land in.')]
+    s += steps([
+        'Tab %s, %s: the first rule that matches decides.'
+        % (k('Accounts'), k('Access rules')),
+    ])
+    s += [fields([
+        ('Name', 'e.g. %s' % C('managers')),
+        ('All of', 'one condition per line, all must hold: %s'
+         % C('level &gt;= 3')),
+        ('Any of', 'at least one must hold'),
+        ('SSIDs', 'where the rule applies, e.g. %s' % C('Corp-Staff')),
+        ('VLAN (name)', 'the VLAN the user is put in, e.g. %s'
+         % C('staff')),
+        ('Allow', 'untick for a rule that refuses'),
+    ])]
+    s += [P('Operators: %s. A missing attribute makes the condition false.'
+            % C('== != &gt; &gt;= &lt; &lt;= in not_in contains matches'),
+            'body')]
+
+    s += [recipe('wall', 'K. A guest network that cannot reach staff',
+                 'Recipes B, C, F and G together.')]
+    s += steps([
+        'VLAN %s (20, %s, DHCP %s, SSIDs %s, %s ticked).'
+        % (C('guest'), C('192.168.20.0/24'), C('dhcp-guest'),
+           C('Corp-Guest'), k('Isolate clients')),
+        'SSID %s on every AP: Security %s, a passphrase, VLAN %s.'
+        % (C('Corp-Guest'), C('wpa3-sae'), C('guest')),
+        'Firewall on the router: %s from %s to %s.'
+        % (C('drop'), C('vlan:guest'), C('vlan:staff')),
+    ])
+
+    s += [recipe('clock', 'L. Moving stations, roaming, day and night',
+                 'Realistic movement and time of day.')]
+    s += steps([
+        'Tab %s, %s: Station, Speed (m/s), Play (%s, %s, %s, %s, %s), '
+        'waypoints (X, Y, Z, pause, leave at). %s plans paths that never '
+        'cross walls.' % (k('Routines'), k('Add'), C('start'), C('after'),
+                          C('loop'), C('clock'), C('manual'),
+                          k('Plan around walls')),
+        'Tab %s: turn the clock on, set the start time and speed; routines '
+        'with Play = %s start at their time.' % (k('Day / night'),
+                                                C('clock')),
+        'Roaming: give the APs the same SSIDs (recipe B) and let a routine '
+        'walk a station between them; the viewer\'s %s times each hand-off.'
+        % k('Tools &gt; Roaming test'),
+    ])
+    s += [Spacer(1, 4 * mm)]
+
+    # ------------------------------------------------------ simulation --
+    s += [P('3. In the simulation', 'h1')]
     s += [howto([
         ('check', 'Measure all',
-         'Measures every station (association, signal, ping, TCP throughput) '
-         'and writes '
-         'a CSV to <font name="Courier">src/top/data/results/</font>, ready '
-         'for the AI classifier.'),
+         'Every station: association, signal, ping, TCP throughput, into a '
+         'CSV in %s (for the AI classifier).' % C('src/top/data/results/')),
         ('wall', 'Wall cost',
          'Signal of every station with the walls, then with every wall at 0 '
-         'dB: what the walls cost.'),
+         'dB.'),
         ('route', 'Roaming test',
-         'Walks a station towards another AP and back, and times each '
+         'Walks a station towards another AP and back; times each '
          'hand-off.'),
-        ('terminal', 'Output',
-         'Results of tools and add-ons appear in %s.' % k('Tools &gt; '
-                                                          'Output')),
-    ])]
-    s += [P('Viewer keys', 'h2')]
-    s += [keys([
-        ('drag / Shift+drag a device', 'move it / change its height'),
-        ('double-click / right-click', 'live details / device menu'),
-        ('D / C', 'devices list / CLI terminal'),
-        ('S / A / W / P / K', 'sphere / animation / walls / pictures / '
-                              'packets on or off'),
-        ('arrows, + / -, Home', 'pan, zoom, fit (Shift+arrows: rotate and '
-                                'tilt)'),
-        ('Ctrl+K / F1', 'search and requests / all controls'),
-    ])]
-    s.append(PageBreak())
-
-    # ---------------------------------------------------------- add-ons --
-    s += [P('5. Your own intelligence: add-ons and the API', 'h1')]
-    s += [P('The app builds and runs the network; what it does intelligently '
-            'is up to you. An add-on is a Python file in '
-            '<font name="Courier">src/top/addons/</font> that the viewer '
-            'runs with the simulator API.')]
-    s += [howto([
-        ('bolt', 'Make an add-on',
-         'Start a simulation, then %s, give a name: a template is written. '
-         'Edit it, %s, pick it, %s. %s ends an agent.'
-         % (k('Tools &gt; Add-ons &gt; New...'), k('Refresh'), k('Run'),
-            k('Stop'))),
-        ('clock', 'Once or as an agent',
-         '<font name="Courier">EVERY_S = 0</font> runs once; '
-         '<font name="Courier">EVERY_S = 10</font> runs again every 10 '
-         'seconds (load balancing, channel planning...).'),
-        ('heat', 'Heatmaps',
-         '<font name="Courier">sim.heatmap_load(data)</font> shows a map in '
-         'the viewer; <font name="Courier">heatmap_enable</font> / '
-         '<font name="Courier">heatmap_clear</font> show, hide or remove '
-         'it.'),
-        ('lock', 'From another program (id and key)',
-         'The viewer shows the simulation id and key. Outside programs '
-         'connect with them; inside an add-on no key is needed.'),
+        ('select', 'Move devices live',
+         'Drag a device: Mininet-WiFi moves it too. Double-click: live '
+         'details; right-click: associate, terminal.'),
+        ('bolt', 'Your own logic (add-ons)',
+         '%s writes a script in %s that gets the simulator API: change '
+         'channels and bands, move stations, %s / %s, %s, %s. Run it once or '
+         'every %s seconds.' % (k('Tools &gt; Add-ons &gt; New...'),
+                                C('src/top/addons/'), C('ban_ip'),
+                                C('allow_ip'), C('auth_reload'),
+                                C('heatmap_load'), C('EVERY_S'))),
     ])]
     s += [Preformatted(
-        "NAME = 'Smart channels'\n"
-        "EVERY_S = 10                       # 0 = run once\n\n"
+        "NAME = 'Ban noisy guests'\n"
+        "EVERY_S = 10\n\n"
         "def run(sim, log):\n"
-        "    for ap in sim.devices()['aps']:\n"
-        "        m = dict((x['kind'], x['values'])\n"
-        "                 for x in sim.get_measures(ap, ['airtime']))\n"
-        "        if m['airtime']['busy_pct'] > 70:\n"
-        "            sim.set_band(ap, '5')\n"
-        "            log('%s moved to 5 GHz' % ap)", S['code'])]
-    s += [Preformatted(
-        "# from another program\n"
-        "from custom_gui import connect, list_simulations\n"
-        "print(list_simulations())\n"
-        "sim = connect('<id>', '<key>')\n"
-        "sim.set_position(station='sta1', x=20, y=15)", S['code'])]
-    s += [P('What the API can do', 'h2')]
+        "    for ip in suspicious(sim):          # your detection\n"
+        "        sim.ban_ip(device='h1', ip=ip)\n"
+        "        log('banned %s' % ip)", S['code'])]
+    s.append(PageBreak())
+    s += [P('4. Keys', 'h1')]
     s += [keys([
-        ('Devices', 'devices(), get_stats(device)'),
-        ('Measures', 'get_measures(device, kinds): rssi, association, '
-                     'bitrate, ping, packet_loss, throughput, jitter, '
-                     'clients, channel, noise, airtime, flows, routes, '
-                     'firewall, dhcp_leases...'),
-        ('Movement', 'get_position, set_position, take_control, '
-                     'release_control, create_routine, start_routine, '
-                     'stop_routine'),
-        ('Radio', 'set_channel(ap, n), set_band(ap, "2.4" / "5"), '
-                  'force_connect(sta, ap), force_disconnect(sta)'),
-        ('Security', 'ban_ip, allow_ip, get_ip_list, auth_reload()'),
-        ('Display', 'heatmap_load(data), heatmap_enable, heatmap_clear'),
-        ('Clock', 'get_clock(), set_clock("08:00")'),
-        ('Shell', 'run_commands(device, ["iw dev ..."])'),
-    ], widths=(26 * mm, None))]
-
-    # --------------------------------------------------------------- AI --
-    s += [P('6. AI tools', 'h1')]
-    s += [howto([
-        ('heat', 'Plan the Wi-Fi',
-         '<font name="Courier">python3 src/ai/planner.py report '
-         'topology.json</font>: signal model (walls included), heatmaps, a '
-         'better AP layout and a channel plan.'),
-        ('random', 'Learn from measures',
-         '<font name="Courier">python3 src/ai/main.py data/results/'
-         '&lt;measurements&gt;.csv</font> trains the poor-service classifier '
-         '(random forest; scikit-learn when installed) on what %s wrote.'
-         % k('Measure all')),
-    ])]
-
-    # ----------------------------------------------------------- common --
-    s += [P('7. Settings shared by the apps', 'h1')]
-    s += [howto([
-        ('settings', 'Theme and size',
-         '%s: dark mode (or type "dark mode" in Ctrl+K). %s for the UI '
-         'scale.' % (k('View &gt; Theme'), k('Settings'))),
-        ('play', 'Smooth or instant',
-         '%s: animations smooth or instant (shared by the editor and the '
-         'viewer); %s turns the guide strip on or off.'
-         % (k('Settings &gt; Motion'), k('Next-step guide'))),
-        ('maximize', 'Title bar',
-         '%s: title bar custom (VS Code style, square corners) or system '
-         '(after a restart).' % k('Settings &gt; Window &amp; GPU')),
-        ('fit', 'Navigation',
-         '%s: mouse or touchpad, on-screen buttons; the camera can be '
-         'remembered in the topology file.' % k('Settings &gt; Navigation')),
-    ])]
-    s += [P('8. When something goes wrong', 'h1')]
+        ('Editor', 'L link, W wall, I inspector, D devices, P picture, Del '
+                   'delete, Esc select; T top, 3 3D, F fit; Ctrl+S save, '
+                   'Ctrl+Z / Ctrl+Y undo / redo, Ctrl+E export, Ctrl+K '
+                   'search and requests ("add 3 stations", "connect sta1 to '
+                   'ap2"), F1 all controls'),
+        ('Viewer', 'D devices, C command line, S sphere, A animation, W '
+                   'walls, P pictures, K packets; arrows / + / - / Home '
+                   'navigate; Ctrl+K, F1'),
+    ], widths=(20 * mm, None))]
+    s += [P('5. When something goes wrong', 'h1')]
     s += [keys([
-        ('The launcher says something is missing', 'Run System check (F1) '
-         'and apply the fix it shows, or run ./install_deps.sh again.'),
-        ('A simulation crashed or is stuck', 'Launcher: Clean up now. Then '
-         'Start NetworkManager again if the network is gone.'),
-        ('A station does not connect', 'Editor: Check network. In the '
-         'viewer CLI: sta1 iw dev sta1-wlan0 link, and look at the AP '
-         'range and walls in between.'),
-        ('GPU view not available', 'Install the OpenGL packages '
-         '(install_deps.sh does); glxinfo -B shows the renderer. The canvas '
-         'keeps working without it.'),
-        ('Custom title bar looks wrong on Linux', 'Settings &gt; Window '
-         '&amp; GPU &gt; title bar: System.'),
-    ], widths=(58 * mm, None))]
-    s += [Spacer(1, 6 * mm),
-          P('Live checks: <font name="Courier">sudo python3 '
-            'tests/live_network_smoke.py</font> and <font name="Courier">sudo'
-            ' python3 tests/checks/run_all.py</font> test interfaces, '
-            'association, pings, WPA3-SAE and Enterprise logins on a real '
-            'Mininet-WiFi machine.', 'small')]
+        ('Station does not connect', 'Check: same SSID and security on AP '
+         'and station, passphrase, account and access rule (enterprise), '
+         'AP range, walls in between: %s.' % C('sta1 iw dev sta1-wlan0 '
+                                               'link')),
+        ('No address', 'The VLAN names a DHCP server, the server runs on a '
+         'host cabled with that VLAN (trunk), the range is in the subnet.'),
+        ('Cannot reach another VLAN', 'Router set in both VLANs, router '
+         'cabled as trunk, firewall rules (%s).' % C('h1 iptables -S '
+                                                     'WIM-FW')),
+        ('Enterprise refuses everyone', 'An access rule must allow the '
+         'account on that SSID; first match decides; default refuses.'),
+        ('Simulation stuck', 'Launcher: Clean up now; System check (F1).'),
+    ], widths=(44 * mm, None))]
     return s
 
 
 def main():
     doc = SimpleDocTemplate(OUT, pagesize=A4, leftMargin=18 * mm,
-                            rightMargin=18 * mm, topMargin=18 * mm,
-                            bottomMargin=18 * mm,
+                            rightMargin=18 * mm, topMargin=16 * mm,
+                            bottomMargin=15 * mm,
                             title='Wi-Fi Intelligent Mininet - user guide',
                             author='Wi-Fi Intelligent Mininet')
     doc.build(story(), onFirstPage=on_page, onLaterPages=on_page)
