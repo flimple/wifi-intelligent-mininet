@@ -30,6 +30,16 @@ $APT install -y python3-tk python3-pil python3-pil.imagetk xterm \
     iperf3 tcpdump hostapd wpasupplicant freeradius dnsmasq-base \
     busybox-static python3-sklearn python3-joblib
 
+# GPU view (optional, Settings > Window & GPU): OpenGL through GLX on the
+# Mesa drivers (Intel / AMD / nouveau; NVIDIA's own driver works too) and
+# PyOpenGL from apt; pyopengltk (the Tk OpenGL frame) is not packaged by
+# Ubuntu, so pip puts it next to the apt packages. glxinfo (mesa-utils)
+# shows which GPU renders: glxinfo -B
+$APT install -y python3-opengl libgl1-mesa-dri libglx-mesa0 mesa-utils
+sudo pip3 install --ignore-installed --break-system-packages \
+    'pyopengltk>=0.0.4' 2>/dev/null || \
+    sudo pip3 install 'pyopengltk>=0.0.4'
+
 # DHCP servers a topology can choose (pre-simulation DHCP; Mininet cannot use
 # a router's built-in DHCP): dnsmasq (default, dnsmasq-base above), BusyBox
 # udhcpd (busybox-static above), Kea and ISC dhcpd.
