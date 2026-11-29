@@ -127,6 +127,22 @@ for svc in freeradius kea-dhcp4-server isc-dhcp-server; do
     sudo systemctl disable --now "$svc" 2>/dev/null || true
 done
 
+# AppArmor confines Kea and ISC dhcpd to their distribution paths (/etc/kea,
+# /var/lib/kea, /etc/dhcp, /var/lib/dhcp): started by a simulation on its own
+# files they stop at once. The simulator keeps those files in
+# /tmp/wim-config-* (one root-owned folder per simulation); allow that folder
+# only, through the profiles' local includes, and reload the profiles.
+for prof in usr.sbin.dhcpd usr.sbin.kea-dhcp4 usr.sbin.kea-lfc; do
+    [ -f "/etc/apparmor.d/$prof" ] || continue
+    local_file="/etc/apparmor.d/local/$prof"
+    if ! sudo grep -qs 'wifi-intelligent-mininet' "$local_file"; then
+        printf '%s\n' '# wifi-intelligent-mininet: simulation work folders' \
+            '/tmp/wim-config-*/ r,' '/tmp/wim-config-*/** rwk,' \
+            '/dev/null rw,' | sudo tee -a "$local_file" >/dev/null
+    fi
+    sudo apparmor_parser -r "/etc/apparmor.d/$prof" 2>/dev/null || true
+done
+
 # Mininet's Controller class runs a program called "controller".
 if [ ! -e /usr/bin/controller ]; then
     sudo ln -s /usr/bin/ovs-testcontroller /usr/bin/controller
@@ -160,5 +176,18 @@ sed -i -e 's/"numpy<2" //' \
        "$MN_DIR/util/install.sh"
 grep -n "pip install.*FlightRadarAPI" "$MN_DIR/util/install.sh"
 
-# -W Mininet-WiFi dependencies, -l wmediumd, -n Mininet-WiFi core
-sudo "$MN_DIR/util/install.sh" -Wln
+# -W Mininet-WiFi dependencies, -l wmediumd, -n Mininet-WiFi core.
+# The installer patches and builds hostapd, and a second run fails on its
+# own patches: run it once per Mininet-WiFi version (recorded in a stamp
+# file inside the ignored checkout). MININET_WIFI_REINSTALL=1 forces it.
+STAMP="$MN_DIR/.wim-installed"
+MN_HEAD="$(git -C "$MN_DIR" rev-parse HEAD)"
+if [ "${MININET_WIFI_REINSTALL:-}" != 1 ] && \
+        [ "$(cat "$STAMP" 2>/dev/null)" = "$MN_HEAD" ] && \
+        python3 -c 'import mn_wifi' 2>/dev/null; then
+    echo "Mininet-WiFi $MN_HEAD is installed: skipped" \
+         "(MININET_WIFI_REINSTALL=1 ./install_deps.sh to redo it)"
+else
+    sudo "$MN_DIR/util/install.sh" -Wln
+    echo "$MN_HEAD" > "$STAMP"
+fi

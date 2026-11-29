@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, cleanup_leftovers, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, cleanup_leftovers, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -8532,7 +8532,8 @@ def schema_problems(nd):
             _check(port, PortVlan, 'links[%d].x.vlan' % i, out)
     if out:
         return out
-    return out + name_problems(nd) + _reference_problems(nd, names)
+    return out + name_problems(nd) + _reference_problems(nd, names) + \
+        dhcp_device_conflicts(nd)
 
 
 def station_problems(nd):

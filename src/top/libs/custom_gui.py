@@ -4347,21 +4347,42 @@ def eap_user_file(db, ssid):
 UDHCPC_SCRIPT = """#!/bin/sh
 case "$1" in
   deconfig)
-    ip -4 addr flush dev "$interface"
+    ip -4 addr flush dev "$interface" scope global
     ip link set "$interface" up ;;
   bound|renew)
-    ip -4 addr flush dev "$interface"
+    ip -4 addr flush dev "$interface" scope global
     ip addr add "$ip/${mask:-24}" ${broadcast:+broadcast "$broadcast"} \\
         dev "$interface"
-    if [ -n "$router" ]; then
-      ip route del default dev "$interface" 2>/dev/null
-      for r in $router; do
-        ip route add default via "$r" dev "$interface" && break
-      done
-    fi ;;
+    [ -n "$router" ] && ip -4 route replace default \\
+        via "${router%% *}" dev "$interface"
+    echo "lease $ip/${mask:-24} router ${router:-none}" ;;
 esac
 exit 0
 """
+DHCP_SETTLE_S = 1.0              # a server that cannot start dies by then
+WHOLE_DEVICE_DHCP = ('kea', 'isc-dhcpd')   # bind UDP 67 on every address
+
+
+def dhcp_device_conflicts(nd):
+    """Problems of DHCP servers sharing one device: Kea and ISC dhcpd hold
+    UDP port 67 for the whole device, so beside another server only one of
+    them answers (dnsmasq and udhcpd bind per interface and can share)."""
+    by_node, out = {}, []
+    for d in nd.get('dhcp') or []:
+        by_node.setdefault(d.get('node'), []).append(d)
+    for name, ds in sorted(by_node.items(), key=lambda kv: str(kv[0])):
+        greedy = sorted(set(d.get('software') for d in ds
+                            if d.get('software') in WHOLE_DEVICE_DHCP))
+        if greedy and len(ds) > 1:
+            out.append(
+                'DHCP %s run on the same device %s; %s hold%s UDP port 67 '
+                'for the whole device, so only one of them can answer: put '
+                'each on its own device' % (
+                    ' and '.join('%s (%s)' % (d.get('name'),
+                                              d.get('software') or 'dnsmasq')
+                                 for d in ds), name, ' and '.join(greedy),
+                    's' if len(greedy) == 1 else ''))
+    return out
 
 
 def ssid_records(nd):
@@ -4702,9 +4723,15 @@ def dhcp_setup(d, vlan, intf, work):
                              {'name': 'domain-name-servers',
                               'data': ', '.join(dns)}],
                          'reservations': [{'hw-address': m, 'ip-address': ip}
-                                          for m, ip in static.items()]}]}}
+                                          for m, ip in static.items()]}],
+            'loggers': [{'name': 'kea-dhcp4', 'severity': 'INFO',
+                         'output-options': [{'output': 'stdout'}]}]}}
         files[base + '.json'] = json.dumps(cfg, indent=2)
-        argv = ['kea-dhcp4', '-c', base + '.json']
+        # Kea 3 keeps lease, pid and lock files only in these directories;
+        # on Ubuntu AppArmor allows the work folder (install_deps.sh).
+        argv = ['env', 'KEA_DHCP_DATA_DIR=%s' % work,
+                'KEA_PIDFILE_DIR=%s' % work, 'KEA_LOCKFILE_DIR=%s' % work,
+                'kea-dhcp4', '-c', base + '.json']
     elif sw == 'isc-dhcpd':
         conf = ['authoritative;', 'default-lease-time %d;' % lease,
                 'max-lease-time %d;' % lease,
@@ -4717,7 +4744,7 @@ def dhcp_setup(d, vlan, intf, work):
                         'fixed-address %s; }' % (i, m, ip))
         files[base + '.conf'] = '\n'.join(conf) + '\n'
         files[base + '.leases'] = ''
-        argv = ['dhcpd', '-f', '-4', '-cf', base + '.conf', '-lf',
+        argv = ['dhcpd', '-d', '-4', '-cf', base + '.conf', '-lf',
                 base + '.leases', '-pf', base + '.pid', intf]
     else:
         raise ValueError('DHCP %s: unknown software %r' % (d.get('name'), sw))
@@ -4797,6 +4824,10 @@ class NetConfig(object):
         self._db_stamp = None
 
     # -- helpers
+    @staticmethod
+    def _sleep(s):
+        time.sleep(s)
+
     def say(self, msg):
         print('*** config: %s' % msg, flush=True)
 
@@ -4876,12 +4907,20 @@ class NetConfig(object):
     def stop(self):
         self._stop.set()
         for node, p in reversed(self.procs):
-            if p.poll() is None:
-                p.terminate()
-                try:
-                    p.wait(3)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+            # a refused signal (e.g. an AppArmor profile that only accepts
+            # signals from unconfined processes) must not stop the rest
+            try:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(3)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(3)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print('*** config: could not stop %s (pid %s): %s' % (
+                    ' '.join(map(str, getattr(p, 'args', [])[-3:])),
+                    getattr(p, 'pid', '?'), e), flush=True)
         for fn in reversed(self.cleanups):
             try:
                 fn()
@@ -5183,21 +5222,48 @@ class NetConfig(object):
 
     def apply_dhcp(self):
         vlans = vlan_by_name(self.nd)
+        for text in dhcp_device_conflicts(self.nd):
+            self.problem(text)
+        started = []
         for d in self.entries('dhcp'):
             node = self.node(d.get('node'))
             if node is None:
                 self.problem('DHCP %s: host %r does not exist'
                              % (d.get('name'), d.get('node')))
                 continue
-            vlan = vlans.get(d.get('vlan'))
+            # the server names its VLAN (dhcp.vlan) or the VLAN names its
+            # server (vlan.dhcp, what the editor saves): both count
+            vlan = vlans.get(d.get('vlan')) or next(
+                (v for v in vlans.values() if d.get('name') and
+                 v.get('dhcp') == d.get('name')), None)
             intf = self._dhcp_intf(node, vlan)
             argv, files = dhcp_setup(d, vlan, intf, self.work)
             for p, text in files.items():
                 self.write(p, text, 0o644)
-            self.spawn(node, argv, os.path.join(
-                self.work, 'dhcp-%s.log' % d.get('name')))
-            self.say('DHCP %s (%s) on %s %s' % (d.get('name'), argv[0],
+            log = os.path.join(self.work, 'dhcp-%s.log' % d.get('name'))
+            started.append((d, self.spawn(node, argv, log), log))
+            prog = next(a for a in argv if '=' not in a and a != 'env')
+            self.say('DHCP %s (%s) on %s %s' % (d.get('name'), prog,
                                                 node.name, intf))
+        if started:
+            self._sleep(DHCP_SETTLE_S)
+        for d, proc, log in started:       # a server that died says why
+            code = proc.poll()
+            if code is None:
+                continue
+            try:
+                with open(log, errors='replace') as fh:
+                    tail = fh.read().strip().splitlines()[-1:]
+            except OSError:
+                tail = []
+            hint = ''
+            if d.get('software') in WHOLE_DEVICE_DHCP:
+                hint = (' (on Ubuntu, AppArmor confines this server to its '
+                        'own folders: run ./install_deps.sh, which allows '
+                        "the simulator's /tmp/wim-config-* folders)")
+            self.problem('DHCP %s (%s) stopped at once with code %s: %s%s' % (
+                d.get('name'), d.get('software') or 'dnsmasq',
+                code, tail[0] if tail else 'no output', hint))
 
     def apply_firewalls(self):
         ips = self.ips()
