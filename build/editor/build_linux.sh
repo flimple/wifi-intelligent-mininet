@@ -9,7 +9,9 @@ OUT="${1:-$ROOT/src/top/libs}"
 VENV="$(mktemp -d)/nuitka-venv"
 trap 'rm -rf "$(dirname "$VENV")"' EXIT
 python3 -m venv "$VENV"
-"$VENV/bin/pip" install --quiet 'nuitka==4.4' pillow
+# shortcut: no Pillow in the binary (it tripled the size, 16 -> 68 MB); pictures
+# need it, so add 'pillow' here if the compiled editor must show floor plans.
+"$VENV/bin/pip" install --quiet 'nuitka==4.4'
 cd "$ROOT/src/top/libs"
 "$VENV/bin/python" -m nuitka --onefile --assume-yes-for-downloads \
   --enable-plugin=tk-inter --nofollow-import-to=mininet,mn_wifi \
