@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Compare 0 dB and 8 dB wall attenuation on one live wmediumd SNR link."""
 
+# Experiments live in src/top/experiments/; the shared code is in src/top/libs.
+import sys
+from pathlib import Path
+TOP = Path(__file__).resolve().parents[1]                  # src/top
+if str(TOP) not in sys.path:
+    sys.path.insert(1, str(TOP))
+
 import argparse
 from copy import deepcopy
 import json

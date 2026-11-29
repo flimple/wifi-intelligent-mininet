@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Run paired WPA-EAP and FT-EAP comparisons in the enterprise office."""
 
+# Experiments live in src/top/experiments/; the shared code is in src/top/libs.
+import sys
+from pathlib import Path
+TOP = Path(__file__).resolve().parents[1]                  # src/top
+if str(TOP) not in sys.path:
+    sys.path.insert(1, str(TOP))
+
 import argparse
 import csv
 import os
@@ -10,7 +17,7 @@ from statistics import median
 import subprocess
 import sys
 
-from libs.fsutil import match_owner
+from libs.fsutil import makedirs_owned, match_owner
 
 
 METHODS = ('wpa-eap', 'ft')
@@ -57,12 +64,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pairs', type=int, default=5, help='pairs per scenario (default: 5)')
     parser.add_argument('--scenario', choices=SCENARIOS, help='run only one path')
-    parser.add_argument('--output', required=True, type=Path, help='new directory for CSV and logs')
+    parser.add_argument('--output', required=True, type=Path,
+                        help='new directory for CSV and logs; a bare name goes in data/results/')
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be at least 1')
     if os.geteuid() != 0:
         parser.error('run with sudo to start Mininet-WiFi')
+    if args.output.parent == Path('.') and not args.output.is_absolute():
+        args.output = TOP / 'data' / 'results' / args.output
+    makedirs_owned(str(args.output.parent))
     try:
         args.output.mkdir(mode=0o700)
     except OSError as exc:

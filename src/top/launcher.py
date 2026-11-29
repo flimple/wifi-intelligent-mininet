@@ -10,7 +10,7 @@ this file. Both programs are started with no arguments, exactly like
 
 Simulate
   - Hidden terminal (default, Options menu): the simulation runs in the
-    background. Its output goes to profile/simulation.log, and
+    background. Its output goes to data/logs/simulation.log, and
     Options > Simulation output shows it live and can send commands to the
     Mininet CLI. Close the viewer window (or type exit in its CLI terminal)
     and the simulation stops by itself.
@@ -41,7 +41,8 @@ COMPILED = '__compiled__' in globals() or getattr(sys, 'frozen', False)
 HERE = os.path.dirname(os.path.realpath(sys.argv[0] if COMPILED else __file__))
 PROFILE = os.path.join(HERE, 'profile')
 INI = os.path.join(PROFILE, 'launcher.ini')
-LOG = os.path.join(PROFILE, 'simulation.log')
+LOGS = os.path.join(HERE, 'data', 'logs')      # local, never committed
+LOG = os.path.join(LOGS, 'simulation.log')
 
 PREFERRED_TERMINAL = ('xterm', 'uxterm', 'konsole', 'xfce4-terminal', 'ptyxis',
                       'gnome-terminal', 'x-terminal-emulator', 'kgx',
@@ -78,7 +79,7 @@ def match_owner(path):
     try:
         sys.path.insert(0, os.path.join(HERE, 'libs'))
         from fsutil import match_owner as mo
-        mo(path, like=path)
+        mo(path, like=HERE)              # the owner of the project folder
     except Exception:
         pass
 
@@ -572,10 +573,13 @@ class Launcher(object):
 
     def run_hidden(self, cmd, full, name):
         """No terminal window: the Mininet CLI reads from a pipe we keep,
-        its output goes to profile/simulation.log."""
+        its output goes to data/logs/simulation.log."""
         import subprocess
         import time
-        os.makedirs(PROFILE, exist_ok=True)
+        for d in (os.path.join(HERE, 'data'), LOGS):
+            if not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
+                match_owner(d)
         log = open(LOG, 'a')
         match_owner(LOG)
         log.write('\n*** %s  %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -871,7 +875,7 @@ class SystemCheck(object):
 
 
 class OutputWindow(object):
-    """What the hidden simulation prints (profile/simulation.log), live,
+    """What the hidden simulation prints (data/logs/simulation.log), live,
     with a line to type Mininet CLI commands."""
 
     def __init__(self, app):
