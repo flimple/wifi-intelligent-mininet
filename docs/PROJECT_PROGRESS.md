@@ -40,13 +40,13 @@ From the repository root, with Mininet-WiFi and `iperf3` available, run:
 
 ```bash
 sudo python3 src/top/check_wall_effect.py
-sudo python3 src/top/collect_wifi.py --sweep --wall-snr --output data/results/my_wall_sweep.csv
-sudo python3 src/top/collect_wifi.py --stress --output data/results/my_stress.csv
-python3 src/ai/main.py data/results/office_stress.csv
+sudo python3 src/top/collect_wifi.py --sweep --wall-snr --output src/top/data/results/my_wall_sweep.csv
+sudo python3 src/top/collect_wifi.py --stress --output src/top/data/results/my_stress.csv
+python3 src/ai/main.py src/top/data/results/office_stress.csv
 sudo python3 src/top/check_enterprise.py --office
 ```
 
-The saved datasets are in `data/results/` (`office_stress.csv` is the classifier dataset above). The collector refuses to overwrite a file, so use a new filename when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
+The saved datasets are in `src/top/data/results/` (`office_stress.csv` is the classifier dataset above). The collector refuses to overwrite a file, so use a new filename when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
 The enterprise check requires FreeRADIUS 3.x, `dnsmasq`, and BusyBox with the `udhcpc` applet. Run the expanded office demo through the same entry point.
 
 ```bash
