@@ -51,6 +51,8 @@ def topology(json_file=TOPOLOGY_FILE, validate=None):
         if os.path.exists(json_file):
             net = json_topology(json_file, validate)
         else:
+            from libs.custom_edit import install_wifi_fixes
+            install_wifi_fixes()
             net = Mininet_wifi()
             default_topology_test(net)
             from libs.connectivity import validate_network

@@ -576,5 +576,35 @@ class LauncherTests(unittest.TestCase):
                             for w in levels))
 
 
+class ReliableConnectTests(unittest.TestCase):
+    def fake(self, link_outputs):
+        calls = []
+        outputs = iter(link_outputs)
+
+        def pexec(cmd):
+            calls.append(cmd)
+            if ' link' in cmd:
+                return (next(outputs, 'Not connected.'), '', 0)
+            return ('', '', 0)
+        intf = SimpleNamespace(name='sta1-wlan0', pexec=pexec, setConnected=Mock())
+        ap = SimpleNamespace(ssid='my lab', mac='02:00:00:00:03:00', freq=2.412)
+        return intf, ap, calls
+
+    def test_scans_connects_to_bssid_and_records_only_when_joined(self):
+        intf, ap, calls = self.fake(['Not connected.',
+                                     'Connected to 02:00:00:00:03:00 (on sta1-wlan0)'])
+        with patch.object(custom_edit.time, 'sleep'):
+            self.assertTrue(custom_edit._reliable_iw_connect(intf, ap))
+        self.assertIn('iw dev sta1-wlan0 scan freq 2412', calls)
+        self.assertIn("iw dev sta1-wlan0 connect 'my lab' 2412 02:00:00:00:03:00", calls)
+        intf.setConnected.assert_called_once_with(ap)
+
+    def test_failed_join_is_not_recorded_so_a_move_retries(self):
+        intf, ap, calls = self.fake([])
+        with patch.object(custom_edit.time, 'sleep'):
+            self.assertFalse(custom_edit._reliable_iw_connect(intf, ap, budget=0.05))
+        intf.setConnected.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

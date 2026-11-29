@@ -1392,6 +1392,59 @@ def _retry_wifi_association(net, links):
         print('[WARN] %s Wi-Fi startup retry: %s' % (station.name, error))
 
 
+def _reliable_iw_connect(intf, ap_intf, budget=4.0):
+    """Join an open AP the way the kernel needs it: scan its frequency,
+    connect to its BSSID, retry while the radio is busy, and only record the
+    association once `iw ... link` confirms it.
+
+    Mininet-WiFi's own iw_connect sends a bare `iw connect` (no scan, no
+    frequency), which fails silently in wmediumd interference mode, and then
+    records the station as associated anyway: a station that started out of
+    range never joined, however it was moved afterwards. Left unrecorded, the
+    next move (setPosition -> configLinks) simply tries again."""
+    import shlex
+    bssid = (ap_intf.mac or '').lower()
+    try:
+        freq = str(int(round(float(ap_intf.freq) * 1000)))
+    except (TypeError, ValueError):
+        freq = ''
+    name = intf.name
+
+    def run(cmd):
+        out = intf.pexec(cmd)
+        return out[0] if isinstance(out, tuple) else str(out)
+    deadline = time.monotonic() + budget
+    connect = 'iw dev %s connect %s %s %s' % (name, shlex.quote(ap_intf.ssid),
+                                               freq, bssid)
+    while time.monotonic() < deadline:
+        if freq:
+            run('iw dev %s scan freq %s' % (name, freq))
+        run(connect)
+        settle = min(deadline, time.monotonic() + 1.5)
+        while time.monotonic() < settle:
+            link = run('iw dev %s link' % name)
+            if bssid and bssid in link.lower():
+                intf.setConnected(ap_intf)
+                return True
+            time.sleep(0.15)
+    return False
+
+
+def install_wifi_fixes():
+    """Replace Mininet-WiFi's iw_connect with _reliable_iw_connect (once)."""
+    try:
+        from mn_wifi.link import IntfWireless
+    except ImportError:
+        return                        # no Mininet-WiFi (tests, editor only)
+    if getattr(IntfWireless.iw_connect, 'reliable', False):
+        return
+
+    def iw_connect(self, ap_intf):
+        _reliable_iw_connect(self, ap_intf)
+    iw_connect.reliable = True
+    IntfWireless.iw_connect = iw_connect
+
+
 def wait_for_controllers(controllers, timeout=5.0):
     """Wait until each started controller accepts connections. Switches and
     APs started before that fail their first attempt and Open vSwitch then
@@ -1475,6 +1528,7 @@ def build_network(nd, validate=None):
     # Always (re)apply, so walls of an earlier network in this process
     # never leak into this one.
     apply_walls(nd.get('walls') or [])
+    install_wifi_fixes()
     if nd.get('walls') and nw.get('wmediumd') and nw.get('interference'):
         from mininet.log import info
         info('*** Note: wmediumd interference mode computes signals '
