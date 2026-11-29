@@ -245,6 +245,25 @@ server wim-inner {
 ''' % RADIUS_NET[1]}
 
 
+DHCP_SETTLE_S = 1.0              # a server that cannot start dies by then
+UDHCPC_SCRIPT = """#!/bin/sh
+# udhcpc hook (runs in the station's namespace; host DNS untouched)
+case "$1" in
+    deconfig)
+        ip -4 addr flush dev "$interface" scope global
+        ;;
+    bound|renew)
+        ip -4 addr flush dev "$interface" scope global
+        ip -4 addr add "$ip/${mask:-24}" dev "$interface"
+        [ -n "$router" ] && ip -4 route replace default \\
+            via "${router%% *}" dev "$interface"
+        echo "lease $ip/${mask:-24} router ${router:-none}"
+        ;;
+esac
+exit 0
+"""
+
+
 # ========================================================= pure: VLANs ====
 def vlan_by_name(nd):
     return dict((v.get('name'), v) for v in nd.get('vlans') or [])
@@ -341,9 +360,15 @@ def dhcp_setup(d, vlan, intf, work):
                              {'name': 'domain-name-servers',
                               'data': ', '.join(dns)}],
                          'reservations': [{'hw-address': m, 'ip-address': ip}
-                                          for m, ip in static.items()]}]}}
+                                          for m, ip in static.items()]}],
+            'loggers': [{'name': 'kea-dhcp4', 'severity': 'INFO',
+                         'output-options': [{'output': 'stdout'}]}]}}
         files[base + '.json'] = json.dumps(cfg, indent=2)
-        argv = ['kea-dhcp4', '-c', base + '.json']
+        # Kea 3 keeps lease, pid and lock files only in these directories;
+        # AppArmor allows the work folder through install_deps.sh's override.
+        argv = ['env', 'KEA_DHCP_DATA_DIR=%s' % work,
+                'KEA_PIDFILE_DIR=%s' % work, 'KEA_LOCKFILE_DIR=%s' % work,
+                'kea-dhcp4', '-c', base + '.json']
     elif sw == 'isc-dhcpd':
         conf = ['authoritative;', 'default-lease-time %d;' % lease,
                 'max-lease-time %d;' % lease,
@@ -356,7 +381,7 @@ def dhcp_setup(d, vlan, intf, work):
                         'fixed-address %s; }' % (i, m, ip))
         files[base + '.conf'] = '\n'.join(conf) + '\n'
         files[base + '.leases'] = ''
-        argv = ['dhcpd', '-f', '-4', '-cf', base + '.conf', '-lf',
+        argv = ['dhcpd', '-d', '-4', '-cf', base + '.conf', '-lf',
                 base + '.leases', '-pf', base + '.pid', intf]
     else:
         raise ValueError('DHCP %s: unknown software %r' % (d.get('name'), sw))
@@ -431,6 +456,10 @@ class NetConfig(object):
         self._db_stamp = None
 
     # -- helpers
+    @staticmethod
+    def _sleep(s):
+        time.sleep(s)
+
     def say(self, msg):
         print('*** config: %s' % msg, flush=True)
 
@@ -808,6 +837,7 @@ class NetConfig(object):
 
     def apply_dhcp(self):
         vlans = vlan_by_name(self.nd)
+        started = []
         for d in self.entries('dhcp'):
             node = self.node(d.get('node'))
             if node is None:
@@ -819,10 +849,30 @@ class NetConfig(object):
             argv, files = dhcp_setup(d, vlan, intf, self.work)
             for p, text in files.items():
                 self.write(p, text, 0o644)
-            self.spawn(node, argv, os.path.join(
-                self.work, 'dhcp-%s.log' % d.get('name')))
-            self.say('DHCP %s (%s) on %s %s' % (d.get('name'), argv[0],
+            log = os.path.join(self.work, 'dhcp-%s.log' % d.get('name'))
+            started.append((d, self.spawn(node, argv, log), log))
+            prog = next(a for a in argv if '=' not in a and a != 'env')
+            self.say('DHCP %s (%s) on %s %s' % (d.get('name'), prog,
                                                 node.name, intf))
+        if started:
+            self._sleep(DHCP_SETTLE_S)
+        for d, proc, log in started:       # a server that died says why
+            code = proc.poll()
+            if code is None:
+                continue
+            try:
+                with open(log, errors='replace') as fh:
+                    tail = fh.read().strip().splitlines()[-1:]
+            except OSError:
+                tail = []
+            hint = ''
+            if d.get('software') in ('kea', 'isc-dhcpd'):
+                hint = (' (AppArmor confines this server to its distribution '
+                        'paths: run ./install_deps.sh, which allows the '
+                        "simulator's /tmp/wim-config-* folders)")
+            self.problem('DHCP %s (%s) stopped at once with code %s: %s%s' % (
+                d.get('name'), d.get('software') or 'dnsmasq',
+                code, tail[0] if tail else 'no output', hint))
 
     def apply_firewalls(self):
         ips = self.ips()
@@ -888,6 +938,7 @@ class NetConfig(object):
             if rec.get('vlan') in dhcp_vlans and not (
                     e.get('params') or {}).get('ip'):
                 self.spawn(sta, ['busybox', 'udhcpc', '-f', '-i', intf.name,
+                                 '-s', self._udhcpc_script(),
                                  '-x', 'hostname:%s' % e['name']],
                            os.path.join(self.work, 'udhcpc-%s.log'
                                         % e['name']))
@@ -896,6 +947,14 @@ class NetConfig(object):
                                              rec.get('security', 'open'),
                                              ', VLAN %s' % v['name'] if v
                                              else ''))
+
+    def _udhcpc_script(self):
+        """BusyBox udhcpc only configures what its script does, and Ubuntu
+        ships none: this one sets the address, prefix and default route."""
+        path = os.path.join(self.work, 'udhcpc.sh')
+        if not os.path.exists(path):
+            self.write(path, UDHCPC_SCRIPT, 0o755)
+        return path
 
     def apply_commands(self):
         for key in ('accessPoints', 'stations', 'cars', 'hosts', 'switches'):
