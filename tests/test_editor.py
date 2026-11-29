@@ -38,9 +38,9 @@ class EditorRoundTripTests(unittest.TestCase):
         self.assertFalse(back['network']['wmediumd'])
         self.assertFalse(back['network']['interference'])
 
-    def test_compiled_fallback_wall_source_matches_walls_py(self):
+    def test_compiled_fallback_wall_source_matches_the_library(self):
         import ast
-        src = (ROOT / 'src/top/libs/walls.py').read_text()
+        src = (ROOT / 'src/top/libs/custom_gui.py').read_text(encoding='utf-8')
         funcs = dict((n.name, ast.get_source_segment(src, n))
                      for n in ast.parse(src).body
                      if isinstance(n, ast.FunctionDef))
@@ -109,7 +109,8 @@ class EditorDataDirTests(unittest.TestCase):
                                      for n in names), names)
 
 
-from src.top.libs import editor_ui  # noqa: E402
+from src.top.libs import custom_edit as editor_ui  # noqa: E402
+from src.top.libs import custom_gui  # noqa: E402
 
 
 def extras_topology():
@@ -170,7 +171,7 @@ class EditorExtrasTests(unittest.TestCase):
         for fmt in ('normalized', 'custom'):
             with self.subTest(fmt=fmt):
                 back, _ = self.roundtrip(data, fmt)
-                for k in editor_ui.schema.TOP_LEVEL_KEYS:
+                for k in custom_gui.TOP_LEVEL_KEYS:
                     self.assertEqual(back[k], data[k], k)
                 self.assertEqual(back['accessPoints'][0]['x'],
                                  data['accessPoints'][0]['x'])
@@ -222,7 +223,7 @@ class EditorExtrasTests(unittest.TestCase):
         attrs = {'level': 3, 'admin': False, 'department': 'sales'}
         txt = editor_ui.to_text(am['attributes'], attrs)
         self.assertEqual(editor_ui.from_text(am['attributes'], txt), attrs)
-        lf = editor_ui.F('dns', 'DNS', 'list')
+        lf = editor_ui.UF('dns', 'DNS', 'list')
         self.assertEqual(editor_ui.from_text(lf, ' a, b ,'), ['a', 'b'])
 
     def test_port_vlan_prompt_rules_and_new_vlan(self):

@@ -78,7 +78,7 @@ def check_until_ready(label, check):
 
 def run_smoke(interference):
     sys.path.insert(0, str(ROOT / "src" / "top"))
-    from libs.connectivity import validate_network
+    from libs.custom_gui import validate_network
     from libs.custom_edit import build_network
 
     topology = {

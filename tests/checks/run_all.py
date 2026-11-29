@@ -111,8 +111,8 @@ def eap_net(ssid, ident, pw, wpa3=False):
 
 # ------------------------------------------------------------- checks ----
 def check_integrity(ctx):
-    import editor_ui
-    probs = editor_ui.schema_problems(ctx['nd'])
+    from custom_edit import schema_problems
+    probs = schema_problems(ctx['nd'])
     need(not probs, 'schema: ' + '; '.join(probs[:5]))
     net = ctx['net']
     for ap in net.aps:

@@ -8,8 +8,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from src.top.libs import authdb
-from src.top.libs.runtime import netconfig as nc
+from src.top.libs.custom_gui import authdb
+from src.top.libs import custom_gui as nc
 from tests.test_runtime_netops import FakeRuntime, Intf, Node, OVSAP, OVSSwitch
 
 

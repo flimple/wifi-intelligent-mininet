@@ -5,8 +5,8 @@ import os
 import tempfile
 import unittest
 
-from src.top.libs.runtime import heatmaps as hm
-from src.top.libs.simapi.errors import ApiError
+from src.top.libs import custom_gui as hm
+from src.top.libs.custom_gui import ApiError
 from tests.test_runtime_netops import build
 
 H = {'name': 'rssi', 'metric': 'rssi_dbm', 'vmin': -90, 'vmax': -30,

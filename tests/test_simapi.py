@@ -9,12 +9,14 @@ import time
 import unittest
 from types import SimpleNamespace
 
-from src.top.libs.contracts import simapi as contract
-from src.top.libs.runtime import NODE_LOCK, Runtime
-from src.top.libs.runtime.core import stop_at_walls
-from src.top.libs.simapi import client, registry, serve
-from src.top.libs.simapi.errors import ApiError
-from src.top.libs.simapi.server import SimServer
+from src.top.libs import custom_gui as contract
+from src.top.libs.custom_gui import NODE_LOCK, Runtime
+from src.top.libs.custom_gui import stop_at_walls
+from src.top.libs.custom_gui import serve
+from src.top.libs import custom_gui as client
+from src.top.libs import custom_gui as registry
+from src.top.libs.custom_gui import ApiError
+from src.top.libs.custom_gui import SimServer
 
 
 # --------------------------------------------------------------- fakes ----

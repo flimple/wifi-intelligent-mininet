@@ -25,14 +25,14 @@ Mininet-WiFi. It currently provides:
   first poor-service classifier (`src/ai/main.py`).
 
 Still planned, not implemented: a device database, day/night routines and
-SDN routing beyond a learning switch. The simulator API (`src/top/libs/simapi`)
-is in progress: a running simulation prints an id and a key, shows them in
+SDN routing beyond a learning switch. The simulator API (in
+`src/top/libs/custom_gui.py`): a running simulation prints an id and a key, shows them in
 the viewer's status line, and outside Python lists and controls it:
 
 ```python
-from src.top.libs.simapi import client
-print(client.list_simulations())
-sim = client.connect('<id>', '<key>')
+from src.top.libs.custom_gui import connect, list_simulations
+print(list_simulations())
+sim = connect('<id>', '<key>')
 sim.devices(); sim.set_position(station='sta1', x=20, y=15)
 ```
 
@@ -56,22 +56,16 @@ sim.devices(); sim.set_position(station='sta1', x=20, y=15)
         ├── mininet-launcher        # launcher.py compiled (Nuitka)
         ├── resources/              # topology.json, office_baseline.json, images
         └── libs
-            ├── custom_edit.py      # editor + file formats + build_network()
-            ├── custom_gui.py       # live viewer (WifiGUI)
-            ├── connectivity.py     # startup diagnostics
-            ├── walls.py            # wall geometry and attenuation (shared)
-            ├── ui_common.py        # themes, ribbon, device tree, icons, navigation,
-            │                       #   command palette, quality levels (shared)
-            ├── fsutil.py           # file writes that keep the user as owner
-            ├── contracts/          # interfaces shared by both devices (schema, simapi, authdb, routes)
-            ├── simapi/             # simulator as a library: registry, JSON-RPC server, client
-            ├── runtime/            # what the API does to the running network
-            ├── tools.py            # in-simulation tools (measure, wall cost, roaming) + add-on runner
-            ├── editor_ui.py        # editor windows: VLANs, SSIDs, security, DHCP, firewalls, routines, templates
-            ├── routes.py           # walls-aware paths for routines
-            ├── ui_kit.py           # design system: palette, title bar, motion, icons, guide, intents
-            ├── gl_view.py          # GPU (OpenGL) 3D view
-            └── miniedit            # custom_edit.py compiled (Nuitka)
+            ├── custom_gui.py       # the simulator library (compiled as a library):
+            │                       #   files, walls, routes, schema, auth database,
+            │                       #   connectivity checks, run time (measures, heatmaps,
+            │                       #   routines, VLANs / security / DHCP / firewalls),
+            │                       #   simulator API (server + client), design system,
+            │                       #   GPU view, tools + add-ons, live viewer (WifiGUI)
+            ├── custom_edit.py      # the editor (standalone): file formats,
+            │                       #   build_network(), editor windows, templates;
+            │                       #   imports everything else from custom_gui
+            └── miniedit            # custom_edit.py compiled (Nuitka, one file)
 ```
 
 ## 3. How the runner works
@@ -109,8 +103,7 @@ The editor can also export a stand-alone script (File > Export, or):
 python3 src/top/libs/custom_edit.py --export FILE.json out.py
 ```
 
-An exported script needs `custom_gui.py`, `walls.py`, `ui_common.py` and
-`fsutil.py` next to it for `--gui`.
+An exported script needs `custom_gui.py` next to it for `--gui`.
 
 ## 4. Topology files
 

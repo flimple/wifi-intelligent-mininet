@@ -15,7 +15,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src.top.libs import connectivity, custom_edit, fsutil, ui_common, walls
+from src.top.libs import custom_gui as connectivity
+from src.top.libs import custom_edit
+from src.top.libs import custom_gui as fsutil
+from src.top.libs import custom_gui as ui_common
+from src.top.libs import custom_gui as walls
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFICE = ROOT / 'src/top/resources/office_baseline.json'

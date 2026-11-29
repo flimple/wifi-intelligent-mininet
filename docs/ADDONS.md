@@ -30,9 +30,10 @@ def run(sim, log):
 ```
 
 `sim` is the simulator API, the same object an outside program gets from
-`src.top.libs.simapi.client.connect(id, key)`. So an add-on can also run as
+`src.top.libs.custom_gui.connect(id, key)`. So an add-on can also run as
 a separate program, on its own computer clock, without changes. Everything
-it can do is in `src/top/libs/contracts/simapi.py`:
+it can do is in `src/top/libs/custom_gui.py` (section "simulator API:
+formats and error codes"):
 
 | Area | Calls |
 |---|---|

@@ -45,6 +45,27 @@ class TopologyChoiceTests(unittest.TestCase):
         tracked_py = sorted(p.name for p in top.glob('*.py'))
         self.assertEqual(tracked_py, ['launcher.py', 'main.py'])
         self.assertEqual(list(top.glob('experiments/*.py')), [])
+        # libs/: the simulator library and the standalone editor, nothing else
+        libs = sorted(p.relative_to(top / 'libs').as_posix()
+                      for p in (top / 'libs').rglob('*.py'))
+        self.assertEqual(libs, ['custom_edit.py', 'custom_gui.py'])
+
+    def test_radius_program_runs_without_the_library(self):
+        import subprocess
+        import sys
+        from src.top.libs import custom_gui
+        with tempfile.TemporaryDirectory() as tmp:
+            prog = os.path.join(tmp, 'authdb.py')
+            with open(prog, 'w', encoding='utf-8') as fh:
+                fh.write(custom_gui.AUTHDB_PROGRAM)
+            db = os.path.join(tmp, 'auth.json')
+            custom_gui.authdb.open_db(db)       # empty database
+            r = subprocess.run([sys.executable, '-I', prog, 'radius-authorize',
+                                db, os.path.join(tmp, 'vlans.json')],
+                               input='', capture_output=True, text=True,
+                               timeout=30)
+            self.assertNotIn('Traceback', r.stderr)
+            self.assertNotIn('ModuleNotFoundError', r.stderr)
 
 
 if __name__ == '__main__':

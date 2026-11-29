@@ -6,9 +6,9 @@ import os
 import tempfile
 import unittest
 
-from src.top.libs.contracts import simapi as contract
-from src.top.libs.runtime import measures as M
-from src.top.libs.simapi.errors import ApiError
+from src.top.libs import custom_gui as contract
+from src.top.libs import custom_gui as M
+from src.top.libs.custom_gui import ApiError
 from tests.test_runtime_netops import Intf, build
 
 IW_LINK = '''Connected to {mac} (on sta1-wlan0)

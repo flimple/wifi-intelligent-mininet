@@ -9,10 +9,10 @@ import itertools
 
 _MACS = itertools.count(1)
 
-from src.top.libs.contracts import simapi as contract
-from src.top.libs.runtime import Runtime
-from src.top.libs.runtime import netops
-from src.top.libs.simapi.errors import ApiError
+from src.top.libs import custom_gui as contract
+from src.top.libs.custom_gui import Runtime
+from src.top.libs import custom_gui as netops
+from src.top.libs.custom_gui import ApiError
 
 
 class Intf(object):

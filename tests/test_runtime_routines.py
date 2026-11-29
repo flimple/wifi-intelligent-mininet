@@ -4,10 +4,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.top.libs.contracts import simapi as contract
-from src.top.libs.runtime import NODE_LOCK, Runtime
-from src.top.libs.runtime import routines as R
-from src.top.libs.simapi.errors import ApiError
+from src.top.libs import custom_gui as contract
+from src.top.libs.custom_gui import NODE_LOCK, Runtime
+from src.top.libs import custom_gui as R
+from src.top.libs.custom_gui import ApiError
 from tests.test_runtime_netops import build
 
 

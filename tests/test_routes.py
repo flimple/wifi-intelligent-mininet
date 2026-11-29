@@ -2,8 +2,8 @@
 import math
 import unittest
 
-from src.top.libs import routes
-from src.top.libs.walls import wall_crossed
+from src.top.libs import custom_gui as routes
+from src.top.libs.custom_gui import wall_crossed
 
 
 def wall(x, y, length, thickness=0.2, rotation=0, height=0):

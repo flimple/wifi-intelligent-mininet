@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest import mock
 
-from src.top.libs import tools
+from src.top.libs import custom_gui as tools
 
 
 class FakeSim(object):
@@ -98,9 +98,9 @@ class ToolTests(unittest.TestCase):
         sim = FakeSim()
         applied = []
         wall = {'name': 'w', 'loss': 8.0, 'material': 'brick'}
-        with mock.patch('src.top.libs.walls.active_walls',
+        with mock.patch('src.top.libs.custom_gui.active_walls',
                         lambda: [dict(wall)]), \
-                mock.patch('src.top.libs.walls.apply_walls',
+                mock.patch('src.top.libs.custom_gui.apply_walls',
                            lambda w: applied.append(w)), \
                 mock.patch.object(tools.time, 'sleep', lambda s: None):
             tools.walls(sim, self.log)

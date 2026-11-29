@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from src.top.libs import authdb
+from src.top.libs.custom_gui import authdb
 
 
 def sample(path):

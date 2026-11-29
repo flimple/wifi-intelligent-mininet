@@ -1,17 +1,13 @@
 import copy
-import importlib.util
-import pathlib
 import subprocess
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src.top.libs import connectivity, custom_edit
+from src.top.libs import custom_gui as connectivity
+from src.top.libs import custom_edit
 
-PATH = pathlib.Path(__file__).resolve().parents[1] / 'src/top/libs/connectivity.py'
-spec = importlib.util.spec_from_file_location('connectivity', PATH)
-c = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(c)
+c = connectivity
 
 
 class ConnectivityTests(unittest.TestCase):
@@ -115,7 +111,7 @@ class ConnectivityTests(unittest.TestCase):
         net = Mock()
         net.get.return_value = (station, ap)
         links = [{'type': 'wifi', 'node1': 'client', 'node2': 'radio'}]
-        with patch.object(connectivity, 'run_command', side_effect=[
+        with patch.object(custom_edit, 'run_command', side_effect=[
             'Not connected.', 'channel 1 (2412 MHz)',
             RuntimeError('command failed: Device or resource busy (-16)'),
             'Not connected.', '',

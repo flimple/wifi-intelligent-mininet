@@ -55,7 +55,7 @@ NM_TEXT = ('[keyfile]\nunmanaged-devices=driver:mac80211_hwsim;'
 
 sys.path.insert(0, os.path.join(HERE, 'libs'))
 try:                                     # one palette for every app
-    import ui_kit
+    import custom_gui as ui_kit
 except ImportError:                      # libs/ missing: plain Tk look
     ui_kit = None
 
@@ -91,7 +91,7 @@ def match_owner(path):
     """Files written as root go back to the user who ran sudo."""
     try:
         sys.path.insert(0, os.path.join(HERE, 'libs'))
-        from fsutil import match_owner as mo
+        from custom_gui import match_owner as mo
         mo(path, like=HERE)              # the owner of the project folder
     except Exception:
         pass
@@ -418,7 +418,7 @@ class Launcher(object):
         self.root.configure(bg=C['bg'])
         if ui_kit is not None:                 # same chrome as the apps
             try:
-                from ui_common import C as UC
+                from custom_gui import C as UC
             except ImportError:
                 UC = None
             if UC is not None:

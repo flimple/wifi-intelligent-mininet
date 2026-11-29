@@ -4,8 +4,9 @@ import math
 import unittest
 from types import SimpleNamespace
 
-from src.top.libs import gl_view, ui_kit
-from src.top.libs.ui_common import THEMES
+from src.top.libs import custom_gui as gl_view
+from src.top.libs import custom_gui as ui_kit
+from src.top.libs.custom_gui import THEMES
 
 
 class PaletteTests(unittest.TestCase):
@@ -159,7 +160,7 @@ class GLMathTests(unittest.TestCase):
 
 class LabelTests(unittest.TestCase):
     def test_detail_level_by_zoom_and_crowd(self):
-        from src.top.libs.ui_common import detail_level
+        from src.top.libs.custom_gui import detail_level
         self.assertEqual(detail_level('auto', 20, 5), 3)
         self.assertEqual(detail_level('auto', 8, 5), 2)
         self.assertEqual(detail_level('auto', 3, 5), 1)
@@ -170,7 +171,7 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(detail_level('off', 50, 1), 0)
 
     def test_declutter_keeps_the_important_label(self):
-        from src.top.libs.ui_common import Declutter, on_screen
+        from src.top.libs.custom_gui import Declutter, on_screen
         drawn = []
 
         class Cv(object):

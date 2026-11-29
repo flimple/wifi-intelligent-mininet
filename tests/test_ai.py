@@ -21,7 +21,7 @@ def _load(name):
 
 planner = _load('planner')
 forest = sys.modules.get('forest') or _load('forest')
-from src.top.libs import editor_ui  # noqa: E402
+from src.top.libs import custom_edit as editor_ui  # noqa: E402
 
 
 def topo(ap_xy=((5, 5), (15, 5)), channels=(1, 1), walls=()):
