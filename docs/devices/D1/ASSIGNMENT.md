@@ -44,7 +44,7 @@ finished when its acceptance passes and it is committed and pushed.
 | 2 | Restructure: experiment scripts → `src/top/experiments/` (path bootstrap so `libs` imports work), `main.py` default topology `src/top/data/topology.json` with fallback to `resources/topology.json`, launcher log → `data/logs/`, collector default output → `data/results/`; update `guide.md` and docs paths | check command → OK; `sudo python3 src/top/experiments/check_segmentation.py` → all PASS | | finished |
 | 3 | Network operations: `refresh_network`, `force_connect`, `force_disconnect`, ban/allow lists (iptables/ebtables in the device's namespace or OVS flows), `get_ip_list`, `run_commands`, `set_channel`, `set_band`; every change triggers refresh | `python3 -m unittest tests.test_runtime_netops` → OK; live demo in Notes | | finished |
 | 4 | Measurements: `get_measures` for every kind in `MEASURE_KINDS`, exact dict formats of the contract | `python3 -m unittest tests.test_runtime_measures` → OK; live: every kind returns its format for one device of each type | | finished |
-| 5 | Routines + clock: playback engine (`start`, `after`, `loop`, `clock`, `manual`), `stop_routine(None)` stops all, `take_control`, `create_routine` (uses `routes.plan_path`; straight-line stub until D2's module lands), day/night clock (viewer display, `get_clock`, `set_clock` stops traffic + routines, clock-bound routines restart); viewer: clicking a station draws its planned path | `python3 -m unittest tests.test_runtime_routines` → OK; live: a looped routine moves a station and stop_routine stops it | todo |
+| 5 | Routines + clock: playback engine (`start`, `after`, `loop`, `clock`, `manual`), `stop_routine(None)` stops all, `take_control`, `create_routine` (uses `routes.plan_path`; straight-line stub until D2's module lands), day/night clock (viewer display, `get_clock`, `set_clock` stops traffic + routines, clock-bound routines restart); viewer: clicking a station draws its planned path | `python3 -m unittest tests.test_runtime_routines` → OK; live: a looped routine moves a station and stop_routine stops it | | finished |
 | 6 | Network config at run time: VLANs (named, SSID → VLAN, per-SSID radios, trunk/access ports), firewalls (rules, default policy, banned/allowed), DHCP (dnsmasq, udhcpd, kea, isc-dhcpd inside the router/host namespace), preplanned commands | `python3 -m unittest tests.test_runtime_config` → OK; live: a two-VLAN topology gets leases from each of the four servers | todo |
 | 7 | Security: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused | todo |
 | 8 | Heatmaps: `heatmap_load` (dict, JSON, CSV, path), 2D gradient cloud and 3D spheres in the viewer as a static layer, `heatmap_enable` toggle (hidden = not drawn) | `python3 -m unittest tests.test_viewer` → OK; screenshot of a loaded heatmap | todo |
@@ -164,4 +164,37 @@ board branch, never mixed into device work.
   0.80 ms; ap1 noise -92 dBm, airtime 11.1 %, 12 flows; c0 connections
   ap1-ap4 + s1. dhcp_leases returned an empty list (no client asked yet);
   real leases are checked with task 6.
+
+### Task 5 — routines and clock (2026-11-29)
+
+- `src/top/libs/runtime/routines.py` (mixin of `Runtime`): `create_routine`
+  (one per station, replaces), `start_routine` / `stop_routine` (no
+  argument = all; `start_routine()` skips stations under `take_control`),
+  `get_routine` (path, progress, laps, next start), `take_control` /
+  `release_control`, `get_clock` / `set_clock`. Topology `routines` and
+  `daynight` sections are read at start.
+- Engine: one thread, 0.5 s ticks, per-routine cursor (leg, metres, waits
+  for `pause_s` and waypoint `at` clock times). Moves go through the shared
+  `NODE_LOCK`; a busy shell or a held lock skips the move and the station
+  catches up. Play modes start / after / loop / clock (+ `repeat_days`) /
+  manual. A refresh pauses routines and resumes them without a jump.
+- Paths: each leg through `routes.plan_path` when D2's module is installed
+  (it is on `device/D2`, so after the merge); straight legs until then
+  (`planner: "straight"`). No wall-free path → error.
+- Clock: simulated seconds = base + real seconds x speed (default 60);
+  phases from `day_from` / `night_from`; `set_clock` stops traffic and
+  every routine, then schedules the clock-bound ones from the new time; the
+  registry entry's `clock` is updated (every 5 s and on `set_clock`).
+  Measures carry the clock in `time`.
+- Viewer: second status line `Clock HH:MM:SS day N day|night (xS)`; a click
+  on a station selects it and draws its routine path (dashed arrow, waypoint
+  dots, state and progress label). A plain click no longer sends a move
+  (it used to yank a walking station back to where it was clicked).
+- Fixed on the way: `speed_mps=0` was silently replaced by the default.
+- Live (sudo, Xvfb, client as a normal user): a looped routine at 4 m/s
+  moved sta1 through 6 distinct positions in 6 s; `stop_routine()` →
+  `["sta1", "sta2", "sta3"]`, sta1 still 3 s later; clock 19:58 → `set_clock
+  07:59` → 08:01 two seconds later (x60), listed clock updated; a real
+  mouse click (XTest) on sta2 drew its path, the status panel showed the API
+  and clock lines.
 
