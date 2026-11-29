@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
 PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
+CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
 
 
 def connected_bssid(output):
@@ -229,9 +230,20 @@ class Validator:
                 name = entry['name']
                 try:
                     refs = self.command(['ovs-vsctl', '--timeout=1', 'get', 'Bridge', name, 'controller'])
-                    refs = refs.strip().strip('[]').replace('"', '').split(',')
-                    states = [self.command(['ovs-vsctl', '--timeout=1', 'get', 'Controller', r.strip(), 'is_connected']).strip() for r in refs if r.strip()]
+                    refs = [r.strip() for r in refs.strip().strip('[]').replace('"', '').split(',') if r.strip()]
                     expected = self.data.get('start', {}).get(name, [])
+
+                    def connection_states():
+                        return [self.command(['ovs-vsctl', '--timeout=1', 'get', 'Controller', r, 'is_connected']).strip() for r in refs]
+                    states = connection_states()
+                    # A controller that came up a moment after the bridge is
+                    # retried with backoff: give it a few seconds (within the
+                    # budget) before calling it a failure.
+                    settle = time.monotonic() + CONTROLLER_SETTLE
+                    while expected and states and not all(s == 'true' for s in states) \
+                            and time.monotonic() < min(settle, self.deadline - 1):
+                        time.sleep(0.5)
+                        states = connection_states()
                     if not states and not expected and entry.get('params', {}).get('failMode') == 'standalone':
                         self.report('SKIP', name + ' controller', 'standalone bridge has no controller')
                     else:

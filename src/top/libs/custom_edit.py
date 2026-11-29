@@ -1392,6 +1392,26 @@ def _retry_wifi_association(net, links):
         print('[WARN] %s Wi-Fi startup retry: %s' % (station.name, error))
 
 
+def wait_for_controllers(controllers, timeout=5.0):
+    """Wait until each started controller accepts connections. Switches and
+    APs started before that fail their first attempt and Open vSwitch then
+    backs off (1, 2, 4, 8 s...), so they stayed unconnected for ~15 s and the
+    startup diagnostics reported them as failed."""
+    import socket
+    deadline = time.monotonic() + timeout
+    for c in controllers:
+        port = getattr(c, 'port', None)
+        if not port:
+            continue
+        ip = getattr(c, 'ip', None) or '127.0.0.1'
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((ip, int(port)), timeout=0.5):
+                    break
+            except OSError:
+                time.sleep(0.1)
+
+
 def _record_wifi_association(radio, ap_radio):
     previous = radio.associatedTo
     if previous and previous is not ap_radio:
@@ -1488,6 +1508,7 @@ def build_network(nd, validate=None):
         net.build()
         for c in net.controllers:
             c.start()
+        wait_for_controllers(net.controllers)
         for name, cs in (nd.get('start') or {}).items():
             nodes[name].start([nodes[c] for c in cs])
         if not nw.get('wmediumd') or nw.get('interference'):

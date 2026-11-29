@@ -83,6 +83,14 @@ def match_owner(path):
         pass
 
 
+def clean_command():
+    """Mininet's own clean-up (mn -c) only removes switches, links and
+    namespaces; Mininet-WiFi's also stops hostapd / wmediumd and unloads
+    the simulated radios."""
+    return ('mn -c ; "%s" -c "from mn_wifi.clean import Cleanup; '
+            'Cleanup.cleanup_wifi()"' % python_exe())
+
+
 def is_root():
     return hasattr(os, 'geteuid') and os.geteuid() == 0
 
@@ -697,7 +705,7 @@ class Launcher(object):
         if is_root() and self.v_pause_nm.get():
             steps.append('systemctl stop NetworkManager wpa_supplicant')
         if is_root() and self.v_clean.get():
-            steps.append('mn -c')
+            steps.append(clean_command())
 
         def done(out=''):
             self.busy = False
@@ -708,7 +716,8 @@ class Launcher(object):
         if not steps:
             return done()
         self.busy = True
-        self.say('Preparing: %s...' % ' ; '.join(steps))
+        self.say('Preparing: %s...' % ', '.join(
+            'clean-up (mn -c)' if s == clean_command() else s for s in steps))
         self.run_bg(' ; '.join(s + ' >/dev/null 2>&1' for s in steps), done,
                     timeout=120)
 
@@ -736,7 +745,7 @@ class Launcher(object):
         if self.sim_running():
             return self.say('Stop the simulation first.', warn=True)
         self.say('Cleaning up Mininet (mn -c)...')
-        self.run_bg('mn -c', lambda out: self.say(
+        self.run_bg(clean_command(), lambda out: self.say(
             'Mininet cleaned up (leftover interfaces, switches and processes '
             'removed).'), timeout=120)
 
