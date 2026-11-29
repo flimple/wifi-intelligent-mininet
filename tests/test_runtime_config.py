@@ -143,6 +143,28 @@ class PureTests(unittest.TestCase):
         self.assertIn('copy_request_to_tunnel = yes', f['mods-enabled/eap'])
         self.assertIn('authdb_authorize', f['sites-enabled/wim'])
         self.assertIsNone(f['mods-enabled/mschap'])
+        # FreeRADIUS runs as freerad: start_radius hands it copies it can read
+        f = nc.freeradius_files('/r', '/w/db.json', '/v.json', 's', {
+            'ca': '/ca', 'cert': '/c', 'key': '/k'}, python='/p',
+            script='/w/authdb.py')
+        self.assertIn('program = "/p /w/authdb.py radius-authorize '
+                      '/w/db.json /v.json"', f['mods-enabled/authdb'])
+
+    def test_radius_db_copy_follows_the_database(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = os.path.join(d, 'auth.json'), os.path.join(d, 'copy')
+            with open(src, 'w') as fh:
+                fh.write('{"accounts": [1]}')
+            cfg = nc.NetConfig.__new__(nc.NetConfig)
+            cfg.problems = []
+            cfg._radius_db = (src, dst)
+            cfg._sync_radius_db(chown=False)
+            with open(src, 'w') as fh:
+                fh.write('{"accounts": [1, 2]}')
+            cfg._sync_radius_db(chown=False)
+            with open(dst) as fh:
+                self.assertEqual(fh.read(), '{"accounts": [1, 2]}')
+            self.assertEqual(oct(os.stat(dst).st_mode & 0o777), '0o640')
 
     def test_ports_and_router(self):
         self.assertEqual(nc.ovs_port_cmd('s1-eth1', {'mode': 'access',
@@ -267,7 +289,10 @@ class ApplyTests(unittest.TestCase):
         s1.intfs_ += [Intf(s1, 's1-eth1'), Intf(s1, 's1-eth2')]
         links = [SimpleNamespace(intf1=Intf(ap1, 'ap1-eth2'),
                                  intf2=s1.intfs_[0]),
-                 SimpleNamespace(intf1=s1.intfs_[1], intf2=r1.intfs_[0])]
+                 SimpleNamespace(intf1=s1.intfs_[1], intf2=r1.intfs_[0]),
+                 # Mininet-WiFi also lists Wi-Fi associations in net.links,
+                 # with interface names (str) instead of interface objects
+                 SimpleNamespace(intf1='sta1-wlan0', intf2='wifiAssociation')]
         self.stopped = []
         self.net = SimpleNamespace(aps=[ap1], stations=[sta1, sta2], cars=[],
                                    hosts=[h1, r1], switches=[s1],

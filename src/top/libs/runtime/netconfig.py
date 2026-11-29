@@ -174,11 +174,13 @@ def supplicant_conf(rec, cred, ctrl='/var/run/wpa_supplicant'):
 
 
 def freeradius_files(conf_dir, db_path, vlans_path, secret, certs,
-                     python=None):
+                     python=None, script=None):
     """{relative path: text} for a minimal FreeRADIUS 3 configuration:
-    PEAP / MSCHAPv2, every inner login decided by authdb.py (rlm_exec)."""
+    PEAP / MSCHAPv2, every inner login decided by authdb.py (rlm_exec).
+    script / db_path must be readable by the freerad user FreeRADIUS runs
+    as: start_radius passes copies inside the simulation's work folder."""
     py = python or sys.executable
-    script = os.path.join(LIBS, 'authdb.py')
+    script = script or os.path.join(LIBS, 'authdb.py')
 
     def ex(name, cmd, out):
         return ('exec %s {\n    wait = yes\n    program = "%s %s %s %s %s"\n'
@@ -498,8 +500,8 @@ class NetConfig(object):
                 step()
             except Exception as e:     # one broken section never kills the sim
                 self.problem('%s: %s' % (step.__name__, e))
-        if self.hostapd and any(self._internal_ssids(c[1])
-                                for c in self.hostapd.values()):
+        if self.radius_secret or (self.hostapd and any(
+                self._internal_ssids(c[1]) for c in self.hostapd.values())):
             self._watch = threading.Thread(target=self._watch_db,
                                            name='authdb-watch', daemon=True)
             self._watch.start()
@@ -639,10 +641,18 @@ class NetConfig(object):
             os.mkdir(os.path.join(conf, d))
         vlans = self.write(os.path.join(self.work, 'vlans.json'),
                            json.dumps(self.entries('vlans')), 0o644)
-        db = _authdb.resolve(auth.get('database'))
+        # FreeRADIUS runs its exec program as freerad, who cannot read a
+        # home folder (0750) or a root-only database: it gets copies in the
+        # work folder, and auth_reload() / the watcher keep the DB copy fresh.
+        script = os.path.join(self.work, 'authdb.py')
+        shutil.copyfile(os.path.join(LIBS, 'authdb.py'), script)
+        db = os.path.join(self.work, 'radius-auth.json')
+        self._radius_db = (_authdb.resolve(auth.get('database')), db)
+        self._sync_radius_db(chown=False)        # the walk below chowns it
         for rel, text in freeradius_files(conf, db, vlans,
                                           self.radius_secret,
-                                          self._certs()).items():
+                                          self._certs(),
+                                          script=script).items():
             p = os.path.join(conf, rel)
             if text is None:
                 os.symlink('../mods-available/%s' % os.path.basename(rel), p)
@@ -660,13 +670,36 @@ class NetConfig(object):
             os.chmod(self.work, 0o750)
         except (ImportError, KeyError):
             pass
-        self.spawn(host, ['freeradius', '-f', '-d', conf],
+        self.spawn(host, ['freeradius', '-f', '-l', 'stdout', '-d', conf],
                    os.path.join(self.work, 'radius.log'))
         self.say('FreeRADIUS on %s (%s)' % (host.name, RADIUS_NET[1]))
 
+    def _sync_radius_db(self, chown=True):
+        """Copy the auth DB next to FreeRADIUS (readable by freerad)."""
+        src, dst = getattr(self, '_radius_db', None) or (None, None)
+        if not src:
+            return
+        tmp = dst + '.tmp'
+        try:
+            shutil.copyfile(src, tmp)
+        except OSError as e:
+            self.problem('auth DB %s: %s' % (src, e))
+            return
+        os.chmod(tmp, 0o640)
+        if chown:
+            try:
+                import pwd
+                u = pwd.getpwnam('freerad')
+                os.chown(tmp, u.pw_uid, u.pw_gid)
+            except (ImportError, KeyError, OSError):
+                pass
+        os.replace(tmp, dst)
+
     def auth_reload(self):
         """Rewrite the internal-EAP user files from the auth DB and make
-        hostapd read them (SIGHUP). Returns the number of accounts."""
+        hostapd read them (SIGHUP); refresh FreeRADIUS's copy of the DB.
+        Returns the number of accounts."""
+        self._sync_radius_db()
         n = 0
         for ap, (conf, ssids, intf) in self.hostapd.items():
             internal = self._internal_ssids(ssids)
@@ -713,7 +746,10 @@ class NetConfig(object):
         by_pair = {}
         for l in getattr(self.net, 'links', None) or []:
             i1, i2 = getattr(l, 'intf1', None), getattr(l, 'intf2', None)
-            if i1 is None or i2 is None:
+            # Wi-Fi associations sit in net.links too, with interface names
+            # (str) instead of interface objects: only wired links count.
+            if getattr(i1, 'node', None) is None or \
+                    getattr(i2, 'node', None) is None:
                 continue
             key = (i1.node.name, i2.node.name)
             by_pair.setdefault(key, []).append((i1, i2))
