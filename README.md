@@ -4,7 +4,7 @@ An intelligent Wi-Fi project in a startup model environment that uses multiple p
 
 It is built on [Mininet-WiFi](https://github.com/intrig-unicamp/mininet-wifi): you **draw** a Wi-Fi network in an editor, **run** it as a real emulated network (real Linux network stacks, real `hostapd`, `wpa_supplicant`, DHCP and RADIUS), **watch** it live in a 3D viewer, and **measure** it.
 
-This README walks through the whole workflow, from installing to building an enterprise Wi-Fi with RADIUS. For how the code is organised, see [guide.md](guide.md); for writing scripts against a running simulation, see [docs/ADDONS.md](docs/ADDONS.md).
+This README walks through the whole workflow, from installing to building an enterprise Wi-Fi with RADIUS. For how the code is organised, see [guide.md](guide.md); for writing scripts against a running simulation, see [build/docs/ADDONS.md](build/docs/ADDONS.md).
 
 ---
 
@@ -25,7 +25,7 @@ This README walks through the whole workflow, from installing to building an ent
 13. [Rules the editor enforces](#13-rules-the-editor-enforces)
 14. [Troubleshooting](#14-troubleshooting)
 15. [Where files live](#15-where-files-live)
-16. [Tests](#16-tests)
+16. [Checking that it works](#16-checking-that-it-works)
 
 ---
 
@@ -272,7 +272,7 @@ The status line shows the simulation's **id and key** for the simulator API.
 
 * **Tools > Measure all** writes a CSV of every station (RSSI, throughput, latency, loss) to `src/top/data/results/`.
 * **Wall cost** shows what each wall costs in signal; **Roaming test** benchmarks roaming between APs.
-* **Add-ons**: **New...** writes a script template in `src/top/addons/`; edit it and **Run**. An add-on uses the simulator API to move stations, read every measure, change channels and bands, ban IPs, load heatmaps; with `EVERY_S` it keeps running as an agent. See [docs/ADDONS.md](docs/ADDONS.md).
+* **Add-ons**: **New...** writes a script template in `src/top/addons/`; edit it and **Run**. An add-on uses the simulator API to move stations, read every measure, change channels and bands, ban IPs, load heatmaps; with `EVERY_S` it keeps running as an agent. See [build/docs/ADDONS.md](build/docs/ADDONS.md).
 * **From outside**, with the id and key from the status line:
 
   ```python
@@ -390,16 +390,9 @@ Start with the log (`src/top/data/logs/simulation.log`): `PROBLEM:` lines name t
 
 Everything under `src/top/data/` is local: Git ignores it.
 
-## 16. Tests
+## 16. Checking that it works
 
-```sh
-python3 -m unittest discover -s tests        # unit tests, no root needed
-sudo python3 tests/live_network_smoke.py     # builds a small network and checks it end to end
-sudo python3 tests/live_network_smoke.py --interference
-sudo python3 tests/checks/run_all.py         # zero loss on allowed paths, WPA3-SAE, Enterprise accept / refuse
-```
-
-The smoke test builds a small topology through the application's own builder and checks interfaces, carrier, addresses, association, OVS ports, routes, ARP and pings in both directions, then the startup checks. A failed check exits with a nonzero status.
+Every simulation checks itself when it starts: interfaces, addresses, cables, associations, connected groups, pings between every pair, controllers and flow tables (the `[PASS]` / `[FAIL]` lines in `src/top/data/logs/simulation.log`, see [Step 5](#9-step-5-simulate)). Before running, the editor's **Check network** lists what will not work ([Step 4](#8-step-4-check-before-you-run)). Contributing: see [build/CONVENTIONS.md](build/CONVENTIONS.md).
 
 ## Built with
 

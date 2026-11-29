@@ -1,10 +1,9 @@
 # Wi-Fi Intelligent Mininet: Project Guide
 
 This guide explains what the repository does today, how its parts fit
-together, and the concepts needed to work with it. For results and the
-office demo, see [docs/PROJECT_PROGRESS.md](docs/PROJECT_PROGRESS.md); for
-step-by-step network checks, see
-[docs/MININET_WIFI_MANUAL_TESTING.md](docs/MININET_WIFI_MANUAL_TESTING.md).
+together, and the concepts needed to work with it. For the whole workflow,
+see [README.md](README.md); for step-by-step network checks, see
+[build/docs/MININET_WIFI_MANUAL_TESTING.md](build/docs/MININET_WIFI_MANUAL_TESTING.md).
 
 ## 1. What the project is
 
@@ -40,10 +39,10 @@ sim.devices(); sim.set_position(station='sta1', x=20, y=15)
 
 ```text
 .
-├── install_deps.sh                 # Ubuntu setup (packages + Mininet-WiFi)
+├── install_deps.sh                 # Ubuntu / Arch setup (packages + Mininet-WiFi)
 ├── README.md, guide.md
-├── docs/                           # progress, runbooks, design notes
-├── tests/                          # unit tests (no root) + live smoke test
+├── build/                          # editor build, docs (PDF guide, architecture,
+│                                   #   add-ons, runbooks), conventions, reports
 └── src
     ├── ai/main.py                  # poor-service classifier (scikit-learn)
     ├── wifi/sdn_controller.py      # Ryu OpenFlow 1.3 learning switch
@@ -152,18 +151,18 @@ measurement tools, the enterprise demo tools (hostapd, wpa_supplicant,
 FreeRADIUS, dnsmasq, BusyBox) and scikit-learn, then clones and installs
 Mininet-WiFi into `src/top/libs/mininet-wifi`. It can be run again safely.
 
-## 7. Tests
+## 7. Checking a change
 
-```bash
-python3 -m unittest discover -s tests            # no root, no Mininet needed
-sudo python3 tests/live_network_smoke.py         # needs a Mininet-WiFi host
-```
+Every simulation checks itself at start (the `[PASS]` / `[FAIL]` lines in
+`src/top/data/logs/simulation.log`), and the editor's Network > Check network
+lists what will not work. See the README, "Troubleshooting".
 
 ## 8. Current limitations
 
 - `mininet-launcher` and `libs/miniedit` are compiled from `launcher.py` and
   `custom_edit.py` for x86-64 Linux with Python 3.14. Rebuild them with
-  Nuitka after changing the sources (commands in docs/REVIEW_FIXES.md).
+  Nuitka after changing the sources (`build/editor/build_linux.sh` for the
+  editor).
   `launcher.py` was recreated from the compiled program, because its
   original source was never committed.
 - The Ryu controller is a learning switch (with flow expiry for roaming),

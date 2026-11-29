@@ -1,8 +1,8 @@
-"""The user guide PDF (docs/USER_GUIDE.pdf): network recipes with the app's
+"""The user guide PDF (build/docs/USER_GUIDE.pdf): network recipes with the app's
 own icons.
 
     python build/docs/assets.py ASSETS        # icons, devices, screenshot
-    python build/docs/make_guide.py ASSETS docs/USER_GUIDE.pdf
+    python build/docs/make_guide.py ASSETS build/docs/USER_GUIDE.pdf
 
 Needs ReportLab (pip install reportlab)."""
 import os
@@ -449,9 +449,7 @@ def story():
         'by the account database at that moment: change an account and %s '
         '(API) applies it without restarting.' % C('auth_reload()'),
     ])
-    s += check(['sta1 iw dev sta1-wlan0 link',
-                'sudo python3 tests/checks/run_all.py    # EAP + RADIUS '
-                'accept / refuse'])
+    s += check(['sta1 iw dev sta1-wlan0 link'])
 
     s += [recipe('tree', 'J. Accounts and access rules (VLAN by user)',
                  'Who may use which SSID, and which VLAN they land in.')]
