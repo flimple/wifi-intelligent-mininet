@@ -168,6 +168,9 @@ class SyncAssociationTests(unittest.TestCase):
             'Connected to 02:00:00:00:02:00 (on sta1-wlan0)\n'), 1)
         self.assertIs(self.sta_i.associatedTo, self.ap_i)
         self.assertEqual(self.ap_i.associatedStations, [self.sta_i])
+        self.run_sync('Connected to 02:00:00:00:02:00 (on sta1-wlan0)\n'
+                      '\tsignal: -63 dBm\n')
+        self.assertEqual(self.sta_i.rssi, -63.0)
         self.assertEqual(self.run_sync(
             'Connected to 02:00:00:00:02:00 (on sta1-wlan0)\n'), 0)
 
@@ -177,6 +180,45 @@ class SyncAssociationTests(unittest.TestCase):
         self.assertEqual(self.run_sync('Not connected.'), 1)
         self.assertIsNone(self.sta_i.associatedTo)
         self.assertEqual(self.ap_i.associatedStations, [])
+
+
+class RangeRuleTests(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace as NS
+        self.near = NS(mac='02:00:00:00:02:00', range=10)
+        self.far = NS(mac='02:00:00:00:03:00', range=10)
+        aps = [NS(name='a1', position=[0, 0, 0], wintfs={0: self.near}),
+               NS(name='a2', position=[50, 0, 0], wintfs={0: self.far})]
+        self.intf = NS(name='s-wlan0', wim_managed=True)
+        self.sta = NS(name='s', position=[3, 0, 0], wintfs={0: self.intf})
+        self.net = NS(aps=aps, stations=[self.sta], cars=[])
+
+    def run_rule(self, link):
+        from unittest.mock import patch
+        calls = []
+
+        def fake(argv, timeout, node=None):
+            calls.append(argv)
+            return link if argv[0] == 'iw' else 'OK'
+        with patch.object(g, 'run_command', side_effect=fake):
+            g.enforce_range(self.net)
+        return [c[5:] for c in calls if c[0] == 'wpa_cli']
+
+    def test_far_ap_is_ignored(self):
+        cmds = self.run_rule('Not connected.')
+        self.assertIn(['bssid_ignore', '02:00:00:00:03:00'], cmds)
+        self.assertNotIn(['bssid_ignore', '02:00:00:00:02:00'], cmds)
+        self.assertNotIn(['disconnect'], cmds)
+        self.assertEqual(self.run_rule('Not connected.'), [])   # unchanged
+
+    def test_connected_out_of_range_is_dropped(self):
+        cmds = self.run_rule('Connected to 02:00:00:00:03:00 (on s-wlan0)')
+        self.assertIn(['disconnect'], cmds)
+        self.assertIn(['reconnect'], cmds)
+
+    def test_unmanaged_radio_untouched(self):
+        self.intf.wim_managed = False
+        self.assertEqual(self.run_rule('Not connected.'), [])
 
 
 class LeftoverTests(unittest.TestCase):

@@ -1326,9 +1326,26 @@ class Validator:
                 if node is not None:
                     waiting[e['name']] = (node, e['name'] in dhcp)
         limit = WIFI_SETTLE if limit is None else limit
+        try:
+            all_aps = set(i.mac.lower() for ap in getattr(
+                self.net, 'aps', None) or []
+                for i in getattr(ap, 'wintfs', {}).values()
+                if isinstance(getattr(i, 'mac', None), str))
+        except Exception:                  # a network without APs (tests)
+            all_aps = set()
         start = time.monotonic()
         while waiting and time.monotonic() - start < limit:
+            try:
+                enforce_range(self.net)
+            except Exception:
+                pass
             for name, (node, dhcp) in list(waiting.items()):
+                radios = list(getattr(node, 'wintfs', {}).values())
+                if radios and all_aps and all(
+                        getattr(i, 'wim_ignored', None) == all_aps
+                        for i in radios):
+                    del waiting[name]          # no AP in range: nothing to wait
+                    continue
                 try:
                     up = any(connected_bssid(run_command(
                         ['iw', 'dev', i.name, 'link'], 2, node))
@@ -5092,6 +5109,14 @@ class NetConfig(object):
                                              rec.get('security', 'open'),
                                              ', VLAN %s' % v['name'] if v
                                              else ''))
+        # no connection beyond the drawn range, from the first scan on
+        for _ in range(5):                 # control sockets take a moment
+            self.rt._sleep(0.2)
+            try:
+                if enforce_range(self.net):
+                    break
+            except Exception:
+                break
 
     def apply_commands(self):
         for key in ('accessPoints', 'stations', 'cars', 'hosts', 'switches'):
@@ -9736,6 +9761,69 @@ def _range(node):
     return max(ranges) if ranges else 0.0
 
 
+def _wpa_cli(node, intf, *args, timeout=2):
+    return run_command(['wpa_cli', '-p', '/var/run/wpa_supplicant', '-i',
+                        intf] + list(args), timeout, node)
+
+
+def enforce_range(net, timeout=2):
+    """No connection beyond the drawn range. With small ranges even the
+    lowest transmit power (1 dBm) carries further in the simulated air than
+    the range drawn, so wpa_supplicant connected to APs out of range. For
+    every radio wpa_supplicant manages: tell it to ignore the access points
+    farther than their range (bssid_ignore), and if it is connected to one,
+    disconnect so it searches again among those in range. Returns the
+    number of radios changed."""
+    aps = []
+    for ap in getattr(net, 'aps', None) or []:
+        pos = getattr(ap, 'position', None)
+        for i in getattr(ap, 'wintfs', {}).values():
+            mac = getattr(i, 'mac', None)
+            try:
+                rng = float(getattr(i, 'range', 0) or 0)
+            except (TypeError, ValueError):
+                rng = 0
+            if isinstance(mac, str) and pos and rng:
+                aps.append((mac.lower(), pos, rng))
+    changed = 0
+    for sta in list(getattr(net, 'stations', None) or []) + list(
+            getattr(net, 'cars', None) or []):
+        here = getattr(sta, 'position', None)
+        if not here:
+            continue
+        for intf in getattr(sta, 'wintfs', {}).values():
+            if not getattr(intf, 'wim_managed', False):
+                continue
+            far = set(mac for mac, pos, rng in aps
+                      if len(pos) == len(here) and
+                      math.dist([float(v) for v in here],
+                                [float(v) for v in pos]) > rng)
+            try:
+                bssid = connected_bssid(run_command(
+                    ['iw', 'dev', intf.name, 'link'], timeout, sta))
+            except Exception:
+                bssid = None
+            if far == getattr(intf, 'wim_ignored', None) and \
+                    bssid not in far:
+                continue
+            try:
+                out = _wpa_cli(sta, intf.name, 'bssid_ignore', 'clear')
+                cmd = 'bssid_ignore'
+                if 'UNKNOWN' in out.upper():        # wpa_supplicant < 2.10
+                    cmd = 'blacklist'
+                    _wpa_cli(sta, intf.name, cmd, 'clear')
+                for mac in sorted(far):
+                    _wpa_cli(sta, intf.name, cmd, mac)
+                if bssid in far:                    # connected out of range
+                    _wpa_cli(sta, intf.name, 'disconnect')
+                    _wpa_cli(sta, intf.name, 'reconnect')
+            except Exception:
+                continue
+            intf.wim_ignored = far
+            changed += 1
+    return changed
+
+
 def sync_associations(net, timeout=2):
     """Make Mininet-WiFi's association records (intf.associatedTo, AP
     associatedStations) match the radios. Stations that join through
@@ -9756,11 +9844,31 @@ def sync_associations(net, timeout=2):
             if isinstance(cur, str):           # adhoc / mesh
                 continue
             try:
-                bssid = connected_bssid(run_command(
-                    ['iw', 'dev', intf.name, 'link'], timeout, sta))
+                out = run_command(['iw', 'dev', intf.name, 'link'],
+                                  timeout, sta)
+                bssid = connected_bssid(out)
             except Exception:
                 continue
             want = ap_by_mac.get(bssid.lower()) if bssid else None
+            # Mininet-WiFi computes the signal only when it moves a station
+            # it connected itself: the viewer showed 0 dBm until a move.
+            # Use its model (the value a move gives), else the radio's.
+            rssi = None
+            if want is not None and hasattr(intf, 'get_rssi'):
+                try:
+                    rssi = float(intf.get_rssi(
+                        want, sta.get_distance_to(want.node)))
+                except Exception:
+                    rssi = None
+            if rssi is None and bssid:
+                m = re.search(r'signal:\s*(-?\d+(?:\.\d+)?)\s*dBm',
+                              out or '')
+                rssi = float(m.group(1)) if m else None
+            if rssi is not None:
+                try:
+                    intf.rssi = rssi
+                except AttributeError:
+                    pass
             if want is cur or (bssid and want is None):
                 continue                       # same, or an AP we do not know
             if cur is not None:
@@ -10319,6 +10427,7 @@ class WifiGUI(object):
             try:
                 node.setPosition(pos)          # Mininet-WiFi moves the node
                 self.overrides.pop(name, None)
+                self._synced = 0               # range rule on the next turn
                 return
             except Exception as e:
                 print('\n*** custom_gui: could not move %s (%s)' % (name, e))
@@ -10704,7 +10813,8 @@ class WifiGUI(object):
                 now = time.monotonic()
                 if now - getattr(self, '_synced', 0) >= ASSOC_SYNC_S:
                     self._synced = now
-                    try:                       # radios -> Mininet records
+                    try:                       # range rule, then records
+                        enforce_range(self.net)
                         sync_associations(self.net)
                     except Exception:
                         pass
