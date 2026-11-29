@@ -111,5 +111,59 @@ class StationProblemTests(unittest.TestCase):
         self.assertEqual(ce.station_problems(nd), [])
 
 
+class NameRuleTests(unittest.TestCase):
+    def test_interface_name_limit(self):
+        # Boss_phone-wlan0 is 16 characters: Linux refuses it
+        self.assertFalse(ce.NAME_RE.match('Boss_phone'))
+        self.assertTrue(ce.NAME_RE.match('Boss_ph'))
+        self.assertTrue(ce.NAME_RE.match('a' * 9))
+        nd = {'stations': [{'name': 'Boss_phone'}, {'name': 'ok1'}]}
+        probs = ce.name_problems(nd)
+        self.assertEqual(len(probs), 1)
+        self.assertIn('Boss_phone', probs[0])
+        self.assertTrue(any('Boss_phone' in p for p in ce.schema_problems(nd)))
+
+
+class DistroTests(unittest.TestCase):
+    def test_freeradius_layout(self):
+        import os
+        import tempfile
+        from src.top.libs import custom_gui as g
+        with tempfile.TemporaryDirectory() as d:
+            raddb = os.path.join(d, 'raddb')
+            os.mkdir(raddb)
+            src, prog = g.freeradius_layout(
+                ('/nonexistent/freeradius/3.0', raddb),
+                which=lambda p: p == 'radiusd')
+            self.assertEqual((src, prog), (raddb, 'radiusd'))
+            with self.assertRaises(ValueError):
+                g.freeradius_layout(('/nonexistent',), which=lambda p: None)
+            conf = os.path.join(d, 'radiusd.conf')
+            with open(conf, 'w') as fh:
+                fh.write('#\tuser = radius\n')
+            self.assertIsNone(g.freeradius_user(conf))       # Arch: root
+            with open(conf, 'w') as fh:
+                fh.write('\tuser = freerad\n')
+            self.assertEqual(g.freeradius_user(conf), 'freerad')  # Ubuntu
+
+    def test_udhcpc_script_is_valid_shell(self):
+        import subprocess
+        from src.top.libs import custom_gui as g
+        r = subprocess.run(['sh', '-n'], input=g.UDHCPC_SCRIPT, text=True)
+        self.assertEqual(r.returncode, 0)
+
+    def test_install_hint(self):
+        from unittest.mock import patch
+        import importlib
+        import sys
+        sys.path.insert(0, 'src/top')
+        launcher = importlib.import_module('launcher')
+        with patch.object(launcher, 'distro', return_value='arch'):
+            self.assertIn('pacman', launcher.install_hint('pillow'))
+        with patch.object(launcher, 'distro', return_value='debian'):
+            self.assertIn('apt install python3-pil',
+                          launcher.install_hint('pillow'))
+
+
 if __name__ == '__main__':
     unittest.main()

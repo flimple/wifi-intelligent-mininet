@@ -44,6 +44,45 @@ INI = os.path.join(PROFILE, 'launcher.ini')
 LOGS = os.path.join(HERE, 'data', 'logs')      # local, never committed
 LOG = os.path.join(LOGS, 'simulation.log')
 
+# ------------------------------------------------- Ubuntu and Arch ----
+def distro():
+    """'arch' on Arch and its derivatives (CachyOS, Manjaro, EndeavourOS),
+    else 'debian' (Ubuntu, Debian, Mint...)."""
+    ids = ''
+    try:
+        with open('/etc/os-release') as fh:
+            for line in fh:
+                k, _, v = line.strip().partition('=')
+                if k in ('ID', 'ID_LIKE'):
+                    ids += ' ' + v.strip('"').lower()
+    except OSError:
+        pass
+    return 'arch' if 'arch' in ids.split() else 'debian'
+
+
+# what to install, per family: (apt packages, pacman packages)
+PACKAGES = {
+    'xterm': ('xterm', 'xterm'),
+    'pillow': ('python3-pil python3-pil.imagetk', 'python-pillow tk'),
+    'tk': ('python3-tk', 'tk'),
+    'ovs': ('openvswitch-switch', 'openvswitch'),
+    'hostapd': ('hostapd', 'hostapd'),
+    'iw': ('iw', 'iw'),
+    'iperf3': ('iperf3', 'iperf3'),
+    'controller': ('openvswitch-testcontroller', 'openvswitch'),
+    'busybox': ('busybox-static', 'busybox'),
+    'freeradius': ('freeradius', 'freeradius'),
+}
+OVS_SERVICE = {'debian': 'openvswitch-switch', 'arch': 'ovs-vswitchd'}
+
+
+def install_hint(key):
+    apt, pacman = PACKAGES[key]
+    if distro() == 'arch':
+        return 'sudo pacman -S --needed %s' % pacman
+    return 'sudo apt install %s' % apt
+
+
 PREFERRED_TERMINAL = ('xterm', 'uxterm', 'konsole', 'xfce4-terminal', 'ptyxis',
                       'gnome-terminal', 'x-terminal-emulator', 'kgx',
                       'mate-terminal', 'lxterminal', 'tilix', 'terminator')
@@ -258,7 +297,7 @@ def plan(path, title, need_root, hidden):
         return terminal_argv(name, exe, command(path, sudo=True), title), 'term'
     if sys.stdin is not None and sys.stdin.isatty():
         return command(path, sudo=True), 'here'
-    return None, 'No terminal program found (sudo apt install xterm).'
+    return None, 'No terminal program found (%s).' % install_hint('xterm')
 
 
 def last_lines(path, n=3):
@@ -307,17 +346,21 @@ def system_checks(run=sh, sim_running=False):
         add('ok', 'Pillow is installed (pictures)')
     else:
         add('info', 'Pillow is missing: pictures are not shown',
-            'sudo apt install python3-pil python3-pil.imagetk')
+            install_hint('pillow'))
     for prog, level, what, fix in (
             ('ovs-vsctl', 'bad', 'Open vSwitch (access points, switches)',
-             'sudo apt install openvswitch-switch'),
+             install_hint('ovs')),
             ('hostapd', 'bad', 'hostapd (access points)',
-             'sudo apt install hostapd'),
-            ('iw', 'bad', 'iw (Wi-Fi configuration)', 'sudo apt install iw'),
+             install_hint('hostapd')),
+            ('iw', 'bad', 'iw (Wi-Fi configuration)', install_hint('iw')),
+            ('hwsim_mgmt', 'bad', 'hwsim_mgmt (creates the simulated radios)',
+             'run ./install_deps.sh at the repository root'),
+            ('busybox', 'warn', 'busybox (DHCP clients on stations)',
+             install_hint('busybox')),
             ('xterm', 'warn', 'xterm (device terminals, terminal windows)',
-             'sudo apt install xterm'),
+             install_hint('xterm')),
             ('iperf3', 'info', 'iperf3 (traffic tests)',
-             'sudo apt install iperf3')):
+             install_hint('iperf3'))):
         if shutil.which(prog):
             add('ok', '%s found' % what)
         else:
@@ -327,13 +370,16 @@ def system_checks(run=sh, sim_running=False):
     else:
         add('info', 'No reference controller program (controller / '
             'ovs-testcontroller)', 'use standalone APs (editor: Network > '
-            'Auto-configure) or sudo apt install openvswitch-testcontroller')
-    code, out = run('systemctl is-active openvswitch-switch 2>/dev/null')
+            'Auto-configure) or %s%s' % (install_hint('controller'), (
+                ', then sudo ln -s /usr/bin/ovs-testcontroller '
+                '/usr/bin/controller') if distro() == 'arch' else ''))
+    ovs = OVS_SERVICE[distro()]
+    code, out = run('systemctl is-active %s 2>/dev/null' % ovs)
     if out == 'active':
         add('ok', 'Open vSwitch service is running')
     elif shutil.which('systemctl'):
         add('bad', 'Open vSwitch service is not running (%s)'
-            % (out or 'unknown'), 'sudo systemctl start openvswitch-switch')
+            % (out or 'unknown'), 'sudo systemctl enable --now %s' % ovs)
     code, out = run('systemctl is-active openvswitch-testcontroller '
                     '2>/dev/null')
     if out == 'active':
@@ -344,11 +390,13 @@ def system_checks(run=sh, sim_running=False):
         add('ok', 'Simulated radios available (mac80211_hwsim)')
     else:
         add('bad', 'Kernel module mac80211_hwsim not found',
+            'reboot after a kernel update (Arch: the running kernel no '
+            'longer matches /usr/lib/modules)' if distro() == 'arch' else
             'sudo apt install linux-modules-extra-$(uname -r)')
     code, out = run('rfkill list 2>/dev/null | grep -c "Soft blocked: yes"')
     if out.isdigit() and int(out):
         add('warn', '%s radio(s) blocked by rfkill' % out,
-            'sudo rfkill unblock wifi  (and turn Wi-Fi on in Ubuntu)')
+            'sudo rfkill unblock wifi  (and turn Wi-Fi on in the desktop)')
     else:
         add('ok', 'No radio blocked (rfkill)')
     code, out = run('systemctl is-active NetworkManager 2>/dev/null')
@@ -1101,7 +1149,7 @@ def main():
         app = Launcher()
     except Exception as e:
         sys.exit('*** launcher: could not open the window (%s)\n'
-                 '*** Install Tkinter: sudo apt install python3-tk' % e)
+                 '*** Install Tkinter: %s' % (e, install_hint('tk')))
     app.run()
 
 

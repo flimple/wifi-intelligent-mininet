@@ -1,4 +1,8 @@
 src/top/libs/mininet-wifi
+# Arch: install_deps.sh builds these from source
+src/top/libs/mininet/
+src/top/libs/wmediumd/
+src/top/libs/mac80211_hwsim_mgmt/
 src/top/libs/__pycache__/
 src/top/data/*
 !src/top/data/README.md

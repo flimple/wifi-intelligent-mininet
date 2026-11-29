@@ -5,7 +5,7 @@ Same look as custom_gui.py (pure Tkinter, no matplotlib), but it is an
 EDITOR: no simulation, no animation. You draw the network, set every
 parameter, and save a file that Mininet-WiFi can run.
 
-    sudo apt install python3-tk        (if Tkinter is missing)
+    sudo apt install python3-tk        (if Tkinter is missing; Arch: tk)
 
 What you get
   - Start page (no file given): blank network, open, recent files (also
@@ -71,7 +71,8 @@ What you get
   - Pictures (floor plans, maps): Insert > Picture, then drag to move,
     corner squares to scale, round handle to rotate; Inspector sets
     position, floor height, width, rotation, opacity, visible, locked.
-    Needs Pillow (sudo apt install python3-pil python3-pil.imagetk).
+    Needs Pillow (Ubuntu: sudo apt install python3-pil python3-pil.imagetk;
+    Arch: sudo pacman -S python-pillow).
     Pictures are saved in the JSON (editor section) and ignored by Mininet
   - Range sphere / circle for every wireless node, and a range slider
   - Click a device: it gets local X / Y / Z axes. Drag an arrow to move the
@@ -243,7 +244,12 @@ ENCRYPT = ['', 'wpa', 'wpa2', 'wpa3', 'wep']
 FAILMODES = ['', 'secure', 'standalone']
 PROTOCOLS = ['', 'OpenFlow10', 'OpenFlow13', 'OpenFlow10,OpenFlow13']
 
-NAME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,9}$')   # <=10: iface names
+# <= 9 characters: Linux interface names stop at 15 and Mininet adds up to
+# 6 ("-wlan0", "-eth10"); Boss_phone-wlan0 (16) is never created
+NAME_MAX = 9
+NAME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,%d}$' % (NAME_MAX - 1))
+NAME_RULE = ('a letter, then letters, digits or _, %d characters at most '
+             '(Linux interface names are limited to 15)' % NAME_MAX)
 RESERVED = set(CLASS_NAMES) | {
     'net', 'info', 'CLI', 'setLogLevel', 'topology', 'adhoc', 'mesh',
     'wmediumd', 'interference', 'TCLink', 'Mininet_wifi', 'sys', 'gui',
@@ -1452,18 +1458,35 @@ def _reliable_iw_connect(intf, ap_intf, budget=4.0):
 
 
 def install_wifi_fixes():
-    """Replace Mininet-WiFi's iw_connect with _reliable_iw_connect (once)."""
+    """Patch Mininet-WiFi once: _reliable_iw_connect for iw_connect, and no
+    handover for stations wpa_supplicant manages."""
     try:
         from mn_wifi.link import IntfWireless
     except ImportError:
         return                        # no Mininet-WiFi (tests, editor only)
-    if getattr(IntfWireless.iw_connect, 'reliable', False):
+    if not getattr(IntfWireless.iw_connect, 'reliable', False):
+        def iw_connect(self, ap_intf):
+            _reliable_iw_connect(self, ap_intf)
+        iw_connect.reliable = True
+        IntfWireless.iw_connect = iw_connect
+    # Stations that joined through wpa_supplicant (SSIDs set in the editor)
+    # choose their AP themselves: it connects only when not connected, to
+    # the strongest in range, and searches again when the signal is lost.
+    # Mininet-WiFi's handover ran "iw connect" on every move and fought it.
+    try:
+        from mn_wifi.mobility import Mobility
+    except ImportError:
         return
+    if getattr(Mobility.do_handover, 'wim', False):
+        return
+    original = Mobility.do_handover
 
-    def iw_connect(self, ap_intf):
-        _reliable_iw_connect(self, ap_intf)
-    iw_connect.reliable = True
-    IntfWireless.iw_connect = iw_connect
+    def do_handover(self, intf, ap_intf):
+        if getattr(intf, 'wim_managed', False):
+            return
+        return original(self, intf, ap_intf)
+    do_handover.wim = True
+    Mobility.do_handover = do_handover
 
 
 def wait_for_controllers(controllers, timeout=5.0):
@@ -1532,6 +1555,10 @@ def build_network(nd, validate=None):
                             e['name'], ck, params[ck], ', '.join(sorted(classes))))
                     params[ck] = classes[params[ck]]
             specs.append((kind, e['name'], params))
+    bad = name_problems(nd)
+    if bad:                     # before Mininet-WiFi fails on a missing radio
+        raise ValueError('rename these devices in the editor: '
+                         + '; '.join(bad))
     names = set(name for _, name, _ in specs)
     for l in nd.get('links') or []:
         ends = l.get('nodes') or [l.get('node1'), l.get('node2')]
@@ -3683,7 +3710,8 @@ class Editor(object):
         if self.pil() is None:
             self.mb.showerror(
                 'Insert picture', 'Pictures need Pillow:\n\n'
-                '    sudo apt install python3-pil python3-pil.imagetk\n'
+                '    Ubuntu: sudo apt install python3-pil python3-pil.imagetk\n'
+                '    Arch:   sudo pacman -S python-pillow\n'
                 'or  pip install pillow', parent=self.root)
             return
         path = self.fd.askopenfilename(
@@ -8009,6 +8037,10 @@ class Inspector(object):
         ok, val = self.parse(f, raw)
         if rec['entry'] is not None:
             rec['entry'].config(bg=C['btn'] if ok else C['bad_entry'])
+        if not ok and f['type'] == 'name':      # say why, not just red
+            self.ed.msg = '!  Name: %s, and not used by another device.' \
+                % NAME_RULE
+            self.ed.redraw()
         if not ok or val == self.get_model(key):
             return
         if self.target[0] == 'node' and key in ('__x', '__y', '__z'):
@@ -8078,7 +8110,8 @@ def main(argv):
         ed = Editor(files[0] if files else None)
     except Exception as e:
         sys.exit('*** custom_edit: could not open the window (%s)\n'
-                 '*** Install Tkinter: sudo apt install python3-tk' % e)
+                 '*** Install Tkinter: sudo apt install python3-tk (Ubuntu) '
+                 'or sudo pacman -S tk (Arch)' % e)
     ed.run()
 
 
@@ -8178,7 +8211,11 @@ CRED_FIELDS = [
        hint='WPA2 / WPA3 personal: the SSID passphrase (8-63 characters); '
             'enterprise: the account password. Saved in plain text'),
     UF('ssid', 'Preferred SSID', 'str', '',
-       hint='blank = the linked AP, else an SSID the password fits'),
+       hint='set: only this SSID. Blank: the linked AP, then (auto-connect) '
+            'any SSID in range it can join'),
+    UF('auto', 'Auto-connect to what is in range', 'bool', True,
+       hint='when not connected: the strongest SSID in range whose '
+            'security the credentials fit, or an open one'),
 ]
 CMD_FIELDS = [
     UF('when', 'When', 'choice', 'start', ('start', 'after_build')),
@@ -8496,7 +8533,7 @@ def schema_problems(nd):
             _check(port, PortVlan, 'links[%d].x.vlan' % i, out)
     if out:
         return out
-    return out + _reference_problems(nd, names)
+    return out + name_problems(nd) + _reference_problems(nd, names)
 
 
 def station_problems(nd):
@@ -8556,6 +8593,16 @@ def station_problems(nd):
                             'tagged and is dropped. Redraw the cable and '
                             'choose access, VLAN %s.' % (host, v['name'],
                                                          v['name']), host))
+    return out
+
+
+def name_problems(nd):
+    """Device names Mininet cannot turn into interface names."""
+    out = []
+    for _, e in _all_nodes(nd):
+        nm = str(e.get('name') or '')
+        if not NAME_RE.match(nm):
+            out.append('%s: bad name: %s' % (nm or '?', NAME_RULE))
     return out
 
 
@@ -9352,9 +9399,10 @@ class DeviceSettings(object):
     def _cred_text(self):
         c = node_x(self.n).get('credentials') or {}
         if not c:
-            return 'No credentials (open / PSK networks only).'
-        return 'Identity %s, preferred SSID %s' % (
-            c.get('identity', '-'), c.get('ssid') or 'any')
+            return ('No credentials: auto-connects to open SSIDs in range.')
+        return 'Identity %s, preferred SSID %s, auto-connect %s' % (
+            c.get('identity') or '-', c.get('ssid') or 'none',
+            'off' if c.get('auto', True) is False else 'on')
 
     def edit_creds(self):
         cur = dict(new_record(CRED_FIELDS),

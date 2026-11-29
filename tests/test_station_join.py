@@ -65,8 +65,39 @@ class StationSsidTests(unittest.TestCase):
         self.assertEqual(self.ssid(topo(), sta('s', password='wrong')),
                          ('Guest', 'ap1'))
 
-    def test_no_link_no_credentials_left_alone(self):
-        self.assertEqual(self.ssid(topo(), sta('s')), (None, None))
+    def test_no_link_picks_nearest_fitting_ap(self):
+        nd = topo()
+        nd['accessPoints'][0]['x']['ssids'].append(
+            {'ssid': 'Corp1', 'security': 'wpa3-enterprise'})
+        nd['accessPoints'][0]['params'] = {'position': '0,0,0'}
+        nd['accessPoints'][1]['params'] = {'position': '50,0,0'}
+        e = sta('s', identity='bob', password='x')
+        e['params']['position'] = '45,0,0'
+        self.assertEqual(self.ssid(nd, e), ('Corp', 'ap2'))
+        e['params']['position'] = '5,0,0'
+        self.assertEqual(self.ssid(nd, e), ('Corp1', 'ap1'))
+
+    def test_no_credentials_auto_joins_open(self):
+        self.assertEqual(self.ssid(topo(), sta('s')), ('Guest', 'ap1'))
+
+    def test_auto_off_without_link_joins_nothing(self):
+        self.assertEqual(self.ssid(topo(), sta('s', auto=False)),
+                         (None, None))
+
+    def test_auto_off_keeps_the_link(self):
+        nd = topo(links=[{'type': 'wifi', 'node1': 's', 'node2': 'ap2'}])
+        self.assertEqual([r['ssid'] for r, _ in g.station_candidates(
+            nd, sta('s', auto=False, identity='bob'))], ['Corp'])
+
+    def test_candidates_fitting_before_open(self):
+        names = [r['ssid'] for r, _ in g.station_candidates(
+            topo(), sta('s', password='secret1'))]
+        self.assertEqual(names, ['Staff', 'Guest'])
+
+    def test_preferred_ssid_is_the_only_candidate(self):
+        names = [r['ssid'] for r, _ in g.station_candidates(
+            topo(), sta('s', ssid='Corp', password='secret1'))]
+        self.assertEqual(names, ['Corp'])
 
 
 class DhcpStationTests(unittest.TestCase):
@@ -100,6 +131,22 @@ class FirewallAddrTests(unittest.TestCase):
         nd = topo(stations=[sta('s', password='secret1')])
         nd['vlans'][0]['subnet'] = '10.20.0.0/24'
         self.assertEqual(g._addr('s', nd, {}), '10.20.0.0/24')
+
+
+class SupplicantTests(unittest.TestCase):
+    def test_one_block_per_ssid_with_priorities(self):
+        nd = topo()
+        recs = [r for r, _ in g.station_candidates(nd, sta('s', password='secret1'))]
+        conf = g.supplicant_conf(recs, {'password': 'secret1'})
+        self.assertEqual(conf.count('network={'), 2)
+        self.assertLess(conf.index('ssid="Staff"'), conf.index('ssid="Guest"'))
+        self.assertIn('priority=2', conf)
+        self.assertIn('psk="secret1"', conf)
+
+    def test_single_record_unchanged(self):
+        conf = g.supplicant_conf({'ssid': 'A', 'security': 'open'}, {})
+        self.assertNotIn('priority', conf)
+        self.assertIn('key_mgmt=NONE', conf)
 
 
 class SyncAssociationTests(unittest.TestCase):

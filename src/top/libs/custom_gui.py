@@ -625,6 +625,7 @@ class StationCredentials(TypedDict, total=False):
     identity: str                   # e-mail / user name
     password: str                   # demo only; real ones come from the auth DB
     ssid: str                       # preferred SSID
+    auto: bool                      # auto-connect to what is in range (default on)
 
 
 # ------------------------------------------------- preplanned commands ----
@@ -1220,6 +1221,7 @@ PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
 CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
 WIFI_SETTLE = 20  # seconds stations may take to associate and get a DHCP lease
 ASSOC_SYNC_S = 2  # how often the viewer reads associations from the radios
+LOCAL_HOLD_S = 10  # a dragged device keeps its place until the simulator reports it
 
 
 def connected_bssid(output):
@@ -4145,34 +4147,60 @@ def eap_user_file(db, ssid):
     return '\n'.join(lines) + '\n'
 
 
+# busybox udhcpc applies a lease through a script. Ubuntu's busybox-static
+# ships /usr/share/udhcpc/default.script, Arch's busybox none: the
+# simulation writes its own and passes it with -s. DNS is left alone (the
+# stations share the host's /etc/resolv.conf).
+UDHCPC_SCRIPT = """#!/bin/sh
+case "$1" in
+  deconfig)
+    ip -4 addr flush dev "$interface"
+    ip link set "$interface" up ;;
+  bound|renew)
+    ip -4 addr flush dev "$interface"
+    ip addr add "$ip/${mask:-24}" ${broadcast:+broadcast "$broadcast"} \\
+        dev "$interface"
+    if [ -n "$router" ]; then
+      ip route del default dev "$interface" 2>/dev/null
+      for r in $router; do
+        ip route add default via "$r" dev "$interface" && break
+      done
+    fi ;;
+esac
+exit 0
+"""
+
+
 def ssid_records(nd):
     """[(SSID record, AP name)] of every AP, in topology order."""
     return [(s, e['name']) for e in nd.get('accessPoints') or []
             for s in (e.get('x') or {}).get('ssids') or [] if s.get('ssid')]
 
 
-def station_ssid(nd, entry):
-    """(SSID record, AP name) a station joins, or (None, None).
+def station_candidates(nd, entry):
+    """[(SSID record, AP name)] a station may join, best first.
 
-    1. its credentials' preferred SSID;
-    2. the first SSID of the AP its Wi-Fi link goes to;
-    3. no link: an SSID its credentials fit (a PSK / SAE passphrase equal to
-       its password, an enterprise SSID when it has an identity), else an
-       open SSID. Stations without credentials and without a link stay as
-       Mininet-WiFi left them."""
+    - Preferred SSID (credentials): only that SSID (the linked AP's copy
+      first).
+    - Otherwise the first SSID of the AP its Wi-Fi link goes to, then, with
+      auto-connect on (credentials "auto", on by default), every SSID it can
+      join: a PSK / SAE passphrase equal to its password, an enterprise SSID
+      when it has an identity, any open SSID; nearest AP first, fitting
+      credentials before open. wpa_supplicant then connects only when the
+      station is not connected, to the strongest in range, and searches
+      again when it loses the signal."""
     recs = ssid_records(nd)
     cred = (entry.get('x') or {}).get('credentials') or {}
     link = next((l['node2'] for l in nd.get('links') or []
                  if l.get('type') == 'wifi' and l.get('node1') ==
                  entry.get('name')), None)
-    if cred.get('ssid'):                 # the linked AP's copy first
+    if cred.get('ssid'):
         same = [(s, ap) for s, ap in recs if s['ssid'] == cred['ssid']]
-        return next((r for r in same if r[1] == link),
-                    same[0] if same else (None, None))
-    if link:
-        return next(((s, ap) for s, ap in recs if ap == link), (None, None))
-    if not (cred.get('identity') or cred.get('password')):
-        return None, None
+        same.sort(key=lambda r: r[1] != link)
+        return same
+    out = [r for r in recs if r[1] == link][:1]
+    if cred.get('auto', True) is False:
+        return out
 
     def fits(s):
         sec = s.get('security') or 'open'
@@ -4182,11 +4210,36 @@ def station_ssid(nd, entry):
             return bool(cred.get('password')) and \
                 s.get('passphrase') == cred.get('password')
         return False
-    for test in (fits, lambda s: (s.get('security') or 'open') == 'open'):
-        for s, ap in recs:
-            if test(s):
-                return s, ap
-    return None, None
+
+    def pos(e):
+        try:
+            return [float(v) for v in str((e.get('params') or {}).get(
+                'position') or '').split(',')[:3]]
+        except ValueError:
+            return None
+    here = pos(entry)
+    where = dict((e['name'], pos(e)) for e in nd.get('accessPoints') or [])
+
+    def dist(ap):
+        there = where.get(ap)
+        if not here or not there or len(here) != len(there):
+            return float('inf')
+        return math.dist(here, there)
+    ranked = sorted(
+        ((0 if fits(s) else 1, dist(ap), i, s, ap)
+         for i, (s, ap) in enumerate(recs)
+         if fits(s) or (s.get('security') or 'open') == 'open'),
+        key=lambda r: r[:3])
+    for *_, s, ap in ranked:
+        if (s, ap) not in out:
+            out.append((s, ap))
+    return out
+
+
+def station_ssid(nd, entry):
+    """(SSID record, AP name) a station tries first, or (None, None)."""
+    found = station_candidates(nd, entry)
+    return found[0] if found else (None, None)
 
 
 def dhcp_vlan_names(nd):
@@ -4210,16 +4263,18 @@ def dhcp_station_names(nd):
     for e in (nd.get('stations') or []) + (nd.get('cars') or []):
         if (e.get('params') or {}).get('ip'):
             continue
-        rec, _ = station_ssid(nd, e)
-        if rec is not None and rec.get('vlan') in vlans:
+        if any(rec.get('vlan') in vlans
+               for rec, _ in station_candidates(nd, e)):
             out.add(e['name'])
     return out
 
 
-def supplicant_conf(rec, cred, ctrl='/var/run/wpa_supplicant'):
-    """wpa_supplicant file for a station joining SSID rec with cred."""
+def supplicant_network(rec, cred, priority=0):
+    """One wpa_supplicant network block for SSID rec with cred."""
     sec = rec.get('security') or 'open'
     n = ['ssid="%s"' % rec['ssid'], 'scan_ssid=1']
+    if priority:
+        n.append('priority=%d' % priority)
     pw = (cred or {}).get('password') or rec.get('passphrase') or ''
     if sec == 'open':
         n.append('key_mgmt=NONE')
@@ -4235,8 +4290,55 @@ def supplicant_conf(rec, cred, ctrl='/var/run/wpa_supplicant'):
               'password="%s"' % pw, 'phase2="auth=MSCHAPV2"']
         if sec == 'wpa3-enterprise':
             n.append('ieee80211w=2')
-    return 'ctrl_interface=%s\nnetwork={\n%s\n}\n' % (
-        ctrl, '\n'.join('    ' + l for l in n))
+    return 'network={\n%s\n}\n' % '\n'.join('    ' + l for l in n)
+
+
+def supplicant_conf(recs, cred, ctrl='/var/run/wpa_supplicant'):
+    """wpa_supplicant file for a station: one SSID record, or a list (best
+    first: higher priority). Each SSID appears once; wpa_supplicant picks
+    the strongest access point that carries it."""
+    if isinstance(recs, dict):
+        recs = [recs]
+    seen, blocks = set(), []
+    for i, rec in enumerate(recs):
+        if rec['ssid'] in seen:
+            continue
+        seen.add(rec['ssid'])
+        blocks.append(supplicant_network(rec, cred, len(recs) - i
+                                         if len(recs) > 1 else 0))
+    return 'ctrl_interface=%s\n%s' % (ctrl, ''.join(blocks))
+
+
+FREERADIUS_DIRS = ('/etc/freeradius/3.0',     # Debian / Ubuntu
+                   '/etc/raddb')               # Arch, Fedora, upstream
+
+
+def freeradius_layout(conf_dirs=FREERADIUS_DIRS, which=shutil.which):
+    """(config folder, program) of the installed FreeRADIUS: Debian /
+    Ubuntu ship /etc/freeradius/3.0 and "freeradius", Arch and Fedora
+    /etc/raddb and "radiusd". FREERADIUS_CONFIG overrides the folder."""
+    src = os.environ.get('FREERADIUS_CONFIG') or next(
+        (d for d in conf_dirs if os.path.isdir(d)), None)
+    prog = next((p for p in ('freeradius', 'radiusd') if which(p)), None)
+    if not src or not prog:
+        raise ValueError('FreeRADIUS is not installed (no %s, no '
+                         'freeradius / radiusd program)'
+                         % ' or '.join(conf_dirs))
+    return src, prog
+
+
+def freeradius_user(radiusd_conf):
+    """User FreeRADIUS switches to ("user = freerad" on Debian), or None
+    when it keeps the user that started it (root, Arch's default)."""
+    try:
+        with open(radiusd_conf) as fh:
+            for line in fh:
+                m = re.match(r'\s*user\s*=\s*(\S+)', line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return None
 
 
 def freeradius_files(conf_dir, db_path, vlans_path, secret, certs,
@@ -4711,7 +4813,7 @@ class NetConfig(object):
         self.run(None, ['ip', 'link', 'set', a, 'up'])
         self.run(host, ['ip', 'addr', 'add', RADIUS_NET[1] + '/30', 'dev', b])
         self.run(host, ['ip', 'link', 'set', b, 'up'])
-        src = os.environ.get('FREERADIUS_CONFIG', '/etc/freeradius/3.0')
+        src, prog = freeradius_layout()
         conf = os.path.join(self.work, 'radius')
         shutil.copytree(src, conf, symlinks=True)
         for d in ('mods-enabled', 'sites-enabled'):
@@ -4736,9 +4838,11 @@ class NetConfig(object):
                 os.symlink('../mods-available/%s' % os.path.basename(rel), p)
             else:
                 self.write(p, text, 0o640)
+        self._radius_user = freeradius_user(os.path.join(conf,
+                                                         'radiusd.conf'))
         try:                               # freeradius drops root
             import pwd
-            u = pwd.getpwnam('freerad')
+            u = pwd.getpwnam(self._radius_user or '')
             for root, dirs, files in os.walk(self.work):
                 for x in dirs + files:
                     p = os.path.join(root, x)
@@ -4748,7 +4852,7 @@ class NetConfig(object):
             os.chmod(self.work, 0o750)
         except (ImportError, KeyError):
             pass
-        self.spawn(host, ['freeradius', '-f', '-l', 'stdout', '-d', conf],
+        self.spawn(host, [prog, '-f', '-l', 'stdout', '-d', conf],
                    os.path.join(self.work, 'radius.log'))
         self.say('FreeRADIUS on %s (%s)' % (host.name, RADIUS_NET[1]))
 
@@ -4767,7 +4871,7 @@ class NetConfig(object):
         if chown:
             try:
                 import pwd
-                u = pwd.getpwnam('freerad')
+                u = pwd.getpwnam(getattr(self, '_radius_user', None) or '')
                 os.chown(tmp, u.pw_uid, u.pw_gid)
             except (ImportError, KeyError, OSError):
                 pass
@@ -4947,29 +5051,43 @@ class NetConfig(object):
         dhcp_names = dhcp_station_names(self.nd)
         for e in self.entries('stations') + self.entries('cars'):
             cred = (e.get('x') or {}).get('credentials') or {}
-            rec, ap = station_ssid(self.nd, e)
-            ssid = rec and rec['ssid']
+            # only SSIDs an AP really serves (one whose security step
+            # failed broadcasts nothing new)
+            cands = [(r, ap) for r, ap in station_candidates(self.nd, e)
+                     if ap in self.hostapd]
             sta = self.node(e['name'])
-            # an AP whose security step failed broadcasts nothing new: leave
-            # the station on its Mininet-WiFi association
-            if rec is None or sta is None or ap not in self.hostapd:
+            if not cands or sta is None:
                 continue
+            rec, ap = cands[0]
+            ssid = rec['ssid']
             intf = self.rt._wintf(sta)
             if intf is None:
                 self.problem('%s: no Wi-Fi interface' % e['name'])
                 continue
+            # wpa_supplicant decides when to connect and where: Mininet-WiFi
+            # must not "iw connect" this radio on every move (see
+            # install_wifi_fixes)
+            intf.wim_managed = True
             self.rt._run(['pkill', '-f', 'wpa_supplicant.*%s' % intf.name])
             conf = self.write(os.path.join(self.work, 'sta-%s.conf'
                                            % e['name']),
-                              supplicant_conf(rec, cred))
+                              supplicant_conf([r for r, _ in cands], cred))
             self.run(sta, ['wpa_supplicant', '-B', '-D', 'nl80211', '-i',
                            intf.name, '-c', conf])
             if e['name'] in dhcp_names:
+                hook = os.path.join(self.work, 'udhcpc.script')
+                if not os.path.exists(hook):
+                    self.write(hook, UDHCPC_SCRIPT, 0o755)
                 self.spawn(sta, ['busybox', 'udhcpc', '-f', '-i', intf.name,
+                                 '-s', hook,
                                  '-x', 'hostname:%s' % e['name']],
                            os.path.join(self.work, 'udhcpc-%s.log'
                                         % e['name']))
             v = vlans.get(rec.get('vlan'))
+            others = sorted(set(r['ssid'] for r, _ in cands) - {ssid})
+            if others:
+                self.say('%s may also join: %s' % (e['name'],
+                                                   ', '.join(others)))
             self.say('%s joins %s (%s%s)' % (e['name'], ssid,
                                              rec.get('security', 'open'),
                                              ', VLAN %s' % v['name'] if v
@@ -9371,8 +9489,8 @@ class Runner(object):
 #!/usr/bin/env python3
 # custom_gui.py  -  interactive 3D viewer for Mininet-WiFi  (version 4)
 #
-# No matplotlib. Pure Tkinter (comes with Python: sudo apt install python3-tk).
-# Pictures need Pillow (sudo apt install python3-pil python3-pil.imagetk).
+# No matplotlib. Pure Tkinter (Ubuntu: python3-tk, Arch: tk).
+# Pictures need Pillow (Ubuntu: python3-pil python3-pil.imagetk, Arch: python-pillow).
 #
 # What you get
 #   - 3D view you can rotate, pan and zoom, plus a flat top view
@@ -10556,7 +10674,10 @@ class WifiGUI(object):
     def _loop(self):
         last = None
         while not self._stop.is_set():
-            # 1) requests from the window
+            # 1) requests from the window; of the moves of one device only
+            # the latest counts (a drag sends ~7 a second: applying each in
+            # turn made the simulator fall behind and the device jump back)
+            msgs, moves = [], {}
             while True:
                 try:
                     msg = self._from_win.get_nowait()
@@ -10564,6 +10685,15 @@ class WifiGUI(object):
                     break
                 except (EOFError, OSError):
                     break
+                if msg and msg[0] == 'move':
+                    if msg[1] not in moves:
+                        msgs.append(msg[1])
+                    moves[msg[1]] = msg
+                else:
+                    msgs.append(msg)
+            for msg in msgs:
+                if isinstance(msg, str):
+                    msg = moves[msg]
                 try:
                     with NODE_LOCK:            # never beside an API call
                         self._handle(msg)
@@ -11195,6 +11325,12 @@ class _Window(object):
         pos = {}
         for n in self.data['nodes']:
             loc = self.local.get(n['name'])
+            dragging = self.drag and self.drag.get('name') == n['name']
+            if loc and not dragging and n['xyz'] is not None and \
+                    len(n['xyz']) == len(loc[0]) and \
+                    math.dist(loc[0], n['xyz']) < 0.05:
+                self.local.pop(n['name'], None)   # the simulator caught up
+                loc = None
             if loc and (loc[1] > now or (self.drag and self.drag.get('name') == n['name'])):
                 pos[n['name']] = loc[0]
             elif n['xyz'] is not None:
@@ -11460,7 +11596,7 @@ class _Window(object):
                 self.notice = ('devices cannot go inside walls',
                                time.time() + 2)
             d['xyz'] = new
-            self.local[d['name']] = (new, time.time() + 2.0)
+            self.local[d['name']] = (new, time.time() + LOCAL_HOLD_S)
             if time.time() - d['sent'] > 0.15:         # don't flood Mininet
                 self.send_move(d['name'], new)
                 d['sent'] = time.time()
@@ -11473,7 +11609,7 @@ class _Window(object):
         if d and d['mode'] == 'node':
             if tuple(d['xyz']) != d.get('orig'):    # a click is not a move
                 self.send_move(d['name'], d['xyz'])
-                self.local[d['name']] = (d['xyz'], time.time() + 2.0)
+                self.local[d['name']] = (d['xyz'], time.time() + LOCAL_HOLD_S)
         elif d and d['mode'] in ('wall', 'pic') and d['moved']:
             obj = (self.walls() if d['mode'] == 'wall'
                    else self.layout['pictures'])[d['i']]

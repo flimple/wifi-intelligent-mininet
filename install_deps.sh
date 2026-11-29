@@ -1,5 +1,6 @@
 #!/bin/bash
-# Install everything this project needs on Ubuntu (preferably LTS).
+# Install everything this project needs on Ubuntu (preferably LTS) or Arch
+# Linux (and its derivatives: CachyOS, Manjaro, EndeavourOS).
 #
 #   ./install_deps.sh                 # latest Mininet-WiFi
 #   MININET_WIFI_REF=<commit or tag> ./install_deps.sh
@@ -11,6 +12,80 @@ set -euo pipefail
 cd "$(dirname "$0")"                  # paths below are relative to the repo
 MN_DIR="src/top/libs/mininet-wifi"
 MN_URL="https://github.com/intrig-unicamp/mininet-wifi.git"
+
+# ------------------------------------------------------------------ Arch ----
+# Mininet-WiFi's own installer only knows apt, so on Arch everything is
+# built here: packages from pacman, then Mininet, Mininet-WiFi, wmediumd and
+# hwsim_mgmt from source (in src/top/libs/, ignored by Git).
+is_arch() {
+    [ -r /etc/os-release ] || return 1
+    ( . /etc/os-release; echo " $ID $ID_LIKE " ) | grep -q ' arch '
+}
+
+install_arch() {
+    local PAC="sudo pacman -S --needed --noconfirm"
+    local PIP="sudo pip install --break-system-packages --ignore-installed"
+    local LIBS="src/top/libs"
+    sudo pacman -Sy
+    # build tools, Open vSwitch (ships ovs-testcontroller)
+    $PAC base-devel gcc-fortran git python python-pip python-setuptools \
+        help2man openvswitch
+    # viewer / editor, terminals, measurement, enterprise demo, classifier
+    $PAC tk python-pillow xterm iperf3 tcpdump hostapd wpa_supplicant \
+        freeradius dnsmasq busybox python-scikit-learn python-joblib \
+        python-numpy python-requests python-matplotlib python-pexpect \
+        python-psutil openssl
+    # what Mininet-WiFi drives, and the build dependencies of wmediumd and
+    # hwsim_mgmt
+    $PAC iw wireless_tools ethtool socat net-tools iproute2 rfkill \
+        libnl libconfig libevent pkgconf
+    # GPU view (optional), DHCP servers a topology can choose
+    $PAC python-opengl mesa mesa-utils kea dhcp
+    $PIP 'pyopengltk>=0.0.4' FlightRadarAPI bitstring skyfield
+
+    # the demos start their own RADIUS / DHCP servers; Open vSwitch must run
+    for svc in radiusd kea-dhcp4 dhcpd4; do
+        sudo systemctl disable --now "$svc" 2>/dev/null || true
+    done
+    sudo systemctl enable --now ovsdb-server.service ovs-vswitchd.service
+    # Mininet's Controller class runs a program called "controller"
+    if [ ! -e /usr/bin/controller ]; then
+        sudo ln -s /usr/bin/ovs-testcontroller /usr/bin/controller
+    fi
+
+    clone() { [ -d "$2/.git" ] || git clone "$1" "$2"; }
+    # Mininet (Mininet-WiFi imports it) and its mnexec helper
+    clone https://github.com/mininet/mininet.git "$LIBS/mininet"
+    make -C "$LIBS/mininet" mnexec
+    sudo install -m 755 "$LIBS/mininet/mnexec" /usr/bin/mnexec
+    $PIP --no-deps "./$LIBS/mininet"
+    # Mininet-WiFi: its setup.py imports its own modules, so it builds
+    # against the system packages (no build isolation)
+    clone "$MN_URL" "$MN_DIR"
+    if [ -n "${MININET_WIFI_REF:-}" ]; then
+        git -C "$MN_DIR" fetch --tags origin
+        git -C "$MN_DIR" checkout "$MININET_WIFI_REF"
+    fi
+    echo "Mininet-WiFi version: $(git -C "$MN_DIR" rev-parse --short HEAD)"
+    $PIP --no-deps --no-build-isolation "./$MN_DIR"
+    # wmediumd (wireless medium) and hwsim_mgmt (creates the radios)
+    clone https://github.com/ramonfontes/wmediumd.git "$LIBS/wmediumd"
+    make -C "$LIBS/wmediumd"
+    sudo make -C "$LIBS/wmediumd" install
+    clone https://github.com/ramonfontes/mac80211_hwsim_mgmt.git \
+        "$LIBS/mac80211_hwsim_mgmt"
+    make -C "$LIBS/mac80211_hwsim_mgmt"
+    sudo make -C "$LIBS/mac80211_hwsim_mgmt" install
+
+    sudo python3 -c 'import mininet, mn_wifi; print("Mininet-WiFi OK")'
+}
+
+if is_arch; then
+    install_arch
+    exit 0
+fi
+
+# ---------------------------------------------------------------- Ubuntu ----
 # sudo drops DEBIAN_FRONTEND, so pass it explicitly: apt never stops to ask.
 APT="sudo env DEBIAN_FRONTEND=noninteractive apt-get"
 

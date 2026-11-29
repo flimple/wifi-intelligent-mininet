@@ -24,6 +24,8 @@ See [guide.md](guide.md) for how the parts fit together.
 1. Open your terminal and type ; `git clone https://github.com/flimple/wifi-intelligent-mininet`
 2. Then run `./install_deps.sh` inside the cloned folder. It installs the system packages and Mininet-WiFi, and can be run again safely. Set `MININET_WIFI_REF=<commit>` to install a fixed Mininet-WiFi version.
 
+Works on **Ubuntu** (preferably LTS) and **Arch Linux** and its derivatives (CachyOS, Manjaro, EndeavourOS). The script detects which one it runs on: on Ubuntu it uses apt and Mininet-WiFi's own installer; on Arch it uses pacman and builds Mininet, Mininet-WiFi, wmediumd and hwsim_mgmt from source in `src/top/libs/` (ignored by Git). The simulator itself adapts to the differences (FreeRADIUS in `/etc/freeradius/3.0` or `/etc/raddb`, `freeradius` or `radiusd`), and the launcher's System check (F1) gives the install command for your system.
+
 ## Use it
 
 1. Start the launcher: `sudo src/top/mininet-launcher` (or `sudo python3 src/top/launcher.py`). Its System check (F1) says what this computer is missing.
