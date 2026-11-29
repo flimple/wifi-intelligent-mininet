@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Verify WPA2-Enterprise PEAP, DHCP, and VLAN isolation in the office VLAN pilot."""
 
+# Experiments live in src/top/experiments/; the shared code is in src/top/libs.
+import sys
+from pathlib import Path
+TOP = Path(__file__).resolve().parents[1]                  # src/top
+if str(TOP) not in sys.path:
+    sys.path.insert(1, str(TOP))
+
 import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass, field

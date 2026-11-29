@@ -7,9 +7,10 @@ from libs.custom_gui import WifiGUI
 
 import json
 import os
-TOPOLOGY_FILE = (
-    Path(__file__).resolve().parent / "resources" / "topology.json"
-)
+HERE = Path(__file__).resolve().parent
+USER_TOPOLOGY = HERE / "data" / "topology.json"      # yours, local (editor)
+EXAMPLE_TOPOLOGY = HERE / "resources" / "topology.json"
+TOPOLOGY_FILE = USER_TOPOLOGY if USER_TOPOLOGY.exists() else EXAMPLE_TOPOLOGY
 
 def default_topology_test(net : Mininet_wifi):
     ap1 = net.addAccessPoint('ap1', ssid='lab', mode='g', channel='1',
