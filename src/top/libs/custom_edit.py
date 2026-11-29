@@ -1605,8 +1605,9 @@ def run_topology(path, gui=False, validate=None):
     from mininet.log import setLogLevel, info
     from mn_wifi.cli import CLI
     setLogLevel('info')
-    net = build_network(load_normalized(path), validate=validate)
-    viewer = None
+    data = load_normalized(path)
+    net = build_network(data, validate=validate)
+    viewer = server = None
     try:
         if gui:
             try:
@@ -1620,9 +1621,21 @@ def run_topology(path, gui=False, validate=None):
             else:
                 viewer = WifiGUI(net)
                 viewer.load_json(path, apply_walls=False)  # already applied
-                viewer.start()
+        try:                                    # simulator API (simapi)
+            if __package__:
+                from .simapi import serve
+            else:
+                from simapi import serve
+        except ImportError:
+            info('*** simapi not found, running without the API\n')
+        else:
+            server = serve(net, gui=viewer, data=data, topology=path)
+        if viewer:
+            viewer.start()
         CLI(net)
     finally:
+        if server:
+            server.stop()
         if viewer:
             viewer.stop()
         net.stop()

@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Collect Wi-Fi measurements from an office topology."""
 
+# Experiments live in src/top/experiments/; the shared code is in src/top/libs.
+import sys
+from pathlib import Path
+TOP = Path(__file__).resolve().parents[1]                  # src/top
+if str(TOP) not in sys.path:
+    sys.path.insert(1, str(TOP))
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -18,13 +25,14 @@ import time
 from uuid import uuid4
 
 from libs.connectivity import connected_bssid, run_command
-from libs.fsutil import match_owner
+from libs.fsutil import makedirs_owned, match_owner
 from libs.custom_edit import (
     _retry_wifi_association, apply_walls, build_network, load_normalized, wall_loss,
 )
 
 
-DEFAULT_TOPOLOGY = Path(__file__).resolve().parent / 'resources' / 'office_baseline.json'
+DEFAULT_TOPOLOGY = TOP / 'resources' / 'office_baseline.json'
+RESULTS = TOP / 'data' / 'results'           # local, never committed
 FIELDS = (
     'run_id', 'scenario', 'load', 'requested_clients', 'traffic_clients',
     'tcp_streams_per_client',
@@ -247,7 +255,8 @@ def collect(topology, host_ip, mode, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--topology', type=Path, default=DEFAULT_TOPOLOGY)
-    parser.add_argument('--output', type=Path, default=Path('wifi_measurements.csv'))
+    parser.add_argument('--output', type=Path,
+                        help='CSV to create (default: data/results/wifi_measurements-<time>.csv)')
     parser.add_argument('--seconds', type=int, default=5, help='TCP test duration per station')
     parser.add_argument('--sweep', action='store_true', help='sweep office positions and traffic loads')
     parser.add_argument('--wall-snr', action='store_true',
@@ -292,6 +301,10 @@ def main():
     if args.wall_snr:
         mode = 'wmediumd_snr_wall_updates'
 
+    if args.output is None:
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        args.output = RESULTS / f'wifi_measurements-{stamp}.csv'
+    makedirs_owned(str(args.output.parent))
     with args.output.open('x', newline='', encoding='utf-8') as output:
         csv.DictWriter(output, fieldnames=FIELDS).writeheader()
     match_owner(str(args.output))          # readable without sudo afterwards

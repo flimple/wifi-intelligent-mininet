@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'src/top/check_enterprise.py'
+SCRIPT = Path(__file__).resolve().parents[1] / 'src/top/experiments/check_enterprise.py'
 SPEC = importlib.util.spec_from_file_location('check_enterprise', SCRIPT)
 enterprise = importlib.util.module_from_spec(SPEC)
 with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
