@@ -189,3 +189,4 @@ Answer column.
 |---|---|---|
 | 2026-11-29 | Split into 2 devices, mode branches, sync live | merger (778da479) |
 | 2026-11-29 | Removed the Windows editor build and the 802.11k/v/r roaming feature from both assignments and `schema.py` (`Roaming`, `Ssid.roaming`, routine `generated: roaming`) | merger (778da479), asked by the user |
+| 2026-11-29 | Kea / ISC dhcpd need an AppArmor override (in `install_deps.sh`); D1 owns `tests/live_dhcp_vlans.py` (two-VLAN DHCP acceptance) | merger (778da479) |
