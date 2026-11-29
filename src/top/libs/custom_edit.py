@@ -99,9 +99,7 @@ Files
 Usage
   python3 custom_edit.py                          open the editor
   python3 custom_edit.py topo.json                open a file in the editor
-  sudo -E python3 custom_edit.py --run topo.json  build it and run it with
-                                                Mininet-WiFi (+ CLI)
-       add --gui to also open custom_gui.py on top of the running network
+  (simulate it from the launcher: Topology > Change..., then Simulate)
   python3 custom_edit.py --export topo.json out.py
                                                 convert a file to a script
 
@@ -1506,7 +1504,7 @@ def build_network(nd, validate=None):
 
     try:
         from .connectivity import parse_options, validate_network
-    except ImportError:  # direct custom_edit.py --run
+    except ImportError:  # libs/ on sys.path
         from connectivity import parse_options, validate_network
     parse_options(nd, validate)  # reject invalid settings before creating resources
     nw = nd.get('network') or {}
@@ -1601,44 +1599,6 @@ def build_network(nd, validate=None):
     return net
 
 
-def run_topology(path, gui=False, validate=None):
-    from mininet.log import setLogLevel, info
-    from mn_wifi.cli import CLI
-    setLogLevel('info')
-    data = load_normalized(path)
-    net = build_network(data, validate=validate)
-    viewer = server = None
-    try:
-        if gui:
-            try:
-                if __package__:
-                    from .custom_gui import WifiGUI
-                else:
-                    from custom_gui import WifiGUI
-            except ImportError:
-                info('*** custom_gui.py not found, running without the '
-                     'viewer\n')
-            else:
-                viewer = WifiGUI(net)
-                viewer.load_json(path, apply_walls=False)  # already applied
-        try:                                    # simulator API (simapi)
-            if __package__:
-                from .simapi import serve
-            else:
-                from simapi import serve
-        except ImportError:
-            info('*** simapi not found, running without the API\n')
-        else:
-            server = serve(net, gui=viewer, data=data, topology=path)
-        if viewer:
-            viewer.start()
-        CLI(net)
-    finally:
-        if server:
-            server.stop()
-        if viewer:
-            viewer.stop()
-        net.stop()
 # tc:end
 
 
@@ -4775,8 +4735,8 @@ class Editor(object):
                   'export': self.export_py, 'undo': self.undo,
                   'redo': self.redo, 'help': self.show_controls,
                   'run': lambda: self.toasts.show(
-                      'Run it from the launcher (sudo), or: sudo -E python3 '
-                      'custom_edit.py --run <file>.')}.get(spec[1])
+                      'Save, then in the launcher: Topology > Change... and '
+                      'Simulate.')}.get(spec[1])
             if fn:
                 fn()
 
@@ -6684,12 +6644,12 @@ class Editor(object):
         for val, title, desc in (
                 ('normalized', 'Normalized',
                  'Parameters are exactly the Mininet-WiFi keyword arguments\n'
-                 '(net.addStation(name, **params) ...). Ready to run:\n'
-                 'sudo -E python3 custom_edit.py --run file.json'),
+                 '(net.addStation(name, **params) ...). Ready to run\n'
+                 'from the launcher (Topology > Change..., Simulate).'),
                 ('custom', 'Custom',
                  'Grouped by topic (radio, addressing, security, openflow...),\n'
                  'typed values, every field present (null when unset).\n'
-                 'For your own interpreter. --run reads it too.')):
+                 'For your own interpreter. The launcher runs it too.')):
             f = tk.Frame(top, bg=C['bg'])
             f.pack(fill='x', padx=16, pady=4)
             tk.Radiobutton(f, text=title, variable=var, value=val, bg=C['bg'],
@@ -8091,14 +8051,6 @@ class Inspector(object):
 # ==========================================================================
 
 def main(argv):
-    if '--run' in argv:
-        files = [a for a in argv if not a.startswith('--')]
-        if not files:
-            sys.exit('usage: sudo -E python3 custom_edit.py --run topo.json '
-                     '[--gui]')
-        run_topology(files[0], gui='--gui' in argv,
-                     validate=False if '--no-validate-connectivity' in argv else None)
-        return
     if '--export' in argv:
         files = [a for a in argv if not a.startswith('--')]
         if len(files) != 2:

@@ -103,11 +103,9 @@ Change..., saved in `profile/launcher.ini`, `[run] topology`), else it runs
 Without a topology file, `main.py` builds a small built-in network (2 APs,
 3 stations, 1 host, 1 controller).
 
-The editor can also run a file directly, and export a stand-alone script:
+The editor can also export a stand-alone script (File > Export, or):
 
 ```bash
-python3 src/top/libs/custom_edit.py                          # open the editor
-sudo -E python3 src/top/libs/custom_edit.py --run FILE.json --gui
 python3 src/top/libs/custom_edit.py --export FILE.json out.py
 ```
 
