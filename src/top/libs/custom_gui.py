@@ -6524,6 +6524,16 @@ class TitleBar(object):
     def _fit_screen(self):
         x, y, w, h = win_rect(self.root)
         ax, ay, aw, ah = work_area(self.root)
+        if tiny_geometry(w, h):
+            # removing the system bar maps the window while it is still
+            # empty; KWin / XWayland can then keep that size (8x36)
+            root = self.root
+            root.update_idletasks()
+            w = min(max(root.winfo_reqwidth(), 640), aw)
+            h = min(max(root.winfo_reqheight(), 480), ah)
+            root.geometry('%dx%d+%d+%d' % (w, h, ax + (aw - w) // 2,
+                                           ay + (ah - h) // 2))
+            return
         if w > aw or h > ah or x < ax - 8 or y < ay - 8:
             self.toggle_max()
 
@@ -6657,6 +6667,19 @@ def win_place(root, x, y, w, h):
         except Exception:
             pass
     root.geometry('%dx%d+%d+%d' % (w, h, x, y))
+
+
+def tiny_geometry(w, h):
+    """True for a window too small to be a real size (never save it)."""
+    return w < 200 or h < 150
+
+
+def saved_geometry(root):
+    """root.geometry(), or None when the window is collapsed to a sliver."""
+    root.update_idletasks()
+    if tiny_geometry(root.winfo_width(), root.winfo_height()):
+        return None
+    return root.geometry()
 
 
 def strip_decorations(root):
@@ -12672,7 +12695,9 @@ class _Window(object):
         except Exception:
             pass
         try:
-            self.props.set('window', 'geometry', self.root.geometry())
+            geo = saved_geometry(self.root)
+            if geo:
+                self.props.set('window', 'geometry', geo)
             self.props.set('window', 'ribbon_tab', self.ribbon.current)
             self.props.set('window', 'ribbon_collapsed', self.ribbon.collapsed)
             self.props.save()

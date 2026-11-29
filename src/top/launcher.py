@@ -489,6 +489,21 @@ class Launcher(object):
                                justify='left', padx=20, pady=8, wraplength=520,
                                bg=C['bar'], fg=C['text'])
         self.status.pack(fill='x')
+        self.fit_window(center=status is None)
+
+    def fit_window(self, center=False):
+        """Size the window to its content. Removing the system title bar
+        maps the window while still empty, and a window that cannot be
+        resized then keeps that size (8x36 under KWin / XWayland)."""
+        root = self.root
+        root.update_idletasks()
+        w, h = root.winfo_reqwidth(), root.winfo_reqheight()
+        if center:
+            x = max(0, (root.winfo_screenwidth() - w) // 2)
+            y = max(0, (root.winfo_screenheight() - h) // 2)
+            root.geometry('%dx%d+%d+%d' % (w, h, x, y))
+        else:
+            root.geometry('%dx%d' % (w, h))
 
     # ------------------------------------------------------- topology ----
     def topologies(self):
