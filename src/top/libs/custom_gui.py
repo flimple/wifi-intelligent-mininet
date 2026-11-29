@@ -6358,20 +6358,25 @@ def _C():
     return C
 
 
+_HOVERS = []                 # (widget, colours, opt): apply_theme recolours
+
+
 def hoverable(w, normal, hover, press=None, opt='bg'):
-    """Colour feedback: smooth on hover, instant on press."""
-    press = press or hover
+    """Colour feedback: smooth on hover, instant on press. The colours
+    follow theme changes (apply_theme)."""
+    col = {'normal': normal, 'hover': hover, 'press': press or hover}
+    _HOVERS.append((w, col, opt))
 
     def enter(e=None):
         if str(w.cget('state')) != 'disabled':
-            color_to(w, opt, hover)
+            color_to(w, opt, col['hover'])
 
     def leave(e=None):
-        color_to(w, opt, normal)
+        color_to(w, opt, col['normal'])
 
     def down(e=None):
         try:
-            w.configure(**{opt: press})
+            w.configure(**{opt: col['press']})
         except Exception:
             pass
     w.bind('<Enter>', enter, add='+')
@@ -6979,6 +6984,18 @@ def apply_theme(root, name):
         for ch in w.winfo_children():
             walk(ch)
     walk(root)
+    alive = []                          # hover colours follow too
+    for w, col, opt in _HOVERS:
+        try:
+            if not w.winfo_exists():
+                continue
+        except Exception:
+            continue
+        m = fgmap if opt in ('fg', 'foreground') else bgmap
+        for k, v in col.items():
+            col[k] = m.get(_norm_col(root, v), v)
+        alive.append((w, col, opt))
+    _HOVERS[:] = alive
     style_ttk(root)
     retint()                            # icons follow the palette
 
