@@ -46,3 +46,23 @@ the UI changes. Files touched outside the devices' own paths: `ui_common.py`,
 `ui_kit.py` (new), `gl_view.py` (new), `install_deps.sh`, `launcher.py` (D1),
 `custom_gui.py` (D1), `custom_edit.py` (regions D2.model / D2.editor only),
 `build/editor/build_linux.sh`, `tests/test_ui_kit.py` (new), this file.
+
+## Round 2: the app, not scripts (2026-11-29)
+
+| Area | Where | What changed |
+|---|---|---|
+| Walls on any level | editor Walls tab "New walls" (base Z, height) | New walls are drawn on the chosen level (default 0) with guides to the floor; templates use it (Two floors) |
+| Text clutter | `ui_common.detail_level`, `Declutter`; View/Show > Labels: auto / all / names / off | Zoomed out: names only, then nothing; labels never cover each other (most important first: selected, APs, stations, links, walls); each label sits on a readable chip; a note says how many were hidden |
+| CPU / RAM | both canvases | Off-screen devices, links, ranges and walls are culled (not drawn) |
+| Icons | `ui_common.draw_icon` | Drawn devices: router with antennas and LEDs, laptop, car, desktop + tower, rack switch with ports, controller servers with a gear |
+| No scripts in src/top | `src/top/experiments/` removed | Measurement collector, wall check, roaming benchmark are viewer tools (Tools tab, `libs/tools.py`); the VLAN / enterprise pilot is an editor template; `tests/test_enterprise_roaming.py` went with the scripts |
+| Add-ons | `libs/tools.py`, `src/top/addons/` (local, ignored by Git), `docs/ADDONS.md` | Your scripts get the simulator API in the viewer: run once or as agents; New... writes a template |
+| Templates | `editor_ui.TEMPLATES`, File > New from template, start page | Blank, Office, Office with VLANs + WPA3-Enterprise + guest WPA3 + DHCP + firewall, Two floors |
+| main.py | `src/top/main.py` | As plain as `manual-test`: no options; runs the launcher's topology, else `data/topology.json`, else `resources/topology.json` |
+| Launcher | Topology > Change... | Picks the file Simulate runs (`profile/launcher.ini`, `[run] topology`) |
+| Editor | `custom_edit.py` | No `--run` mode (and no `run_topology`): the launcher runs topologies; `--export` stays |
+| Test fixture | `tests/test_runtime_netops.py` (D1) | Fake MACs are unique: `test_association_bitrate_retries` failed now and then when two fake APs shared a MAC |
+
+Note for the merger: the run-time half of the advanced settings (VLANs,
+SSIDs / security, DHCP, firewalls applied by `build_network`) is D1's
+tasks 6-8; until D1 finishes them, `backup/D1` has a version.
