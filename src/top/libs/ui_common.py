@@ -677,71 +677,152 @@ def _in_poly(x, y, pts):
     return inside
 
 
+def _shade(col, t):
+    """Lighter (t > 0) or darker (t < 0) version of a #rrggbb colour."""
+    return _mix(col, '#ffffff', t) if t > 0 else _mix(col, '#000000', -t)
+
+
+def _gear(cv, x, y, r, col, teeth=8):
+    pts = []
+    for i in range(teeth * 2):
+        a = math.pi * i / teeth
+        rr = r if i % 2 == 0 else r * 0.72
+        for da in (-0.18, 0.18):
+            pts += [x + rr * math.cos(a + da), y + rr * math.sin(a + da)]
+    cv.create_polygon(pts, fill=col, outline='')
+    cv.create_oval(x - r * 0.35, y - r * 0.35, x + r * 0.35, y + r * 0.35,
+                   fill=_shade(col, -0.45), outline='')
+
+
 def draw_icon(cv, kind, x, y, ow='white', s=1.0):
-    """Device icons shared by the editor and the viewer: flat, square-cut
-    shapes in the palette colour, a 1.5 px outline so they read on any
-    floor plan."""
+    """Device icons shared by the editor and the viewer: small drawings of
+    the real thing (router with antennas, laptop, car, desktop, rack
+    switch, controller server), shaded, with a soft shadow. ow: outline
+    colour (selection / hover highlight)."""
     k = s
-    lw = max(1.0, 1.5 * k)
+    lw = max(1.0, 1.2 * k)
+    cv.create_oval(x - 12 * k, y + 7 * k, x + 12 * k, y + 11 * k,
+                   fill=C['shadow'], outline='')                # shadow
     if kind == 'ap':
         col = C['ap']
-        cv.create_rectangle(x - 11 * k, y - 6 * k, x + 11 * k, y + 7 * k,
-                            fill=col, outline=ow, width=lw)
-        for ax in (-6, 6):                                   # antennas
-            cv.create_line(x + ax * k, y - 6 * k, x + ax * k, y - 13 * k,
-                           fill=col, width=max(1.0, 2 * k))
-        for r in (4 * k, 8 * k):                             # signal
-            cv.create_arc(x - r, y - 15 * k - r, x + r, y - 15 * k + r,
-                          start=50, extent=80, style='arc', outline=col,
-                          width=max(1.0, 1.5 * k))
-        for i in (-6, -2, 2):                                # status LEDs
-            cv.create_rectangle(x + i * k, y - 0.5 * k, x + (i + 2) * k,
-                                y + 1.5 * k, fill='#86efac', outline='')
+        for ax, tilt in ((-7, -3), (7, 3)):                     # antennas
+            cv.create_line(x + ax * k, y - 3 * k, x + (ax + tilt) * k,
+                           y - 16 * k, fill=_shade(col, -0.35),
+                           width=max(1.5, 2.4 * k), capstyle='round')
+            cv.create_oval(x + (ax + tilt) * k - 1.8 * k, y - 18 * k,
+                           x + (ax + tilt) * k + 1.8 * k, y - 14.4 * k,
+                           fill=_shade(col, -0.2), outline='')
+        body = [x - 12 * k, y - 1 * k, x - 10 * k, y - 4 * k,
+                x + 10 * k, y - 4 * k, x + 12 * k, y - 1 * k,
+                x + 12 * k, y + 6 * k, x - 12 * k, y + 6 * k]
+        cv.create_polygon(body, fill=col, outline=ow, width=lw)
+        cv.create_polygon(x - 10 * k, y - 3 * k, x + 10 * k, y - 3 * k,
+                          x + 11 * k, y - 1 * k, x - 11 * k, y - 1 * k,
+                          fill=_shade(col, 0.35), outline='')   # top light
+        cv.create_line(x - 11 * k, y + 5 * k, x + 11 * k, y + 5 * k,
+                       fill=_shade(col, -0.35), width=max(1.0, k))
+        for i, led in enumerate(('#4ade80', '#4ade80', '#facc15', '#4ade80')):
+            lx = x + (-7.5 + i * 4) * k
+            cv.create_rectangle(lx, y + 1 * k, lx + 2 * k, y + 3 * k,
+                                fill=led, outline='')
+        for r in (3.5 * k, 6.5 * k):                            # waves
+            cv.create_arc(x - r, y - 23 * k - r, x + r, y - 23 * k + r,
+                          start=55, extent=70, style='arc',
+                          outline=_shade(col, 0.15),
+                          width=max(1.0, 1.4 * k))
     elif kind == 'sta':
         col = C['sta']
-        cv.create_rectangle(x - 9 * k, y - 9 * k, x + 9 * k, y + 3 * k,
-                            fill=col, outline=ow, width=lw)          # screen
-        cv.create_rectangle(x - 6 * k, y - 6 * k, x + 6 * k, y,
-                            fill=_mix(col, '#ffffff', 0.55), outline='')
-        cv.create_polygon(x - 12 * k, y + 4 * k, x + 12 * k, y + 4 * k,
-                          x + 10 * k, y + 8 * k, x - 10 * k, y + 8 * k,
-                          fill=col, outline=ow, width=lw)            # base
+        bez = _shade('#2b2f36', 0.0)
+        cv.create_polygon(x - 9 * k, y - 12 * k, x + 9 * k, y - 12 * k,
+                          x + 10 * k, y + 1 * k, x - 10 * k, y + 1 * k,
+                          fill=bez, outline=ow, width=lw)       # lid
+        cv.create_polygon(x - 7.5 * k, y - 10.5 * k, x + 7.5 * k,
+                          y - 10.5 * k, x + 8.3 * k, y - 0.5 * k,
+                          x - 8.3 * k, y - 0.5 * k,
+                          fill='#7dd3fc', outline='')           # display
+        cv.create_polygon(x - 7.5 * k, y - 10.5 * k, x + 1 * k,
+                          y - 10.5 * k, x - 4 * k, y - 0.5 * k,
+                          x - 8.3 * k, y - 0.5 * k,
+                          fill='#bae6fd', outline='')           # glare
+        cv.create_polygon(x - 10 * k, y + 1 * k, x + 10 * k, y + 1 * k,
+                          x + 14 * k, y + 7 * k, x - 14 * k, y + 7 * k,
+                          fill=col, outline=ow, width=lw)       # deck
+        for i, yy in enumerate((2.6, 4.0)):                     # key rows
+            cv.create_line(x - (10.5 + i * 1.2) * k, y + yy * k,
+                           x + (10.5 + i * 1.2) * k, y + yy * k,
+                           fill=_shade(col, -0.3), width=max(1.0, k),
+                           dash=(2, 1))
+        cv.create_rectangle(x - 3 * k, y + 5 * k, x + 3 * k, y + 6.4 * k,
+                            fill=_shade(col, 0.35), outline='')  # trackpad
     elif kind == 'car':
         col = C['car']
-        cv.create_polygon(x - 7 * k, y - 4 * k, x - 4 * k, y - 10 * k,
-                          x + 5 * k, y - 10 * k, x + 8 * k, y - 4 * k,
-                          fill=col, outline=ow, width=lw)
-        cv.create_rectangle(x - 2 * k, y - 8.5 * k, x + 4.5 * k, y - 5 * k,
-                            fill='#f3e3d8', outline='')
-        cv.create_rectangle(x - 12 * k, y - 4 * k, x + 12 * k, y + 4 * k,
-                            fill=col, outline=ow, width=lw)
-        for wx in (-6, 6):
-            cv.create_rectangle(x + (wx - 3) * k, y + 2 * k,
-                                x + (wx + 3) * k, y + 7 * k,
-                                fill='#1a1d23', outline=ow, width=1)
+        body = [x - 14 * k, y + 3 * k, x - 13 * k, y - 2 * k,
+                x - 8 * k, y - 4 * k, x - 4 * k, y - 10 * k,
+                x + 6 * k, y - 10 * k, x + 10 * k, y - 4 * k,
+                x + 14 * k, y - 2.5 * k, x + 14.5 * k, y + 3 * k]
+        cv.create_polygon(body, fill=col, outline=ow, width=lw,
+                          smooth=True)
+        cv.create_polygon(x - 3 * k, y - 8.5 * k, x + 0.5 * k, y - 8.5 * k,
+                          x + 0.5 * k, y - 4.2 * k, x - 6 * k, y - 4.2 * k,
+                          fill='#cbd5e1', outline='')           # windows
+        cv.create_polygon(x + 2 * k, y - 8.5 * k, x + 5.5 * k, y - 8.5 * k,
+                          x + 8.5 * k, y - 4.2 * k, x + 2 * k, y - 4.2 * k,
+                          fill='#e2e8f0', outline='')
+        cv.create_line(x - 13 * k, y - 0.5 * k, x + 14 * k, y - 0.5 * k,
+                       fill=_shade(col, 0.3), width=max(1.0, k))
+        cv.create_oval(x + 12 * k, y - 2 * k, x + 14.5 * k, y,
+                       fill='#fde68a', outline='')              # headlight
+        for wx in (-8, 8):                                      # wheels
+            cv.create_oval(x + (wx - 3.8) * k, y + 0.5 * k,
+                           x + (wx + 3.8) * k, y + 8 * k,
+                           fill='#1f2329', outline=ow, width=1)
+            cv.create_oval(x + (wx - 1.6) * k, y + 2.7 * k,
+                           x + (wx + 1.6) * k, y + 5.8 * k,
+                           fill='#94a3b8', outline='')
     elif kind == 'ctrl':
-        pts = []
-        for i in range(6):
-            a = math.pi / 6 + i * math.pi / 3
-            pts += [x + 12 * k * math.cos(a), y + 12 * k * math.sin(a)]
-        cv.create_polygon(pts, fill=C['ctrl'], outline=ow, width=lw)
-        cv.create_text(x, y, text='C', fill='white',
-                       font=('TkDefaultFont', max(int(9 * k), 6), 'bold'))
+        col = C['ctrl']
+        for i, yy in enumerate((-9, -2)):                      # server stack
+            cv.create_rectangle(x - 11 * k, y + yy * k, x + 11 * k,
+                                y + (yy + 6) * k, fill=_shade(col, -0.1 * i),
+                                outline=ow, width=lw)
+            cv.create_line(x - 9 * k, y + (yy + 3) * k, x - 1 * k,
+                           y + (yy + 3) * k, fill=_shade(col, 0.4),
+                           width=max(1.0, k))
+            cv.create_oval(x - 9.5 * k, y + (yy + 1) * k, x - 8 * k,
+                           y + (yy + 2.5) * k, fill='#4ade80', outline='')
+        _gear(cv, x + 7 * k, y + 5 * k, 6 * k, _shade(col, 0.55))
     elif kind == 'switch':
-        cv.create_rectangle(x - 13 * k, y - 6 * k, x + 13 * k, y + 6 * k,
-                            fill=C['switch'], outline=ow, width=lw)
-        for i in range(5):                                     # ports
-            px = x + (-10 + i * 4.5) * k
-            cv.create_rectangle(px, y - 2 * k, px + 3 * k, y + 2 * k,
-                                fill='#e4e7ec', outline='')
-    else:                                                      # host
+        col = C['switch']
+        cv.create_polygon(x - 14 * k, y - 5 * k, x - 12 * k, y - 7 * k,
+                          x + 12 * k, y - 7 * k, x + 14 * k, y - 5 * k,
+                          x + 14 * k, y + 6 * k, x - 14 * k, y + 6 * k,
+                          fill=col, outline=ow, width=lw)
+        cv.create_line(x - 12 * k, y - 6 * k, x + 12 * k, y - 6 * k,
+                       fill=_shade(col, 0.4), width=max(1.0, k))
+        for i in range(6):                                      # ports
+            px = x + (-11.5 + i * 3.9) * k
+            cv.create_rectangle(px, y - 2.5 * k, px + 3 * k, y + 1.5 * k,
+                                fill='#111418', outline=_shade(col, 0.3))
+            cv.create_rectangle(px + 0.4 * k, y + 2.6 * k, px + 1.4 * k,
+                                y + 3.6 * k, fill='#4ade80' if i % 3 != 2
+                                else '#facc15', outline='')
+    else:                                                       # host
         col = C['host']
-        cv.create_rectangle(x - 9 * k, y - 9 * k, x + 9 * k, y + 4 * k,
-                            fill=col, outline=ow, width=lw)
-        cv.create_rectangle(x - 6 * k, y - 6 * k, x + 6 * k, y + 1 * k,
-                            fill='#d4d8df', outline='')
-        cv.create_rectangle(x - 5 * k, y + 5 * k, x + 5 * k, y + 8 * k,
-                            fill=col, outline=ow, width=1)
+        cv.create_rectangle(x - 13 * k, y - 11 * k, x + 3 * k, y + 0 * k,
+                            fill='#2b2f36', outline=ow, width=lw)  # monitor
+        cv.create_rectangle(x - 11.5 * k, y - 9.5 * k, x + 1.5 * k,
+                            y - 1.5 * k, fill='#93c5fd', outline='')
+        cv.create_polygon(x - 11.5 * k, y - 9.5 * k, x - 4 * k, y - 9.5 * k,
+                          x - 8 * k, y - 1.5 * k, x - 11.5 * k, y - 1.5 * k,
+                          fill='#bfdbfe', outline='')
+        cv.create_polygon(x - 7 * k, y, x - 3 * k, y, x - 2 * k, y + 5 * k,
+                          x - 8 * k, y + 5 * k, fill=col, outline='')  # stand
+        cv.create_rectangle(x + 5 * k, y - 11 * k, x + 12 * k, y + 6 * k,
+                            fill=col, outline=ow, width=lw)     # tower
+        cv.create_line(x + 6.5 * k, y - 8 * k, x + 10.5 * k, y - 8 * k,
+                       fill=_shade(col, -0.4), width=max(1.0, k))
+        cv.create_oval(x + 7.6 * k, y + 1.5 * k, x + 9.4 * k, y + 3.3 * k,
+                       fill='#4ade80', outline='')
 
 
 # ==========================================================================
