@@ -66,3 +66,32 @@ the UI changes. Files touched outside the devices' own paths: `ui_common.py`,
 Note for the merger: the run-time half of the advanced settings (VLANs,
 SSIDs / security, DHCP, firewalls applied by `build_network`) is D1's
 tasks 6-8; until D1 finishes them, `backup/D1` has a version.
+
+## Round 3: two library files (2026-11-29)
+
+`src/top/libs/` holds only `custom_gui.py` (the simulator library, to be
+compiled as a library) and `custom_edit.py` (the standalone editor; compiled
+as `miniedit`). Every other module was merged in, unchanged except for
+imports, with a banner per former module:
+
+| Into | What |
+|---|---|
+| `custom_gui.py` | `fsutil`, `walls`, `routes`, `contracts/schema`, `contracts/simapi`, `authdb`, `connectivity`, `simapi/*`, `runtime/*`, `ui_kit`, `ui_common`, `gl_view`, `tools`, the viewer |
+| `custom_edit.py` | `editor_ui` (imports the rest from `custom_gui`) |
+
+- The contract stubs `contracts/routes.py` and `contracts/authdb.py` (signatures
+  only) were dropped: their implementations are in `custom_gui.py`.
+- FreeRADIUS runs the auth database as its own program: `custom_gui.AUTHDB_PROGRAM`
+  holds that program's text; start_radius writes it to the work folder, and
+  `custom_gui.authdb` is the same text loaded as a module.
+- Renamed to avoid clashes: `connectivity.GROUPS` -> `NODE_GROUPS`,
+  `runtime/core.GROUPS` -> `API_GROUPS`, `core._plain` -> `_plain_value`,
+  `core._xyz` -> `_pos_xyz`, `server._plain` -> `_json_default`,
+  `editor_ui.F` -> `UF`.
+- Outside programs: `from custom_gui import connect, list_simulations`.
+
+Note for the merger: device branches that still edit the old files
+(`runtime/*.py`, `simapi/*.py`, `walls.py`...) conflict with this as
+modify/delete. Port such changes into the matching banner section of
+`custom_gui.py`. `docs/ARCHITECTURE.md` and `docs/handoff/DEVICES.md` (owned
+paths, contracts) still name the old files.

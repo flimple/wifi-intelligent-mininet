@@ -4,12 +4,7 @@ on:
   push:
     paths:
       - 'src/top/libs/custom_edit.py'
-      - 'src/top/libs/routes.py'
-      - 'src/top/libs/editor_ui.py'
-      - 'src/top/libs/walls.py'
-      - 'src/top/libs/ui_common.py'
-      - 'src/top/libs/fsutil.py'
-      - 'src/top/libs/contracts/**'
+      - 'src/top/libs/custom_gui.py'
       - 'build/editor/**'
       - '.github/workflows/build-editor.yml'
 jobs:

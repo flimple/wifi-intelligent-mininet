@@ -12,7 +12,7 @@ prediction.
     python3 src/ai/planner.py zones topo.json
 
 Offline, the signal is modeled like Mininet-WiFi's logDistance model plus
-the walls (walls.py) and log-normal shadowing for the "truth". Live, rows
+the walls (custom_gui.py) and log-normal shadowing for the "truth". Live, rows
 come from a running simulation through simapi (contracts/simapi.py).
 Outputs go to src/top/data/ai/ (local, not in Git).
 """
@@ -31,7 +31,7 @@ if LIBS not in sys.path:
     sys.path.insert(0, LIBS)
 sys.path.insert(0, HERE)
 
-from walls import wall_loss, wall_contains_point  # noqa: E402
+from custom_gui import wall_loss, wall_contains_point  # noqa: E402
 from forest import RandomForest, scores  # noqa: E402
 
 DATA_DIR = os.environ.get('MINIEDIT_DATA') or os.path.normpath(
@@ -491,7 +491,7 @@ def occupancy(nd, step=2.0, dt=1.0):
     """Seconds spent per grid cell: routines (sampled along their walls-free
     waypoints, pauses included) and stations without a routine (one period
     at their position)."""
-    import routes
+    from custom_gui import sample
     cells = {}
     period = 0.0
 
@@ -508,7 +508,7 @@ def occupancy(nd, step=2.0, dt=1.0):
         pts = [starts.get(st, (0.0, 0.0, 0.0))] + [
             (w['x'], w['y'], w.get('z', 0.0)) for w in r.get('waypoints') or []]
         speed = float(r.get('speed_mps') or 1.2)
-        samples = routes.sample(pts, speed, dt)
+        samples = sample(pts, speed, dt)
         pause = sum(float(w.get('pause_s') or 0) for w in
                     r.get('waypoints') or [])
         walks.append((samples, r.get('waypoints') or []))
@@ -618,9 +618,10 @@ def report_markdown(r):
 # ============================================================== CLI ====
 def connect(sim_id, key):
     try:
-        from simapi.client import connect as _connect
+        from custom_gui import connect as _connect
     except ImportError:
-        sys.exit('simapi is not available (src/top/libs/simapi/)')
+        sys.exit('the simulator library is not available '
+                 '(src/top/libs/custom_gui.py)')
     return _connect(sim_id, key)
 
 
