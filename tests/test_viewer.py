@@ -89,6 +89,19 @@ class ViewerNavigationTests(unittest.TestCase):
             finally:
                 w.root.destroy()
 
+    def test_heatmap_cells_without_pillow_merge_colours(self):
+        pts = [{'x': x, 'y': y, 'value': x + y, 'radius': 3}
+               for x in range(0, 20, 3) for y in range(0, 20, 3)]
+        cells = gui.heat_surface(gui.parse_heatmap({'points': pts}),
+                                 bg=(30, 30, 30))
+        self.assertGreater(len(cells), 100)
+        self.assertGreater(len(set(c[4] for c in cells)), 20)
+
+    def test_heatmap_lies_on_its_floor(self):
+        h = {'points': [{'x': 0, 'y': 0, 'z': 3, 'value': 1},
+                        {'x': 1, 'y': 0, 'z': 3, 'value': 2}]}
+        self.assertEqual(gui.heat_floor(h), 3.0)
+
     def test_loaded_heatmap_is_drawn_and_hidden_one_is_not(self):
         import queue
         heat = {'name': 'h', 'mode': '2d', 'points': [
@@ -104,19 +117,32 @@ class ViewerNavigationTests(unittest.TestCase):
                 'size': (800, 600), 'title': 't', 'theme': None,
                 'allow_move': True})
             try:
-                def stippled():
+                def fills():
                     w.redraw()
                     cv = w.canvas
-                    return [i for i in cv.find_all()
-                            if cv.type(i) == 'polygon' and
-                            cv.itemcget(i, 'stipple') == 'gray50']
+                    return [cv.itemcget(i, 'fill') for i in cv.find_all()
+                            if cv.type(i) == 'polygon']
+                w.data = {'nodes': [node], 'links': [], 'traffic': []}
+                base = len(fills())
                 w.data = {'nodes': [node], 'links': [], 'traffic': [],
                           'heatmaps': [heat]}
-                fills = sorted(w.canvas.itemcget(i, 'fill')
-                               for i in stippled())
-                self.assertEqual(fills, ['#1a9850', '#d73027'])
+                drawn = fills()
+                images = [i for i in w.canvas.find_all()
+                          if w.canvas.type(i) == 'image']
+                # a continuous surface: one smooth picture (Pillow), else
+                # many cells with merging colours
+                if gui.heat_image(gui.parse_heatmap(heat)) is not None:
+                    self.assertTrue(images)
+                else:
+                    self.assertGreater(len(drawn) - base, 100)
+                    self.assertGreater(len(set(drawn)), 20)
+                self.assertNotIn('gray50', [w.canvas.itemcget(i, 'stipple')
+                                            for i in w.canvas.find_all()
+                                            if w.canvas.type(i) == 'polygon'])
                 w.data = {'nodes': [node], 'links': [], 'traffic': []}
-                self.assertEqual(stippled(), [])        # hidden = not drawn
+                self.assertEqual(len(fills()), base)     # hidden = not drawn
+                self.assertFalse([i for i in w.canvas.find_all()
+                                  if w.canvas.type(i) == 'image'])
             finally:
                 w.root.destroy()
 

@@ -3285,7 +3285,7 @@ class Measures(object):
 # (x,y[,z],value[,radius] with a header) or a path to a .json / .csv file.
 
 
-COLORMAPS = ('rdylgn', 'viridis', 'heat')
+COLORMAPS = ('rdylgn', 'viridis', 'heat', 'signal')
 E_PARAMS = -32602
 
 
@@ -3366,18 +3366,194 @@ def _lerp(a, b, t):
     return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
 
 
+# colour stops, low value first (any number of stops, evenly spaced)
 _STOPS = {'rdylgn': ((215, 48, 39), (254, 224, 139), (26, 152, 80)),
           'viridis': ((68, 1, 84), (33, 145, 140), (253, 231, 37)),
-          'heat': ((255, 255, 178), (253, 141, 60), (189, 0, 38))}
+          'heat': ((255, 255, 178), (253, 141, 60), (189, 0, 38)),
+          # Wi-Fi coverage: bad = red, then orange, yellow, best = green
+          'signal': ((200, 35, 35), (235, 110, 40), (245, 200, 55),
+                     (160, 205, 70), (40, 165, 75))}
+
+
+def color_rgb(h, value):
+    """(r, g, b) of a value through the heatmap's colormap."""
+    t = (value - h['vmin']) / (h['vmax'] - h['vmin'])
+    t = min(1.0, max(0.0, t))
+    s = _STOPS.get(h.get('colormap'), _STOPS['rdylgn'])
+    f = t * (len(s) - 1)
+    i = min(int(f), len(s) - 2)
+    return _lerp(s[i], s[i + 1], f - i)
 
 
 def color(h, value):
     """'#rrggbb' of a value through the heatmap's colormap."""
-    t = (value - h['vmin']) / (h['vmax'] - h['vmin'])
-    t = min(1.0, max(0.0, t))
-    s = _STOPS.get(h.get('colormap'), _STOPS['rdylgn'])
-    c = _lerp(s[0], s[1], t * 2) if t < 0.5 else _lerp(s[1], s[2], t * 2 - 1)
-    return '#%02x%02x%02x' % c
+    return '#%02x%02x%02x' % color_rgb(h, value)
+
+
+HEAT_CELLS = 72            # cells along the longer side of a 2D heatmap
+
+
+def heat_image(h, cells=HEAT_CELLS, upscale=8):
+    """A 2D heatmap as one smooth RGBA picture lying on the ground:
+    (PIL image, (x0, y0, x1, y1) world box), or None without Pillow. Same
+    blending as heat_surface; the edge fades to transparent, and the
+    picture is scaled up with bilinear filtering, so colours merge with no
+    visible cells."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    grid = _heat_grid(h, cells)
+    if grid is None:
+        return None
+    (x0, y0, step, nx, ny), vals = grid
+    img = Image.new('RGBA', (nx, ny), (0, 0, 0, 0))
+    px = img.load()
+    for (i, j), (rgb, fade) in vals.items():
+        px[i, ny - 1 - j] = tuple(rgb) + (int(round(225 * fade)),)
+    img = img.resize((nx * upscale, ny * upscale), Image.BILINEAR)
+    return img, (x0, y0, x0 + nx * step, y0 + ny * step)
+
+
+def heat_volume(h, project, size, unit_px, shrink=3, opacity=0.75):
+    """A 3D heatmap as one translucent merged volume, seen from the camera:
+    (PIL RGBA image, (x, y) screen offset), or None without numpy / Pillow.
+
+    Every point is a Gaussian cloud splatted on the screen; where clouds
+    overlap their values blend (colour) and their densities add up
+    (opacity), so the points merge into one soft blob. Computed at
+    1/shrink resolution, then scaled up with bilinear filtering.
+    project(x, y, z) -> (sx, sy, ...); unit_px: screen pixels per metre."""
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        return None
+    pts = h.get('points') or []
+    if not pts:
+        return None
+    W, H = size
+    w, hh = max(1, W // shrink), max(1, H // shrink)
+    acc_w = np.zeros((hh, w), np.float32)
+    acc_v = np.zeros((hh, w), np.float32)
+    for p in pts:
+        sx, sy = project(p['x'], p['y'], float(p.get('z') or 0.0))[:2]
+        sigma = max(1.0, float(p.get('radius') or 3.0) * 0.85 *
+                    unit_px / shrink)
+        cx, cy, r = sx / shrink, sy / shrink, int(3 * sigma) + 1
+        x0, x1 = max(0, int(cx) - r), min(w, int(cx) + r + 1)
+        y0, y1 = max(0, int(cy) - r), min(hh, int(cy) + r + 1)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        gx = np.arange(x0, x1, dtype=np.float32) - cx
+        gy = np.arange(y0, y1, dtype=np.float32) - cy
+        k = np.exp(-(gy[:, None] ** 2 + gx[None, :] ** 2) /
+                   (2 * sigma * sigma))
+        acc_w[y0:y1, x0:x1] += k
+        acc_v[y0:y1, x0:x1] += k * float(p['value'])
+    seen = acc_w > 1e-3
+    if not seen.any():
+        return None
+    ys, xs = np.nonzero(seen)
+    bx0, bx1, by0, by1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+    cw, cv = acc_w[by0:by1, bx0:bx1], acc_v[by0:by1, bx0:bx1]
+    val = np.where(cw > 1e-6, cv / np.maximum(cw, 1e-6), h.get('vmin', 0))
+    lo, hi = float(h['vmin']), float(h['vmax'])
+    idx = np.clip(((val - lo) / max(hi - lo, 1e-9) * 255), 0, 255)
+    lut = np.array([color_rgb(dict(h, vmin=0.0, vmax=255.0), i)
+                    for i in range(256)], np.uint8)
+    rgb = lut[idx.astype(np.uint8)]
+    # density -> opacity: thin at the edges, solid where clouds pile up
+    alpha = (1.0 - np.exp(-cw * 1.2)) * opacity * 255
+    rgba = np.dstack([rgb, alpha.astype(np.uint8)])
+    img = Image.fromarray(rgba, 'RGBA')
+    img = img.resize((img.size[0] * shrink, img.size[1] * shrink),
+                     Image.BILINEAR)
+    return img, (int(bx0) * shrink, int(by0) * shrink)
+
+
+def heat_floor(h):
+    """Height (z) a 2D heatmap lies at: its points' median z, so each
+    floor of a building can have its own map (0 = the ground)."""
+    zs = sorted(float(p.get('z') or 0.0) for p in h.get('points') or [])
+    return zs[len(zs) // 2] if zs else 0.0
+
+
+def _heat_grid(h, cells=HEAT_CELLS):
+    """((x0, y0, step, nx, ny), {(i, j): ((r, g, b), fade 0-1)}) of a 2D
+    heatmap: Gaussian-blended values on a grid, fade towards the edge of
+    the measured area. None without points."""
+    pts = h.get('points') or []
+    if not pts:
+        return None
+    if h.get('vmin') is None or h.get('vmax') is None:
+        vs = [p['value'] for p in pts]
+        h = dict(h, vmin=h.get('vmin', min(vs)), vmax=h.get('vmax', max(vs)))
+        if h['vmax'] <= h['vmin']:
+            h['vmax'] = h['vmin'] + 1.0
+    rad = max(float(p.get('radius') or 3.0) for p in pts)
+    sigma = rad * 1.2                     # blending width
+    reach = rad * 2.5                     # how far the surface extends
+    two_s2 = 2 * sigma * sigma
+    xs = [p['x'] for p in pts]
+    ys = [p['y'] for p in pts]
+    x0, x1 = min(xs) - reach, max(xs) + reach
+    y0, y1 = min(ys) - reach, max(ys) + reach
+    step = max(x1 - x0, y1 - y0) / float(cells)
+    nx = int(math.ceil((x1 - x0) / step))
+    ny = int(math.ceil((y1 - y0) / step))
+    cut = (3 * sigma) ** 2                # ignore points beyond 3 sigma
+    vals = {}
+    for j in range(ny):
+        cy = y0 + (j + 0.5) * step
+        row = [p for p in pts if abs(p['y'] - cy) <= 3 * sigma]
+        for i in range(nx):
+            cx = x0 + (i + 0.5) * step
+            num = den = 0.0
+            near = float('inf')
+            for p in row:
+                d2 = (p['x'] - cx) ** 2 + (p['y'] - cy) ** 2
+                if d2 < near:
+                    near = d2
+                if d2 <= cut:
+                    w = math.exp(-d2 / two_s2)
+                    num += w * p['value']
+                    den += w
+            near = math.sqrt(near)
+            if near > reach or den <= 0:
+                continue
+            # fade only over the outer part of the reach
+            vals[(i, j)] = (color_rgb(h, num / den),
+                            min(1.0, (reach - near) / (reach * 0.45)))
+    return (x0, y0, step, nx, ny), vals
+
+
+def heat_surface(h, cells=HEAT_CELLS, bg=None):
+    """A continuous 2D heatmap as cells on the ground, for a viewer without
+    Pillow: [(x0, y0, x1, y1, '#rrggbb')], neighbours of one colour merged
+    into strips, the edge blended into the background bg (r, g, b)."""
+    grid = _heat_grid(h, cells)
+    if grid is None:
+        return []
+    (gx0, gy0, step, nx, ny), vals = grid
+    out = []
+    for j in range(ny):
+        for i in range(nx):
+            if (i, j) not in vals:
+                continue
+            rgb, fade = vals[(i, j)]
+            if bg is not None and fade < 1.0:
+                rgb = _lerp(bg, rgb, fade)
+            col = '#%02x%02x%02x' % tuple(min(255, (v + 1) // 3 * 3)
+                                          for v in rgb)
+            left, bottom = gx0 + i * step, gy0 + j * step
+            last = out[-1] if out else None
+            if last and last[4] == col and last[1] == bottom and \
+                    abs(last[2] - left) < 1e-9:
+                out[-1] = (last[0], last[1], left + step, last[3], col)
+            else:
+                out.append((left, bottom, left + step, bottom + step, col))
+    return out
 
 
 class Heatmaps(object):
@@ -12416,21 +12592,132 @@ class _Window(object):
         self.cam_saver.check()
 
     def draw_heatmaps(self):
-        """Heatmaps loaded through simapi (heatmap_load): 2D = stippled
-        discs on the ground (a gradient cloud), 3D = spheres at the points'
-        height. Hidden heatmaps are not in the data, so not drawn."""
+        """Heatmaps loaded through simapi (heatmap_load): 2D = a continuous
+        surface on the ground (points blended, colours merging, fading out
+        at the edge), 3D = spheres at the points' height. Hidden heatmaps
+        are not in the data, so not drawn."""
         cv = self.canvas
+        cache = self.__dict__.setdefault('_heat_cache', {})
+        try:                               # fade into the canvas colour
+            bg = tuple(int(round(v * 255)) for v in _rgb(C.get('bg')
+                                                         or '#1e1e1e'))
+        except (TypeError, ValueError):
+            bg = None
         for h in self.data.get('heatmaps') or []:
-            for p in h.get('points') or []:
-                col = p.get('color') or '#888888'
-                r = float(p.get('radius') or 3.0)
-                if h.get('mode') == '3d':
+            if h.get('mode') == '3d':
+                if self._draw_heat_volume(h, cache):
+                    continue
+                for p in h.get('points') or []:    # no numpy / Pillow
+                    r = float(p.get('radius') or 3.0)
                     self.sphere((p['x'], p['y'], p.get('z', 0.0)), r * 0.5,
-                                col, width=1, rings=(0,), meridians=0)
-                else:
-                    cv.create_polygon(self.circle_pts(p['x'], p['y'], 0.0,
-                                                      r * 0.6),
-                                      fill=col, outline='', stipple='gray50')
+                                p.get('color') or '#888888', width=1,
+                                rings=(0,), meridians=0)
+                continue
+            pts = h.get('points') or []
+            key = (h.get('name'), h.get('vmin'), h.get('vmax'),
+                   h.get('colormap'), len(pts), bg,
+                   tuple((p['x'], p['y'], p['value']) for p in pts[:3]),
+                   tuple((p['x'], p['y'], p['value']) for p in pts[-3:]))
+            if cache.get(h.get('name'), (None,))[0] != key:
+                pic = heat_image(h)
+                cache[h.get('name')] = (key, pic, None if pic else
+                                        heat_surface(h, bg=bg), {})
+            _, pic, cells_, warped = cache[h.get('name')]
+            z = heat_floor(h)
+            if pic is not None:
+                self._draw_heat_picture(pic, warped, z)
+                continue
+            for x0, y0, x1, y1, col in cells_:
+                q = []
+                for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+                    sx, sy, _ = self.project(x, y, z)
+                    q += [sx, sy]
+                # outline in the same colour: no hairline gaps between cells
+                cv.create_polygon(q, fill=col, outline=col)
+
+    def _draw_heat_volume(self, h, cache):
+        """A 3D heatmap as one translucent merged volume (heat_volume),
+        cached until the data or the view changes. False when it cannot be
+        drawn that way (then spheres are drawn)."""
+        pts = h.get('points') or []
+        if not pts:
+            return True
+        o = self.project(0.0, 0.0, 0.0)
+        unit = max(math.hypot(*(a - b for a, b in zip(
+            self.project(*e)[:2], o[:2]))) for e in
+            ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+        view = (self.size(), tuple(round(v, 2) for v in o[:2]),
+                tuple(round(v, 3) for e in ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+                      for v in self.project(*e)[:2]))
+        data = (h.get('name'), h.get('vmin'), h.get('vmax'),
+                h.get('colormap'), len(pts),
+                tuple((p['x'], p['y'], p.get('z'), p['value'])
+                      for p in pts[:3] + pts[-3:]))
+        slot = cache.get(('vol', h.get('name')))
+        if not slot or slot[0] != (data, view):
+            got = heat_volume(h, self.project, self.size(), unit)
+            if got is None:
+                return False
+            img, off = got
+            try:
+                from PIL import ImageTk
+                tkimg = ImageTk.PhotoImage(img, master=self.root)
+            except ImportError:
+                import base64
+                import io
+                buf = io.BytesIO()
+                img.save(buf, 'PNG', compress_level=1)
+                tkimg = self.tk.PhotoImage(
+                    master=self.root,
+                    data=base64.b64encode(buf.getvalue()).decode('ascii'))
+            slot = ((data, view), tkimg, off)
+            cache[('vol', h.get('name'))] = slot
+        self.canvas.create_image(slot[2][0], slot[2][1], image=slot[1],
+                                 anchor='nw')
+        return True
+
+    def _draw_heat_picture(self, pic, warped, z=0.0):
+        """Lay a heatmap picture on the ground: one affine warp (the view
+        is orthographic), cached until the view changes (as draw_picture)."""
+        from PIL import Image
+        src, (x0, y0, x1, y1) = pic
+        corners = [self.project(x, y, z)[:2]
+                   for x, y in ((x0, y1), (x1, y1), (x1, y0), (x0, y0))]
+        (p0x, p0y), (p1x, p1y), _, (p3x, p3y) = corners
+        iw, ih = src.size
+        ax, ay = (p1x - p0x) / iw, (p1y - p0y) / iw
+        bx, by = (p3x - p0x) / ih, (p3y - p0y) / ih
+        det = ax * by - bx * ay
+        if abs(det) < 1e-9:
+            return
+        W, H = self.size()
+        xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+        sx0 = max(int(math.floor(min(xs))), 0)
+        sy0 = max(int(math.floor(min(ys))), 0)
+        sx1 = min(int(math.ceil(max(xs))), W)
+        sy1 = min(int(math.ceil(max(ys))), H)
+        if sx1 - sx0 < 1 or sy1 - sy0 < 1:
+            return
+        dx, dy = sx0 - p0x, sy0 - p0y
+        coef = (by / det, -bx / det, (by * dx - bx * dy) / det,
+                -ay / det, ax / det, (-ay * dx + ax * dy) / det)
+        key = (sx1 - sx0, sy1 - sy0, tuple(round(c, 6) for c in coef))
+        if warped.get('key') != key:
+            out = src.transform((sx1 - sx0, sy1 - sy0), Image.AFFINE, coef,
+                                resample=Image.BILINEAR)
+            try:
+                from PIL import ImageTk
+                img = ImageTk.PhotoImage(out, master=self.root)
+            except ImportError:
+                import base64
+                import io
+                buf = io.BytesIO()
+                out.save(buf, 'PNG', compress_level=1)
+                img = self.tk.PhotoImage(
+                    master=self.root,
+                    data=base64.b64encode(buf.getvalue()).decode('ascii'))
+            warped.update(key=key, img=img)
+        self.canvas.create_image(sx0, sy0, image=warped['img'], anchor='nw')
 
     def draw_route(self):
         """The path the selected station's routine takes (simapi)."""
