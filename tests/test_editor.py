@@ -264,3 +264,22 @@ class EditorExtrasTests(unittest.TestCase):
         path = editor_ui.routine_path({'waypoints': out})
         self.assertFalse(any(custom_edit.wall_crossed(w, a, b)
                              for a, b in zip(path, path[1:])))
+
+
+class CheckScenarioTests(unittest.TestCase):
+    """tests/checks/scenario.py is valid and keeps its secrets out."""
+
+    def test_scenario_validates_and_hides_secrets(self):
+        sys.path.insert(0, str(ROOT / 'tests' / 'checks'))
+        try:
+            import scenario
+        finally:
+            sys.path.pop(0)
+        nd, s = scenario.make('/tmp/x/auth.json')
+        self.assertEqual(editor_ui.schema_problems(nd), [])
+        shown = json.dumps(scenario.copy_without_secrets(nd))
+        for v in s.values():
+            self.assertNotIn(v, shown)
+        db = scenario.auth_db(s)
+        self.assertEqual(len(db['accounts']), 3)
+        self.assertFalse(db['default']['allow'])
