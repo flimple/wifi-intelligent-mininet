@@ -5,6 +5,9 @@ import signal
 import tempfile
 import unittest
 from types import SimpleNamespace
+import itertools
+
+_MACS = itertools.count(1)
 
 from src.top.libs.contracts import simapi as contract
 from src.top.libs.runtime import Runtime
@@ -15,7 +18,8 @@ from src.top.libs.simapi.errors import ApiError
 class Intf(object):
     def __init__(self, node, name, **kw):
         self.node, self.name, self.id = node, name, 0
-        self.ip, self.mac = None, '02:00:00:00:00:%02x' % (id(self) % 250)
+        self.ip, self.mac = None, '02:00:00:00:%02x:%02x' % divmod(
+            next(_MACS), 256)            # unique: a clash mixed up APs
         self.associatedTo, self.associatedStations = None, []
         self.mode, self.channel, self.freq, self.range = 'g', 1, 2.412, 40
         self.ssid = 'lab'
