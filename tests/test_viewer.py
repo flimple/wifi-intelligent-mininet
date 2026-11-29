@@ -89,6 +89,37 @@ class ViewerNavigationTests(unittest.TestCase):
             finally:
                 w.root.destroy()
 
+    def test_loaded_heatmap_is_drawn_and_hidden_one_is_not(self):
+        import queue
+        heat = {'name': 'h', 'mode': '2d', 'points': [
+            {'x': 0, 'y': 0, 'z': 0, 'value': 1, 'radius': 3,
+             'color': '#d73027'},
+            {'x': 5, 'y': 0, 'z': 0, 'value': 2, 'radius': 3,
+             'color': '#1a9850'}]}
+        node = {'name': 'ap1', 'kind': 'ap', 'xyz': (0, 0, 0), 'range': 20.0,
+                'ap': None, 'rssi': None, 'info': {}}
+        with tempfile.TemporaryDirectory() as home, \
+                patch.dict(os.environ, {'HOME': home}):
+            w = gui._Window(queue.Queue(), queue.Queue(), {
+                'size': (800, 600), 'title': 't', 'theme': None,
+                'allow_move': True})
+            try:
+                def stippled():
+                    w.redraw()
+                    cv = w.canvas
+                    return [i for i in cv.find_all()
+                            if cv.type(i) == 'polygon' and
+                            cv.itemcget(i, 'stipple') == 'gray50']
+                w.data = {'nodes': [node], 'links': [], 'traffic': [],
+                          'heatmaps': [heat]}
+                fills = sorted(w.canvas.itemcget(i, 'fill')
+                               for i in stippled())
+                self.assertEqual(fills, ['#1a9850', '#d73027'])
+                w.data = {'nodes': [node], 'links': [], 'traffic': []}
+                self.assertEqual(stippled(), [])        # hidden = not drawn
+            finally:
+                w.root.destroy()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -791,6 +791,8 @@ class WifiGUI(object):
                 data['clock'] = vs['clock']
             if vs.get('routes'):
                 data['routes'] = vs['routes']
+            if vs.get('heatmaps'):
+                data['heatmaps'] = vs['heatmaps']
         try:
             data['traffic'] = self.meter.rates()
         except Exception:
@@ -2383,6 +2385,7 @@ class _Window(object):
             for i, pic in enumerate(self.layout.get('pictures') or []):
                 self.draw_picture(i, pic)
         self.draw_grid()
+        self.draw_heatmaps()                       # static layer (simapi)
 
         # ranges: spheres or flat circles, depending on the toggle
         if self.v_ranges.get():
@@ -2511,6 +2514,23 @@ class _Window(object):
                            fill=C['muted'], font=('TkFixedFont', 8))
         self.perf.record(time.perf_counter() - t0)
         self.cam_saver.check()
+
+    def draw_heatmaps(self):
+        """Heatmaps loaded through simapi (heatmap_load): 2D = stippled
+        discs on the ground (a gradient cloud), 3D = spheres at the points'
+        height. Hidden heatmaps are not in the data, so not drawn."""
+        cv = self.canvas
+        for h in self.data.get('heatmaps') or []:
+            for p in h.get('points') or []:
+                col = p.get('color') or '#888888'
+                r = float(p.get('radius') or 3.0)
+                if h.get('mode') == '3d':
+                    self.sphere((p['x'], p['y'], p.get('z', 0.0)), r * 0.5,
+                                col, width=1, rings=(0,), meridians=0)
+                else:
+                    cv.create_polygon(self.circle_pts(p['x'], p['y'], 0.0,
+                                                      r * 0.6),
+                                      fill=col, outline='', stipple='gray50')
 
     def draw_route(self):
         """The path the selected station's routine takes (simapi)."""

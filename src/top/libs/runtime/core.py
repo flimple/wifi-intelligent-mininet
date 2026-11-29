@@ -12,12 +12,16 @@ try:
     from .netops import NetOps
     from .measures import Measures
     from .routines import Routines
+    from .heatmaps import Heatmaps
+    from .netconfig import ConfigAPI
 except ImportError:                     # libs/ on sys.path
     from walls import active_walls, wall_contains_point, wall_crossed
     from simapi.errors import Busy, NoDevice
     from runtime.netops import NetOps
     from runtime.measures import Measures
     from runtime.routines import Routines
+    from runtime.heatmaps import Heatmaps
+    from runtime.netconfig import ConfigAPI
 
 KINDS = ('station', 'ap', 'switch', 'host', 'router', 'controller')
 GROUPS = {'station': 'stations', 'ap': 'aps', 'switch': 'switches',
@@ -89,13 +93,14 @@ def stop_at_walls(walls, a, b, margin=WALL_MARGIN):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-class Runtime(Routines, Measures, NetOps):
+class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps):
     """Live view and control of one Mininet-WiFi network."""
 
     API = ('devices', 'get_stats', 'get_position', 'set_position') + \
-        NetOps.NETOPS_API + Measures.MEASURES_API + Routines.ROUTINES_API
+        NetOps.NETOPS_API + Measures.MEASURES_API + Routines.ROUTINES_API + \
+        Heatmaps.HEATMAP_API + ConfigAPI.CONFIG_API
     DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT + \
-        Routines.ROUTINES_DIRECT
+        Routines.ROUTINES_DIRECT + Heatmaps.HEATMAP_DIRECT
 
     def __init__(self, net, gui=None, data=None, walls=None):
         self.net = net
@@ -112,6 +117,7 @@ class Runtime(Routines, Measures, NetOps):
         self._init_netops()
         self._init_measures()
         self._init_routines()
+        self._init_heatmaps()
 
     # ----------------------------------------------------------- nodes ----
     def walls(self):
