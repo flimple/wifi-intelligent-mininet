@@ -34,8 +34,8 @@ import sys
 
 # ---------------------------------------------------------------- paths ----
 SIMULATION_SCRIPT = 'main.py'
-EDITOR_SCRIPT = 'libs/miniedit'            # compiled editor ...
-EDITOR_SOURCE = 'libs/custom_edit.py'      # ... or its source when missing
+EDITOR_SCRIPT = 'libs/miniedit'            # compiled editor, used when ...
+EDITOR_SOURCE = 'libs/custom_edit.py'      # ... its source is missing
 
 COMPILED = '__compiled__' in globals() or getattr(sys, 'frozen', False)
 HERE = os.path.dirname(os.path.realpath(sys.argv[0] if COMPILED else __file__))
@@ -489,6 +489,21 @@ class Launcher(object):
                                justify='left', padx=20, pady=8, wraplength=520,
                                bg=C['bar'], fg=C['text'])
         self.status.pack(fill='x')
+        self.fit_window(center=status is None)
+
+    def fit_window(self, center=False):
+        """Size the window to its content. Removing the system title bar
+        maps the window while still empty, and a window that cannot be
+        resized then keeps that size (8x36 under KWin / XWayland)."""
+        root = self.root
+        root.update_idletasks()
+        w, h = root.winfo_reqwidth(), root.winfo_reqheight()
+        if center:
+            x = max(0, (root.winfo_screenwidth() - w) // 2)
+            y = max(0, (root.winfo_screenheight() - h) // 2)
+            root.geometry('%dx%d+%d+%d' % (w, h, x, y))
+        else:
+            root.geometry('%dx%d' % (w, h))
 
     # ------------------------------------------------------- topology ----
     def topologies(self):
@@ -572,11 +587,10 @@ class Launcher(object):
 
     @staticmethod
     def editor_path():
-        p = os.path.join(HERE, EDITOR_SCRIPT)
-        if os.path.isfile(p):
-            return p
         src = os.path.join(HERE, EDITOR_SOURCE)
-        return src if os.path.isfile(src) else p
+        if os.path.isfile(src):
+            return src
+        return os.path.join(HERE, EDITOR_SCRIPT)
 
     def tile(self, parent, title, path, draw, action, key):
         tk, C = self.tk, self.C

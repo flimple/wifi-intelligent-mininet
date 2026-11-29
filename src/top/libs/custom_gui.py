@@ -50,6 +50,33 @@ from typing import (Any, Dict, List, Literal, Optional, Protocol, Sequence,
                     TypedDict, Union)
 
 
+def _dpi_aware():
+    """Windows display scaling (125 %, 150 %...): draw at the real
+    resolution instead of letting Windows stretch a blurry bitmap. Must run
+    before the first Tk window. Returns the scale (1.0 = 96 dpi): fonts in
+    points follow it by themselves, pixel sizes are multiplied by it."""
+    if not sys.platform.startswith('win'):
+        return 1.0
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)   # system aware
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+        try:
+            dpi = ctypes.windll.user32.GetDpiForSystem()
+        except Exception:
+            dc = ctypes.windll.user32.GetDC(0)
+            dpi = ctypes.windll.gdi32.GetDeviceCaps(dc, 88)  # LOGPIXELSX
+            ctypes.windll.user32.ReleaseDC(0, dc)
+        return max(1.0, dpi / 96.0)
+    except Exception:
+        return 1.0
+
+
+DPI = _dpi_aware()
+
+
 # ==========================================================================
 # files: atomic writes, owner of files made as root 
 # ==========================================================================
@@ -4762,7 +4789,12 @@ class NetConfig(object):
 
     def apply_stations(self):
         vlans = vlan_by_name(self.nd)
-        dhcp_vlans = set(d.get('vlan') for d in self.entries('dhcp'))
+        # a VLAN names its server (vlan.dhcp, what the editor saves); a
+        # server may also name its VLAN (dhcp.vlan)
+        dnames = set(d.get('name') for d in self.entries('dhcp'))
+        dhcp_vlans = set(d.get('vlan') for d in self.entries('dhcp')) | set(
+            v.get('name') for v in self.entries('vlans')
+            if v.get('dhcp') in dnames)
         links = dict((l['node1'], l['node2']) for l in self.entries('links')
                      if l.get('type') == 'wifi')
         for e in self.entries('stations') + self.entries('cars'):
@@ -6182,7 +6214,9 @@ def _glyph(d, name, s, col, bg):
 
 
 def icon(name, size=16, color='#1a1d23', bg=None):
-    """Tk PhotoImage of an icon (cached), or None without Pillow."""
+    """Tk PhotoImage of an icon (cached), or None without Pillow. size is
+    in 96-dpi pixels; it follows Windows display scaling (DPI)."""
+    size = max(1, int(round(size * DPI)))
     key = (name, size, color, bg)
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
@@ -6418,20 +6452,25 @@ def _C():
     return C
 
 
+_HOVERS = []                 # (widget, colours, opt): apply_theme recolours
+
+
 def hoverable(w, normal, hover, press=None, opt='bg'):
-    """Colour feedback: smooth on hover, instant on press."""
-    press = press or hover
+    """Colour feedback: smooth on hover, instant on press. The colours
+    follow theme changes (apply_theme)."""
+    col = {'normal': normal, 'hover': hover, 'press': press or hover}
+    _HOVERS.append((w, col, opt))
 
     def enter(e=None):
         if str(w.cget('state')) != 'disabled':
-            color_to(w, opt, hover)
+            color_to(w, opt, col['hover'])
 
     def leave(e=None):
-        color_to(w, opt, normal)
+        color_to(w, opt, col['normal'])
 
     def down(e=None):
         try:
-            w.configure(**{opt: press})
+            w.configure(**{opt: col['press']})
         except Exception:
             pass
     w.bind('<Enter>', enter, add='+')
@@ -6459,8 +6498,8 @@ def flat_button(tk, parent, text, cmd, accent=False, icon_name=None,
         'on_accent' if accent else 'text') if icon_name else None
     if img is not None:
         b.configure(compound='left' if text else 'center')
-    if width:
-        b.configure(width=width if img is None else width * 7)
+    if width and img is None:          # with an icon: as wide as its content
+        b.configure(width=width)
     hoverable(b, bg, hov)
     return b
 
@@ -6520,7 +6559,7 @@ class TitleBar(object):
     Windows: caption style bits + square corners (DWM), X11 / XWayland:
     _MOTIF_WM_HINTS. Any failure keeps the system title bar."""
 
-    H = 32
+    H = int(round(32 * DPI))
 
     def __init__(self, tk, root, title, on_close, on_search=None,
                  app_icon='wifi', resizable=True):
@@ -6573,6 +6612,24 @@ class TitleBar(object):
             self.frame.pack_forget()
         self.grips = ResizeGrips(root) if (self.active and
                                             resizable) else None
+        if self.active:                         # saved size too big: maximize
+            root.after_idle(self._fit_screen)
+
+    def _fit_screen(self):
+        x, y, w, h = win_rect(self.root)
+        ax, ay, aw, ah = work_area(self.root)
+        if tiny_geometry(w, h):
+            # removing the system bar maps the window while it is still
+            # empty; KWin / XWayland can then keep that size (8x36)
+            root = self.root
+            root.update_idletasks()
+            w = min(max(root.winfo_reqwidth(), 640), aw)
+            h = min(max(root.winfo_reqheight(), 480), ah)
+            root.geometry('%dx%d+%d+%d' % (w, h, ax + (aw - w) // 2,
+                                           ay + (ah - h) // 2))
+            return
+        if w > aw or h > ah or x < ax - 8 or y < ay - 8:
+            self.toggle_max()
 
     def attach_menu(self, menu):
         """Show a menu bar's cascades in the title bar (File, Edit...).
@@ -6611,8 +6668,9 @@ class TitleBar(object):
         if self.maxed:
             self.toggle_max()
             self._off = (self.root.winfo_width() // 2, self.H // 2)
-        self.root.geometry('+%d+%d' % (e.x_root - self._off[0],
-                                       e.y_root - self._off[1]))
+        _, _, w, h = win_rect(self.root)
+        win_place(self.root, e.x_root - self._off[0],
+                  e.y_root - self._off[1], w, h)
 
     def minimize(self):
         self.root.iconify()
@@ -6623,15 +6681,99 @@ class TitleBar(object):
         r = self.root
         C = _C()
         if self.maxed:
-            r.geometry(self.normal_geo)
+            ax, ay, aw, ah = work_area(r)
+            x, y, w, h = self.normal_geo or (ax + aw // 8, ay + ah // 8,
+                                             aw * 3 // 4, ah * 3 // 4)
+            if w >= aw or h >= ah:              # was full size: shrink
+                x, y, w, h = ax + aw // 8, ay + ah // 8, aw * 3 // 4, \
+                    ah * 3 // 4
+            win_place(r, x, y, w, h)
             self.maxed = False
             bind_icon(self.max_btn, 'maximize', 12, 'title_fg')
         else:
-            self.normal_geo = r.geometry()
-            r.geometry('%dx%d+0+0' % (r.winfo_screenwidth(),
-                                      r.winfo_screenheight() - 40))
+            self.normal_geo = win_rect(r)
+            win_place(r, *work_area(r))
             self.maxed = True
             bind_icon(self.max_btn, 'restore', 12, 'title_fg')
+
+
+def work_area(root):
+    """(x, y, width, height) of the screen without the taskbar / panels,
+    in Tk's coordinates."""
+    if sys.platform.startswith('win'):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            rc = wintypes.RECT()
+            # SPI_GETWORKAREA: same (DPI-scaled) units as Tk's geometry
+            if ctypes.windll.user32.SystemParametersInfoW(
+                    48, 0, ctypes.byref(rc), 0):
+                return (rc.left, rc.top, rc.right - rc.left,
+                        rc.bottom - rc.top)
+        except Exception:
+            pass
+    else:
+        try:                            # X11: _NET_WORKAREA of the desktop
+            out = root.tk.call('exec', 'xprop', '-root', '_NET_WORKAREA')
+            nums = [int(n) for n in
+                    str(out).split('=', 1)[1].replace(',', ' ').split()[:4]]
+            if len(nums) == 4 and nums[2] > 0 and nums[3] > 0:
+                return tuple(nums)
+        except Exception:
+            pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+def _hwnd(root):
+    import ctypes
+    return ctypes.windll.user32.GetParent(root.winfo_id())
+
+
+def win_rect(root):
+    """(x, y, width, height) of the whole window."""
+    if sys.platform.startswith('win'):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            rc = wintypes.RECT()
+            if ctypes.windll.user32.GetWindowRect(_hwnd(root),
+                                                  ctypes.byref(rc)):
+                return (rc.left, rc.top, rc.right - rc.left,
+                        rc.bottom - rc.top)
+        except Exception:
+            pass
+    return (root.winfo_x(), root.winfo_y(), root.winfo_width(),
+            root.winfo_height())
+
+
+def win_place(root, x, y, w, h):
+    """Put the whole window at x, y with size w x h. On Windows Tk still
+    adds the removed caption and borders to `wm geometry`, so the window
+    is placed by the system instead."""
+    if sys.platform.startswith('win'):
+        try:
+            import ctypes
+            # SWP_NOZORDER | SWP_NOACTIVATE
+            if ctypes.windll.user32.SetWindowPos(_hwnd(root), 0, int(x),
+                                                 int(y), int(w), int(h),
+                                                 0x0004 | 0x0010):
+                return
+        except Exception:
+            pass
+    root.geometry('%dx%d+%d+%d' % (w, h, x, y))
+
+
+def tiny_geometry(w, h):
+    """True for a window too small to be a real size (never save it)."""
+    return w < 200 or h < 150
+
+
+def saved_geometry(root):
+    """root.geometry(), or None when the window is collapsed to a sliver."""
+    root.update_idletasks()
+    if tiny_geometry(root.winfo_width(), root.winfo_height()):
+        return None
+    return root.geometry()
 
 
 def strip_decorations(root):
@@ -6731,9 +6873,7 @@ class ResizeGrips(object):
     def start(self, e):
         m = self.edge(e)
         if m:
-            r = self.root
-            self.mode = (m, e.x_root, e.y_root, r.winfo_x(), r.winfo_y(),
-                         r.winfo_width(), r.winfo_height())
+            self.mode = (m, e.x_root, e.y_root) + win_rect(self.root)
 
     def drag(self, e):
         if not self.mode:
@@ -6747,7 +6887,7 @@ class ResizeGrips(object):
             wx, w = wx + (w - w2), w2
         if 's' in m:
             h = max(360, h + dy)
-        self.root.geometry('%dx%d+%d+%d' % (w, h, wx, wy))
+        win_place(self.root, wx, wy, w, h)
 
 
 class Guide(object):
@@ -6961,6 +7101,18 @@ def apply_theme(root, name):
         for ch in w.winfo_children():
             walk(ch)
     walk(root)
+    alive = []                          # hover colours follow too
+    for w, col, opt in _HOVERS:
+        try:
+            if not w.winfo_exists():
+                continue
+        except Exception:
+            continue
+        m = fgmap if opt in ('fg', 'foreground') else bgmap
+        for k, v in col.items():
+            col[k] = m.get(_norm_col(root, v), v)
+        alive.append((w, col, opt))
+    _HOVERS[:] = alive
     style_ttk(root)
     retint()                            # icons follow the palette
 
@@ -12637,7 +12789,9 @@ class _Window(object):
         except Exception:
             pass
         try:
-            self.props.set('window', 'geometry', self.root.geometry())
+            geo = saved_geometry(self.root)
+            if geo:
+                self.props.set('window', 'geometry', geo)
             self.props.set('window', 'ribbon_tab', self.ribbon.current)
             self.props.set('window', 'ribbon_collapsed', self.ribbon.collapsed)
             self.props.save()
