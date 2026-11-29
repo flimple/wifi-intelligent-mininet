@@ -317,6 +317,117 @@ ICON_NAMES = ('new', 'open', 'save', 'undo', 'redo', 'select', 'link', 'wall',
               'gpu', 'bolt')
 
 
+def _drawn(d, name, s, col, w):
+    """The more detailed glyphs, in fractions of the box (0..1)."""
+    P = lambda fx, fy: (fx * s, fy * s)                     # noqa
+    B = lambda x0, y0, x1, y1: [x0 * s, y0 * s, x1 * s, y1 * s]  # noqa
+    L = lambda *pts: d.line([P(*q) for q in pts], fill=col, width=w,  # noqa
+                            joint='curve')
+    clear = (0, 0, 0, 0)
+    if name in ('undo', 'redo'):
+        f = (lambda x: x) if name == 'undo' else (lambda x: 1 - x)  # mirror
+        L((f(.26), .34), (f(.56), .34))
+        L((f(.56), .78), (f(.36), .78))
+        x0, x1 = sorted((f(.34), f(.78)))
+        d.arc(B(x0, .34, x1, .78), -90 if name == 'undo' else 90,
+              90 if name == 'undo' else 270, fill=col, width=w)
+        L((f(.38), .20), (f(.22), .34), (f(.38), .48))
+    elif name == 'link':
+        r = .14 * s
+        d.rounded_rectangle(B(.10, .36, .58, .64), r, outline=col, width=w)
+        d.rounded_rectangle(B(.42, .36, .90, .64), r, outline=col, width=w)
+    elif name == 'wall':
+        L((.14, .24), (.86, .24), (.86, .76), (.14, .76), (.14, .24))
+        L((.14, .413), (.86, .413))
+        L((.14, .587), (.86, .587))
+        for x, y0, y1 in ((.5, .24, .413), (.32, .413, .587),
+                          (.68, .413, .587), (.5, .587, .76)):
+            L((x, y0), (x, y1))
+    elif name == 'help':
+        d.ellipse(B(.14, .14, .86, .86), outline=col, width=w)
+        d.arc(B(.39, .27, .61, .49), 180, 400, fill=col, width=w)
+        L((.585, .455), (.5, .52), (.5, .60))
+        d.ellipse(B(.455, .67, .545, .76), fill=col)
+    elif name == 'route':
+        L((.24, .76), (.54, .76))
+        d.arc(B(.40, .48, .68, .76), -90, 90, fill=col, width=w)
+        L((.54, .48), (.40, .48))
+        d.arc(B(.26, .26, .54, .48), 90, 270, fill=col, width=w)
+        L((.40, .26), (.52, .26))
+        d.ellipse(B(.14, .70, .26, .82), fill=col)
+        d.ellipse(B(.60, .10, .86, .36), fill=col)          # pin
+        d.polygon([P(.62, .28), P(.73, .46), P(.84, .28)], fill=col)
+        d.ellipse(B(.69, .19, .77, .27), fill=clear)
+    elif name == 'eye':
+        n = 16
+        top = [P(.12 + .76 * i / n, .5 - .24 * math.sin(math.pi * i / n))
+               for i in range(n + 1)]
+        bot = [P(.12 + .76 * i / n, .5 + .24 * math.sin(math.pi * i / n))
+               for i in range(n, -1, -1)]
+        d.line(top + bot, fill=col, width=w, joint='curve')
+        d.ellipse(B(.37, .37, .63, .63), outline=col, width=w)
+        d.ellipse(B(.45, .45, .55, .55), fill=col)
+    elif name == 'settings':
+        teeth, pts = 8, []
+        for i in range(teeth * 2):
+            ang = math.pi * i / teeth
+            r = .36 if i % 2 == 0 else .27
+            for da in (-.17, .17):
+                pts.append(P(.5 + r * math.cos(ang + da),
+                             .5 + r * math.sin(ang + da)))
+        d.line(pts + pts[:1], fill=col, width=w, joint='curve')
+        d.ellipse(B(.39, .39, .61, .61), outline=col, width=w)
+    elif name == 'tree':
+        L((.22, .16), (.22, .80))
+        for y in (.30, .52, .74):
+            L((.22, y), (.44, y))
+            d.rectangle(B(.48, y - .07, .84, y + .07), outline=col, width=w)
+        d.rectangle(B(.14, .10, .30, .22), fill=col)
+    elif name == 'ap':
+        d.rounded_rectangle(B(.12, .56, .88, .82), .05 * s, outline=col,
+                            width=w)
+        L((.28, .56), (.22, .20))
+        L((.72, .56), (.78, .20))
+        for x in (.32, .44, .56):
+            d.ellipse(B(x - .035, .655, x + .035, .725), fill=col)
+        L((.66, .69), (.76, .69))
+        d.arc(B(.38, .18, .62, .42), 220, 320, fill=col, width=w)
+        d.arc(B(.30, .10, .70, .50), 225, 315, fill=col, width=w)
+    elif name == 'sta':
+        d.rounded_rectangle(B(.22, .22, .78, .62), .03 * s, outline=col,
+                            width=w)
+        L((.22, .62), (.10, .76), (.90, .76), (.78, .62))
+        L((.44, .69), (.56, .69))
+    elif name == 'car':
+        L((.10, .66), (.10, .52), (.24, .48), (.34, .32), (.66, .32),
+          (.78, .48), (.90, .52), (.90, .66), (.82, .66))
+        L((.42, .66), (.58, .66))
+        L((.18, .66), (.10, .66))
+        L((.30, .48), (.78, .48))
+        L((.50, .32), (.50, .48))
+        for x in (.30, .70):
+            d.ellipse(B(x - .11, .55, x + .11, .77), outline=col, width=w)
+    elif name == 'switch':
+        d.rounded_rectangle(B(.08, .32, .92, .68), .04 * s, outline=col,
+                            width=w)
+        for i in range(5):
+            x = .18 + i * .13
+            d.rectangle(B(x, .43, x + .08, .53), fill=col)
+        L((.18, .60), (.60, .60))
+        d.ellipse(B(.76, .44, .84, .52), fill=col)
+    elif name == 'gpu':
+        L((.10, .18), (.10, .84))
+        d.rectangle(B(.10, .26, .90, .68), outline=col, width=w)
+        d.ellipse(B(.22, .33, .50, .61), outline=col, width=w)
+        d.ellipse(B(.33, .44, .39, .50), fill=col)
+        d.rectangle(B(.60, .38, .78, .56), fill=col)
+        for x in (.30, .42, .54, .66):
+            L((x, .68), (x, .78))
+    else:
+        return False
+    return True
+
+
 def _glyph(d, name, s, col, bg):
     """Draw icon `name` in a box of size s (ImageDraw d, already 4x)."""
     w = max(2, s // 12)
@@ -326,6 +437,8 @@ def _glyph(d, name, s, col, bg):
     L = lambda pts: d.line(pts, fill=col, width=w, joint='curve')  # noqa
     R = lambda box, fill=None: d.rectangle(box, outline=col, width=w,  # noqa
                                            fill=fill)
+    if _drawn(d, name, s, col, max(2, s // 14)):
+        return
     if name == 'new':
         L([(a + s * .1, a), (b - s * .2, a), (b, a + s * .2), (b, b),
            (a + s * .1, b), (a + s * .1, a)])
@@ -339,30 +452,11 @@ def _glyph(d, name, s, col, bg):
         R([a, a, b, b])
         R([a + s * .16, a, b - s * .16, a + s * .22])
         R([a + s * .12, mid + s * .04, b - s * .12, b])
-    elif name in ('undo', 'redo'):
-        x0, x1 = (b, a) if name == 'undo' else (a, b)
-        d.arc([a, a + s * .12, b, b], 200 if name == 'undo' else -20,
-              340 if name == 'undo' else 160, fill=col, width=w)
-        tip = (a + s * .02, mid) if name == 'undo' else (b - s * .02, mid)
-        sgn = 1 if name == 'undo' else -1
-        L([(tip[0] + sgn * s * .2, tip[1] - s * .02), tip,
-           (tip[0] + sgn * s * .06, tip[1] - s * .2)])
     elif name == 'select':
         d.polygon([(a + s * .1, a), (a + s * .1, b - s * .08),
                    (mid - s * .04, mid + s * .14), (mid + s * .14, b),
                    (mid + s * .26, b - s * .1), (mid + s * .06, mid + s * .06),
                    (b - s * .08, mid + s * .04)], fill=col)
-    elif name == 'link':
-        for cx in (a + s * .2, b - s * .2):
-            d.ellipse([cx - s * .14, mid - s * .14, cx + s * .14,
-                       mid + s * .14], outline=col, width=w)
-        L([(a + s * .34, mid), (b - s * .34, mid)])
-    elif name == 'wall':
-        for row in range(3):
-            y0 = a + row * (b - a) / 3
-            R([a, y0, b, y0 + (b - a) / 3])
-            off = (b - a) / 2 if row % 2 else (b - a) / 4
-            L([(a + off, y0), (a + off, y0 + (b - a) / 3)])
     elif name == 'picture':
         R([a, a + s * .06, b, b - s * .06])
         d.polygon([(a + s * .06, b - s * .12), (mid - s * .08, mid),
@@ -397,41 +491,16 @@ def _glyph(d, name, s, col, bg):
                     fill=col)
     elif name == 'check':
         L([(a, mid), (mid - s * .08, b - s * .1), (b, a + s * .06)])
-    elif name == 'settings':
-        for i in range(8):
-            ang = i * math.pi / 4
-            L([(mid + math.cos(ang) * s * .2, mid + math.sin(ang) * s * .2),
-               (mid + math.cos(ang) * s * .33, mid + math.sin(ang) * s * .33)])
-        d.ellipse([mid - s * .2, mid - s * .2, mid + s * .2, mid + s * .2],
-                  outline=col, width=w)
-        d.ellipse([mid - s * .07, mid - s * .07, mid + s * .07, mid + s * .07],
-                  fill=col)
     elif name == 'search':
         d.ellipse([a, a, mid + s * .12, mid + s * .12], outline=col, width=w)
         L([(mid + s * .08, mid + s * .08), (b, b)])
-    elif name == 'help':
-        d.ellipse([a, a, b, b], outline=col, width=w)
-        d.arc([mid - s * .14, a + s * .14, mid + s * .14, mid + s * .06],
-              180, 90, fill=col, width=w)
-        L([(mid, mid + s * .02), (mid, mid + s * .1)])
-        d.ellipse([mid - w, b - s * .2 - w, mid + w, b - s * .2 + w],
-                  fill=col)
     elif name == 'heat':
         for i, r in enumerate((.36, .24, .12)):
             d.ellipse([mid - s * r, mid - s * r, mid + s * r, mid + s * r],
                       outline=col, width=w)
-    elif name == 'route':
-        L([(a, b), (a + s * .2, mid), (mid, b - s * .14), (b - s * .14, a)])
-        d.ellipse([b - s * .26, a - s * .02, b - s * .02, a + s * .22],
-                  fill=col)
     elif name == 'clock':
         d.ellipse([a, a, b, b], outline=col, width=w)
         L([(mid, a + s * .16), (mid, mid), (mid + s * .16, mid + s * .1)])
-    elif name == 'eye':
-        d.arc([a, a + s * .14, b, b + s * .3], 200, 340, fill=col, width=w)
-        d.arc([a, a - s * .3, b, b - s * .14], 20, 160, fill=col, width=w)
-        d.ellipse([mid - s * .1, mid - s * .1, mid + s * .1, mid + s * .1],
-                  fill=col)
     elif name == 'lock':
         R([a + s * .06, mid - s * .04, b - s * .06, b])
         d.arc([mid - s * .2, a, mid + s * .2, mid + s * .24], 180, 0,
@@ -440,8 +509,8 @@ def _glyph(d, name, s, col, bg):
         for r in (.4, .27, .14):
             d.arc([mid - s * r, b - s * r - s * .06, mid + s * r,
                    b + s * r - s * .06], 225, 315, fill=col, width=w)
-        d.ellipse([mid - w * 1.2, b - s * .12, mid + w * 1.2,
-                   b - s * .12 + w * 2.4], fill=col)
+        d.ellipse([mid - s * .06, b - s * .1, mid + s * .06, b + s * .02],
+                  fill=col)
     elif name == 'export':
         R([a, mid - s * .04, b, b])
         L([(mid, a), (mid, mid + s * .14)])
@@ -461,37 +530,15 @@ def _glyph(d, name, s, col, bg):
         for (fx, fy) in ((.3, .3), (.7, .7), (.5, .5), (.3, .7), (.7, .3)):
             x, y = a + (b - a) * fx, a + (b - a) * fy
             d.ellipse([x - w, y - w, x + w, y + w], fill=col)
-    elif name == 'tree':
-        L([(a + s * .1, a), (a + s * .1, b)])
-        for y in (a + s * .14, mid, b - s * .14):
-            L([(a + s * .1, y), (mid, y)])
-            R([mid, y - s * .08, b, y + s * .08])
     elif name == 'terminal':
         R([a, a + s * .06, b, b - s * .06])
         L([(a + s * .14, mid - s * .12), (a + s * .3, mid),
            (a + s * .14, mid + s * .12)])
         L([(mid, mid + s * .14), (b - s * .14, mid + s * .14)])
-    elif name in ('ap', 'wifi_ap'):
-        R([a, mid, b, b - s * .06])
-        L([(mid, mid), (mid, a + s * .12)])
-        d.arc([mid - s * .24, a - s * .04, mid + s * .24, a + s * .44],
-              220, 320, fill=col, width=w)
-    elif name == 'sta':
-        R([a + s * .14, a, b - s * .14, b])
-        L([(mid - s * .08, b - s * .14), (mid + s * .08, b - s * .14)])
-    elif name == 'car':
-        d.polygon([(a, mid + s * .14), (a + s * .14, mid - s * .1),
-                   (b - s * .14, mid - s * .1), (b, mid + s * .14)],
-                  outline=col, width=w)
-        R([a, mid + s * .06, b, b - s * .14])
     elif name == 'host':
         R([a, a, b, mid + s * .14])
         L([(mid, mid + s * .14), (mid, b)])
         L([(a + s * .14, b), (b - s * .14, b)])
-    elif name == 'switch':
-        R([a, mid - s * .16, b, mid + s * .16])
-        for x in (a + s * .14, mid, b - s * .14):
-            d.rectangle([x - w, mid - w, x + w, mid + w], fill=col)
     elif name == 'ctrl':
         pts = [(mid + s * .36 * math.cos(math.pi / 6 + i * math.pi / 3),
                 mid + s * .36 * math.sin(math.pi / 6 + i * math.pi / 3))
@@ -520,11 +567,6 @@ def _glyph(d, name, s, col, bg):
             L([(a, y), (b, y)])
         for x in (a + s * .2, b - s * .2):
             L([(x, a), (x, b)])
-    elif name == 'gpu':
-        R([a, a + s * .14, b, b - s * .14])
-        R([mid - s * .14, mid - s * .12, mid + s * .14, mid + s * .12])
-        for x in (a + s * .18, b - s * .18):
-            L([(x, b - s * .14), (x, b)])
     else:                                    # unknown: a small square
         R([mid - s * .2, mid - s * .2, mid + s * .2, mid + s * .2])
 
