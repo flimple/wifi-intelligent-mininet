@@ -45,9 +45,9 @@ finished when its acceptance passes and it is committed and pushed.
 | 3 | Network operations: `refresh_network`, `force_connect`, `force_disconnect`, ban/allow lists (iptables/ebtables in the device's namespace or OVS flows), `get_ip_list`, `run_commands`, `set_channel`, `set_band`; every change triggers refresh | `python3 -m unittest tests.test_runtime_netops` → OK; live demo in Notes | | finished |
 | 4 | Measurements: `get_measures` for every kind in `MEASURE_KINDS`, exact dict formats of the contract | `python3 -m unittest tests.test_runtime_measures` → OK; live: every kind returns its format for one device of each type | | finished |
 | 5 | Routines + clock: playback engine (`start`, `after`, `loop`, `clock`, `manual`), `stop_routine(None)` stops all, `take_control`, `create_routine` (uses `routes.plan_path`; straight-line stub until D2's module lands), day/night clock (viewer display, `get_clock`, `set_clock` stops traffic + routines, clock-bound routines restart); viewer: clicking a station draws its planned path | `python3 -m unittest tests.test_runtime_routines` → OK; live: a looped routine moves a station and stop_routine stops it | | finished |
-| 6 | Network config at run time: VLANs (named, SSID → VLAN, per-SSID radios, trunk/access ports), firewalls (rules, default policy, banned/allowed), DHCP (dnsmasq, udhcpd, kea, isc-dhcpd inside the router/host namespace), preplanned commands | `python3 -m unittest tests.test_runtime_config` → OK; live: a two-VLAN topology gets leases from each of the four servers | todo |
-| 7 | Security: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused | todo |
-| 8 | Heatmaps: `heatmap_load` (dict, JSON, CSV, path), 2D gradient cloud and 3D spheres in the viewer as a static layer, `heatmap_enable` toggle (hidden = not drawn) | `python3 -m unittest tests.test_viewer` → OK; screenshot of a loaded heatmap | todo |
+| 6 | Network config at run time: VLANs (named, SSID → VLAN, per-SSID radios, trunk/access ports), firewalls (rules, default policy, banned/allowed), DHCP (dnsmasq, udhcpd, kea, isc-dhcpd inside the router/host namespace), preplanned commands | `python3 -m unittest tests.test_runtime_config` → OK; live: a two-VLAN topology gets leases from each of the four servers | doing |
+| 7 | Security: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused | doing |
+| 8 | Heatmaps: `heatmap_load` (dict, JSON, CSV, path), 2D gradient cloud and 3D spheres in the viewer as a static layer, `heatmap_enable` toggle (hidden = not drawn) | `python3 -m unittest tests.test_viewer` → OK; screenshot of a loaded heatmap | doing |
 | 9 | Live verification of tasks 1-8 on Mininet-WiFi, rebuild `mininet-launcher`, docs for the API (`docs/` request to merger = self) | `sudo python3 tests/live_network_smoke.py` → PASS; API demo script runs end to end | todo |
 
 States: `todo` · `doing` · `finished` · `blocked` (say why under Notes).
@@ -198,3 +198,17 @@ board branch, never mixed into device work.
   mouse click (XTest) on sta2 drew its path, the status panel showed the API
   and clock lines.
 
+### Backup branch `backup/D1` (written on the D2 PC, never merged by the board)
+
+- Cut from `origin/device/D1` at 8dcb73d (tasks 1-5 by D1). Tasks 6-8 here:
+  `runtime/netconfig.py` (VLAN ports and router interfaces, the four DHCP
+  servers, firewalls, preplanned commands, SSIDs / BSSes with every security
+  mode, internal EAP and FreeRADIUS, station credentials), `authdb.py`,
+  `runtime/heatmaps.py` and the viewer's heatmap layer. `build_network`
+  applies the sections; `net.stop()` stops what they started.
+- Tests: `tests.test_authdb`, `tests.test_runtime_config`,
+  `tests.test_runtime_heatmaps`, one new viewer test. None of it ran on
+  Mininet-WiFi: the live acceptance of tasks 6-8 and all of task 9 are open.
+- Per-account VLANs: an account lands in its SSID's VLAN; `decide()` admits or
+  refuses it at every login. A RADIUS VLAN reply different from the SSID's
+  VLAN is sent but not applied (hostapd dynamic_vlan is not set up).
