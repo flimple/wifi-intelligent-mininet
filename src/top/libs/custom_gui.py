@@ -4066,6 +4066,7 @@ server wim-inner {
 
 
 DHCP_SETTLE_S = 1.0              # a server that cannot start dies by then
+WHOLE_DEVICE_DHCP = ('kea', 'isc-dhcpd')   # bind UDP 67 on every address
 UDHCPC_SCRIPT = """#!/bin/sh
 # udhcpc hook (runs in the station's namespace; host DNS untouched)
 case "$1" in
@@ -4355,12 +4356,20 @@ class NetConfig(object):
     def stop(self):
         self._stop.set()
         for node, p in reversed(self.procs):
-            if p.poll() is None:
-                p.terminate()
-                try:
-                    p.wait(3)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+            # A refused signal (e.g. an AppArmor profile that only accepts
+            # signals from unconfined processes) must not stop the rest.
+            try:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(3)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(3)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print('*** config: could not stop %s (pid %s): %s' % (
+                    ' '.join(map(str, getattr(p, 'args', [])[-3:])),
+                    getattr(p, 'pid', '?'), e), flush=True)
         for fn in reversed(self.cleanups):
             try:
                 fn()
@@ -4654,6 +4663,27 @@ class NetConfig(object):
     def apply_dhcp(self):
         vlans = vlan_by_name(self.nd)
         started = []
+        # Kea and ISC dhcpd each hold UDP port 67 for the whole device, so
+        # they cannot share it with another DHCP server (dnsmasq and udhcpd
+        # bind per interface and can).
+        by_node = {}
+        for d in self.entries('dhcp'):
+            by_node.setdefault(d.get('node'), []).append(d)
+        for name, ds in sorted(by_node.items(), key=lambda kv: str(kv[0])):
+            greedy = [d for d in ds
+                      if d.get('software') in WHOLE_DEVICE_DHCP]
+            if greedy and len(ds) > 1:
+                self.problem(
+                    'DHCP %s run on the same device %s; %s hold%s UDP port '
+                    '67 for the whole device, so only one of them can '
+                    'answer: put each on its own device' % (
+                        ' and '.join('%s (%s)' % (
+                            d.get('name'), d.get('software') or 'dnsmasq')
+                            for d in ds), name,
+                        ' and '.join(sorted(set(
+                            d['software'] for d in greedy))),
+                        's' if len(set(d['software'] for d in greedy)) == 1
+                        else ''))
         for d in self.entries('dhcp'):
             node = self.node(d.get('node'))
             if node is None:

@@ -404,6 +404,30 @@ class ApplyTests(unittest.TestCase):
                             for _, a in self.rt.pexecs))
         cfg.stop()
 
+    def test_kea_or_isc_cannot_share_a_device_with_another_server(self):
+        second = {'name': 'd2', 'software': 'udhcpd', 'node': 'r1',
+                  'vlan': 'staff'}
+        self.nd['dhcp'].append(second)                # dnsmasq + udhcpd: ok
+        self.assertEqual(self.apply().problems, [])
+        self.nd['dhcp'][0]['software'] = 'kea'
+        problems = self.apply().problems
+        self.assertEqual(len(problems), 1)
+        self.assertIn('DHCP d1 (kea) and d2 (udhcpd) run on the same device '
+                      'r1; kea holds UDP port 67', problems[0])
+
+    def test_stop_goes_on_when_a_signal_is_refused(self):
+        cfg = self.apply()
+        refused, other = Proc(['kea-dhcp4']), Proc(['dhcpd'])
+
+        def no(*a):
+            raise PermissionError(1, 'Operation not permitted')
+        refused.terminate = no
+        cfg.procs = [(None, other), (None, refused)]   # stopped in reverse
+        with mock.patch('builtins.print'):
+            cfg.stop()
+        self.assertTrue(other.done)                    # still stopped
+        self.assertFalse(os.path.exists(cfg.work))     # still cleaned up
+
     def test_plain_topology_is_untouched_and_stop_is_chained(self):
         self.assertIsNone(nc.apply_sections(self.net, {'stations': [
             {'name': 'sta1', 'params': {}}]}))

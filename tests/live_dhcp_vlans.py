@@ -7,9 +7,11 @@ each of the four DHCP servers.
 
 Router r1 routes VLANs staff (10) and guest (20) over a trunk to s1; ap1
 serves SSID Staff (VLAN 10), ap2 SSID Guest (VLAN 20), each with one
-station that has no static address. Run A: dnsmasq on staff, BusyBox udhcpd
-on guest. Run B: Kea on staff, ISC dhcpd on guest (they need the AppArmor
-override that ./install_deps.sh writes). A station passes when it holds an
+station that has no static address. The staff server runs on the router,
+the guest server on its own host dhcp2 (access port in VLAN 20): Kea and
+ISC dhcpd each hold UDP port 67 for a whole device, so they cannot share
+one. Run A: dnsmasq (staff), BusyBox udhcpd (guest). Run B: Kea (staff),
+ISC dhcpd (guest); both need the AppArmor override ./install_deps.sh writes. A station passes when it holds an
 address of its VLAN's range and pings its gateway.
 
 Not part of `python3 -m unittest discover -s tests` (no TestCase here).
@@ -54,7 +56,9 @@ def topology(staff_sw, guest_sw):
         'stations': [sta('sta1', 'Staff', '22,22,0'),
                      sta('sta2', 'Guest', '62,22,0')],
         'hosts': [{'name': 'r1', 'params': {'ip': None, 'position': '40,40,0'},
-                   'x': {'role': 'router'}}],
+                   'x': {'role': 'router'}},
+                  {'name': 'dhcp2', 'params': {'ip': '192.168.20.2/24',
+                                               'position': '60,40,0'}}],
         'switches': [{'name': 's1', 'params': {
             'cls': 'OVSKernelSwitch', 'failMode': 'standalone',
             'dpid': '0000000000000010', 'position': '40,30,0'}}],
@@ -66,6 +70,8 @@ def topology(staff_sw, guest_sw):
              'params': trunk([20])},
             {'type': 'wired', 'node1': 's1', 'node2': 'r1',
              'params': trunk([10, 20])},
+            {'type': 'wired', 'node1': 's1', 'node2': 'dhcp2',
+             'params': {'x': {'vlan': {'mode': 'access', 'vlan': 20}}}},
             {'type': 'wifi', 'node1': 'sta1', 'node2': 'ap1'},
             {'type': 'wifi', 'node1': 'sta2', 'node2': 'ap2'}],
         'start': {'ap1': [], 'ap2': [], 's1': []},
@@ -73,7 +79,7 @@ def topology(staff_sw, guest_sw):
                    'gateway': subnet.replace('0/24', '1'), 'router': 'r1',
                    'dhcp': 'd-' + name} for name, vid, _, subnet in VLANS],
         'dhcp': [{'name': 'd-' + name, 'software': software[name],
-                  'node': 'r1', 'vlan': name,
+                  'node': 'r1' if name == 'staff' else 'dhcp2', 'vlan': name,
                   'range': [subnet.replace('0/24', '100'),
                             subnet.replace('0/24', '150')],
                   'lease_s': 600} for name, _, _, subnet in VLANS],
