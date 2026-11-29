@@ -259,16 +259,24 @@ def xy(rows):
 
 
 # ============================================================ train ====
-def train(rows, seed=0, n_trees=25):
+def train(rows, seed=0, n_trees=25, sklearn=None):
+    """scikit-learn when installed (sklearn=None), else pure Python."""
     X, y = xy(rows)
-    return RandomForest(n_trees=n_trees, max_depth=8, min_leaf=3, seed=seed,
-                        features=FEATURES).fit(X, y)
+    m = RandomForest(n_trees=n_trees, max_depth=8, min_leaf=3, seed=seed,
+                     features=FEATURES)
+    if sklearn is not False:
+        try:
+            return m.fit_sklearn(X, y)
+        except ImportError:
+            if sklearn:
+                raise
+    return m.fit(X, y)
 
 
 def evaluate_model(model, rows):
     X, y = xy(rows)
     base = [int(x[0] < -72.0) for x in X]          # plain RSSI threshold
-    return {'rows': len(y), 'poor_rows': sum(y),
+    return {'rows': len(y), 'poor_rows': sum(y), 'trainer': model.trainer,
             'forest': scores(y, model.predict(X)),
             'rssi_baseline': scores(y, base)}
 
@@ -575,7 +583,8 @@ def report_markdown(r):
              lay['held_out_points'], r['seconds']), '',
          '## Good / bad signal model (held-out positions)', '',
          '| Model | Accuracy | Precision | Recall | F1 |', '|---|---|---|---|---|']
-    for k, label in (('forest', 'Random forest (25 trees)'),
+    for k, label in (('forest', 'Random forest (25 trees, %s)'
+                      % m.get('trainer', 'pure-python')),
                      ('rssi_baseline', 'RSSI < -72 dBm baseline')):
         s = m[k]
         L.append('| %s | %.3f | %.3f | %.3f | %.3f |' % (

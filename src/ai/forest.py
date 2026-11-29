@@ -74,6 +74,7 @@ class RandomForest(object):
         self.max_features, self.seed = max_features, seed
         self.features = list(features)
         self.trees = []
+        self.trainer = 'pure-python'
 
     def fit(self, X, y):
         if not X or len(set(y)) < 2:
@@ -88,6 +89,30 @@ class RandomForest(object):
                                     self.min_leaf, n_feat, rng))
         return self
 
+    def fit_sklearn(self, X, y):
+        """Train with scikit-learn's RandomForestClassifier, keep its trees
+        in this JSON form (so model files never need pickle)."""
+        from sklearn.ensemble import RandomForestClassifier
+        if not X or len(set(y)) < 2:
+            raise ValueError('training needs rows of both classes')
+        clf = RandomForestClassifier(
+            n_estimators=self.n_trees, max_depth=self.max_depth,
+            min_samples_leaf=self.min_leaf,
+            max_features=self.max_features or 'sqrt',
+            random_state=self.seed).fit(X, y)
+        pos = list(clf.classes_).index(1)
+
+        def node(t, i):
+            if t.children_left[i] == -1:            # leaf
+                v = t.value[i][0]
+                return {'p': float(v[pos] / v.sum()) if v.sum() else 0.0}
+            return {'f': int(t.feature[i]), 't': float(t.threshold[i]),
+                    'l': node(t, t.children_left[i]),
+                    'r': node(t, t.children_right[i])}
+        self.trees = [node(e.tree_, 0) for e in clf.estimators_]
+        self.trainer = 'scikit-learn'
+        return self
+
     def predict_proba(self, X):
         return [sum(_leaf(t, x) for t in self.trees) / len(self.trees)
                 for x in X]
@@ -97,6 +122,7 @@ class RandomForest(object):
 
     def to_dict(self):
         return {'kind': 'random_forest', 'features': self.features,
+                'trainer': self.trainer,
                 'params': {'n_trees': self.n_trees,
                            'max_depth': self.max_depth,
                            'min_leaf': self.min_leaf,
@@ -110,6 +136,7 @@ class RandomForest(object):
             raise ValueError('not a random forest model')
         m = cls(features=d.get('features') or (), **d['params'])
         m.trees = d['trees']
+        m.trainer = d.get('trainer', 'pure-python')
         return m
 
     def save(self, path):

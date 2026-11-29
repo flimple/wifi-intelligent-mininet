@@ -21,6 +21,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: sudo apt-get update && sudo apt-get install -y python3-tk patchelf xvfb
+      - run: python3 -m pip install scikit-learn
       - run: python3 -m unittest discover -s tests
       - run: build/editor/build_linux.sh "$RUNNER_TEMP"
       - name: Smoke test (--export works without Mininet)

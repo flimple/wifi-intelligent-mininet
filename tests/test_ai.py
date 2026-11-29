@@ -201,5 +201,38 @@ class LiveTests(unittest.TestCase):
         self.assertIn(('heatmap_enable', (True, 'h')), sim.calls)
 
 
+class SklearnForestTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import sklearn  # noqa: F401
+        except ImportError:
+            self.skipTest('scikit-learn not installed')
+
+    def test_converted_trees_predict_like_sklearn(self):
+        from sklearn.ensemble import RandomForestClassifier
+        rng = random.Random(2)
+        X = [[rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(0, 5)]
+             for _ in range(300)]
+        y = [int((a > 0) != (b > 0)) for a, b, _ in X]
+        m = forest.RandomForest(n_trees=10, max_depth=6, seed=4).fit_sklearn(
+            X, y)
+        ref = RandomForestClassifier(n_estimators=10, max_depth=6,
+                                     min_samples_leaf=3, max_features='sqrt',
+                                     random_state=4).fit(X, y)
+        for a, b in zip(m.predict_proba(X), ref.predict_proba(X)[:, 1]):
+            self.assertAlmostEqual(a, b, places=9)
+        back = forest.RandomForest.from_dict(json.loads(json.dumps(
+            m.to_dict())))
+        self.assertEqual(back.trainer, 'scikit-learn')
+        self.assertEqual(back.predict(X), m.predict(X))
+
+    def test_planner_uses_sklearn_when_installed(self):
+        rows = planner.dataset_offline(topo(), step=2.0, seed=0)
+        self.assertEqual(planner.train(rows, n_trees=5).trainer,
+                         'scikit-learn')
+        self.assertEqual(planner.train(rows, n_trees=5, sklearn=False).trainer,
+                         'pure-python')
+
+
 if __name__ == '__main__':
     unittest.main()
