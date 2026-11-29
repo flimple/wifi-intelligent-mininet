@@ -364,6 +364,8 @@ Start with the log (`src/top/data/logs/simulation.log`): `PROBLEM:` lines name t
 | `the passphrase needs 8 characters or more` | WPA2 / WPA3 personal passphrases are 8-63 characters: change it on the SSID and on the stations |
 | `router h1 does not exist`, `DHCP dhcp1: host 'h1' does not exist` | a VLAN or DHCP server refers to a deleted host: add it back or update the setting |
 | Stations connected but no DHCP address | the cable into the DHCP host is untagged while the SSID has a VLAN: redraw it as **access** on that VLAN (Check network flags this). Or the station has a fixed IP |
+| `DHCP ... run on the same device ...; kea holds UDP port 67` | Kea and ISC dhcpd take DHCP's port for the whole device: give each DHCP server its own host (dnsmasq and udhcpd can share). Check network flags it too |
+| `DHCP ... stopped at once with code ...` | the server could not start; the end of its log follows. For Kea / ISC dhcpd on Ubuntu, run `./install_deps.sh` (it lets AppArmor allow the simulation's folders) |
 | Station never connects to an enterprise SSID | no rule allows its account (the default is refuse), wrong identity / password, or no auth service on the SSID |
 | A station stays disconnected | no AP in range it can join: move it inside an AP's circle, check its credentials, or its auto-connect is off without a link |
 | `Error creating interface pair ... File exists` | interfaces left by an earlier run: start the simulation again (leftovers are cleaned up automatically), or `sudo mn -c` |
