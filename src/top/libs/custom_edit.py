@@ -1916,11 +1916,10 @@ class Editor(object):
             Motion.set(self.v_motion.get()),
             self.toasts.show('Animations: %s.' % self.v_motion.get())))
         self.v_titlebar = tk.StringVar(
-            value=self.props.get('ui', 'titlebar', 'custom'))
+            value='custom')      # always the app's own title bar
         self.v_renderer = tk.StringVar(
             value=self.props.get('ui', 'renderer', 'canvas'))
-        self.props.bind('ui', [('titlebar', self.v_titlebar),
-                               ('renderer', self.v_renderer)])
+        self.props.bind('ui', [('renderer', self.v_renderer)])
         self.titlebar = None
         if self.v_titlebar.get() == 'custom':
             self.titlebar = TitleBar(tk, root, 'MiniEdit-WiFi',
@@ -2641,11 +2640,6 @@ class Editor(object):
               lambda: self.guide.set_visible(self.v_guide.get()))
         g = rb.group(stt, 'WINDOW & GPU')
         r1, r2 = rows(g)
-        tk.Label(r1, text='title bar:', bg=C['bar'], fg=C['muted'],
-                 font=FONT_SMALL).pack(side='left')
-        combo(r1, self.v_titlebar, TITLEBAR_MODES, 18,
-              cmd=lambda: self.toasts.show('Title bar: restart the editor '
-                                           'to apply.'))
         tk.Label(r2, text='3D view:', bg=C['bar'], fg=C['muted'],
                  font=FONT_SMALL).pack(side='left')
         combo(r2, self.v_renderer, RENDERERS, 18, cmd=self.apply_renderer)
@@ -6603,12 +6597,26 @@ class Editor(object):
 
     # ------------------------------------------- recent files / start ----
     def recent_files(self):
-        out = []
+        """Recent files that still exist: a deleted or moved file is
+        dropped from the list (Start page, File > Recent) at once."""
+        out, gone = [], False
         for k, v in sorted(self.props.items('recent'),
                            key=lambda kv: int(kv[0][4:] or 0)
                            if kv[0].startswith('file') else 99):
-            if v and v not in out:
-                out.append(v)
+            if not v or v in out:
+                continue
+            if not os.path.isfile(v):
+                gone = True
+                continue
+            out.append(v)
+        if gone:
+            self.props.clear('recent')
+            for i, f in enumerate(out):
+                self.props.set('recent', 'file%d' % i, f)
+            try:
+                self.props.save()
+            except Exception:
+                pass
         return out
 
     def add_recent(self, path):
@@ -8246,9 +8254,12 @@ DAYNIGHT_FIELDS = [
     UF('night_from', 'Night from', 'str', '20:00'),
 ]
 ACCOUNT_FIELDS = [
-    UF('identity', 'Identity', 'str', 'user@example.test'),
-    UF('password', 'Password', 'str', '', hint='demo only'),
-    UF('attributes', 'Attributes (name = value)', 'map', {}),
+    UF('identity', 'Identity', 'str', 'user@example.test',
+       hint='e.g. alice@corp.test; one account per identity'),
+    UF('password', 'Password', 'str', '',
+       hint='saved in plain text in src/top/data/auth (local)'),
+    UF('attributes', 'Attributes', 'map', {},
+       hint='one per line: name = value\n(e.g. rank = 3, dept = sales)'),
 ]
 RULE_FIELDS = [
     UF('name', 'Name', 'str', 'rule'),
@@ -8843,6 +8854,7 @@ def _tk():
 
 
 PERSONAL = ('wpa2-psk', 'wpa3-sae', 'wpa2-wpa3')
+SECRET_KEYS = ('password', 'passphrase')     # masked in forms
 MAC_RE = re.compile(r'^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
 
 
@@ -8908,6 +8920,16 @@ def _dhcp_record_problems(r):
     return out
 
 
+def _account_record_problems(r):
+    out = []
+    if not (r.get('identity') or '').strip():
+        out.append('Identity: required (the login name, e.g. '
+                   'alice@corp.test).')
+    if not r.get('password'):
+        out.append('Password: required (what the station sends to log in).')
+    return out
+
+
 def _cred_record_problems(r):
     pw = r.get('password') or ''
     if pw and not r.get('identity') and not 8 <= len(pw) <= 63:
@@ -8922,7 +8944,8 @@ def record_problems(fields, rec):
     for fl, fn in ((SSID_FIELDS, _ssid_record_problems),
                    (VLAN_FIELDS, _vlan_record_problems),
                    (DHCP_FIELDS, _dhcp_record_problems),
-                   (CRED_FIELDS, _cred_record_problems)):
+                   (CRED_FIELDS, _cred_record_problems),
+                   (ACCOUNT_FIELDS, _account_record_problems)):
         if fields is fl:
             return fn(rec)
     return []
@@ -8954,8 +8977,22 @@ class RecordForm(object):
                 w = ttk.Combobox(body, textvariable=var, width=28,
                                  values=list(f['opts']), state='readonly')
             elif t in ('map', 'lines'):
-                w = tk.Text(body, width=34, height=4)
+                # styled like the one-line fields (ttk.Entry)
+                w = tk.Text(body, width=34, height=4, font=FONT,
+                            bg=C['surface2'], fg=C['text'],
+                            insertbackground=C['text'],
+                            selectbackground=C['accent'],
+                            selectforeground=C['on_accent'], relief='flat',
+                            borderwidth=0, highlightthickness=1,
+                            highlightbackground=C['border'],
+                            highlightcolor=C['focus'], padx=4, pady=3,
+                            wrap='none', undo=True)
                 w.insert('1.0', to_text(f, v))
+                # Tab moves to the next field, as in the others
+                w.bind('<Tab>', lambda e: (e.widget.tk_focusNext().focus(),
+                                           'break')[1])
+                w.bind('<Shift-Tab>', lambda e: (
+                    e.widget.tk_focusPrev().focus(), 'break')[1])
                 var = w
             elif t == 'table':
                 var = [copy.deepcopy(v or [])]
@@ -8965,7 +9002,17 @@ class RecordForm(object):
                     f, var, w))
             else:
                 var = tk.StringVar(value=to_text(f, v))
-                w = ttk.Entry(body, textvariable=var, width=30)
+                if f['key'] in SECRET_KEYS:      # typed, not shown
+                    w = ttk.Frame(body)
+                    e = ttk.Entry(w, textvariable=var, width=24, show='•')
+                    e.pack(side='left', fill='x', expand=True)
+                    shown = tk.BooleanVar(value=False)
+                    ttk.Checkbutton(w, text='show', variable=shown,
+                                    command=lambda e=e, s=shown: e.configure(
+                                        show='' if s.get() else '•')).pack(
+                        side='left', padx=(6, 0))
+                else:
+                    w = ttk.Entry(body, textvariable=var, width=30)
             w.grid(row=i, column=1, sticky='we', pady=2)
             if f['hint']:
                 ttk.Label(body, text=f['hint'], foreground='gray').grid(
@@ -9226,7 +9273,16 @@ class NetworkSettings(object):
                            'DATA_DIR', '.')
         fr = ttk.Frame(nb, padding=8)
         nb.add(fr, text='Accounts')
-        self.db = db = open_auth_db(data_dir)
+        try:
+            self.db = db = open_auth_db(data_dir)
+        except OSError as e:             # e.g. left root-owned by a run
+            self.db = None
+            ttk.Label(fr, text='The accounts file cannot be read:\n%s\n\n'
+                      'A simulation (run as root) may have created it. Fix:'
+                      '\n    sudo chown -R $USER %s' % (
+                          e, os.path.join(data_dir, 'auth')),
+                      justify='left').pack(anchor='w', pady=12)
+            return
         ttk.Label(fr, text='Database: %s (local, not in Git)' % db.path,
                   foreground='gray').pack(anchor='w')
         accts = [dict(a) for a in db.accounts()]

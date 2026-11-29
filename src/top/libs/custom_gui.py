@@ -7134,6 +7134,8 @@ class TitleBar(object):
             w.bind('<Double-Button-1>', lambda e: self.toggle_max())
         self.maxed, self.normal_geo = False, None
         self.active = strip_decorations(root)
+        if self.active:              # every pop-up window gets one too
+            install_dialog_chrome(root)
         if not self.active:                     # system bar stays: no copy
             self.frame.pack_forget()
         self.grips = ResizeGrips(root) if (self.active and
@@ -7302,6 +7304,183 @@ def saved_geometry(root):
     return root.geometry()
 
 
+class DialogBar(object):
+    """The app's own compact title bar on a pop-up window (settings,
+    forms, checks, message boxes): icon, title, close; drag to move. The
+    system bar is removed as on the main windows."""
+
+    H = int(round(28 * DPI))
+
+    def __init__(self, top):
+        tk = top.tk
+        import tkinter
+        C = _C()
+        self.top = top
+        f = self.frame = tkinter.Frame(top, bg=C['title_bg'], height=self.H)
+        f.pack_propagate(False)
+        logo = tkinter.Label(f, bg=C['title_bg'], padx=8)
+        bind_icon(logo, 'wifi', 14, 'accent')
+        logo.pack(side='left')
+        self.title = tkinter.Label(f, text=top.tk.call('wm', 'title',
+                                                       str(top)),
+                                   bg=C['title_bg'],
+                                   fg=C['title_fg'], font=FONT_TITLE)
+        self.title.pack(side='left')
+        close = tkinter.Label(f, bg=C['title_bg'], width=40, cursor='hand2')
+        bind_icon(close, 'close', 11, 'title_fg')
+        close.pack(side='right', fill='y')
+        close.bind('<ButtonRelease-1>', lambda e: self.close())
+        hoverable(close, C['title_bg'], '#e81123')
+        for w in (f, logo, self.title):
+            w.bind('<ButtonPress-1>', self.start_move)
+            w.bind('<B1-Motion>', self.move)
+        self._attach()
+
+    def _attach(self):
+        """Put the bar above the window's content, whichever geometry
+        manager the content uses. Through Tk itself, so it also works on
+        windows Tk builds (message boxes)."""
+        top, f, tk = self.top, self.frame, self.top.tk
+        path, bar = str(top), str(f)
+        packed = [w for w in tk.splitlist(tk.call('pack', 'slaves', path))
+                  if str(w) != bar]
+        gridded = [str(w) for w in tk.splitlist(tk.call('grid', 'slaves',
+                                                       path))]
+
+        def ginfo(w):
+            v = tk.splitlist(tk.call('grid', 'info', w))
+            return dict((str(v[i])[1:], str(v[i + 1]))
+                        for i in range(0, len(v) - 1, 2))
+        if gridded and not packed:
+            # grid: move every row down by one, the bar takes row 0
+            infos = dict((w, ginfo(w)) for w in gridded)
+            cols = max([int(i['column']) + int(i['columnspan'])
+                        for i in infos.values()] + [1])
+            rows = sorted({int(i['row']) for i in infos.values()},
+                          reverse=True)
+            conf = {}
+            for r in rows:
+                v = tk.splitlist(tk.call('grid', 'rowconfigure', path, r))
+                conf[r] = [str(x) for x in v]
+            for w, i in infos.items():
+                tk.call('grid', 'configure', w, '-row', int(i['row']) + 1)
+            for r in rows:
+                tk.call('grid', 'rowconfigure', path, r + 1, *conf[r])
+                tk.call('grid', 'rowconfigure', path, r, '-weight', 0,
+                        '-minsize', 0, '-pad', 0)
+            tk.call('grid', bar, '-row', 0, '-column', 0, '-columnspan',
+                    cols, '-sticky', 'ew')
+        elif packed:
+            tk.call('pack', bar, '-side', 'top', '-fill', 'x', '-before',
+                    packed[0])
+        else:
+            f.place(x=0, y=0, relwidth=1, height=self.H)
+
+    def close(self):
+        cmd = self.top.protocol('WM_DELETE_WINDOW')
+        if cmd:
+            self.top.tk.call(cmd)
+        else:
+            self.top.destroy()
+
+    def start_move(self, e):
+        self._off = (e.x_root - self.top.winfo_rootx(),
+                     e.y_root - self.top.winfo_rooty())
+
+    def move(self, e):
+        ox, oy = getattr(self, '_off', (0, 0))
+        self.top.geometry('+%d+%d' % (e.x_root - ox, e.y_root - oy))
+
+
+def _tk_toplevel(root, path):
+    """A Python handle on a toplevel Tk built itself (message boxes)."""
+    import tkinter
+    w = tkinter.Toplevel.__new__(tkinter.Toplevel)
+    w.tk, w.master, w._w = root.tk, root, path
+    w._name, w.children, w.widgetName = path.rsplit('.', 1)[-1], {}, \
+        'toplevel'
+    w._last_child_ids = None
+    return w
+
+
+_FIELDS = ('Entry', 'Text', 'Listbox', 'Spinbox')
+
+
+def theme_window(top):
+    """Give a pop-up window the current palette (dark or light): the window
+    and every plain Tk widget still on Tk's default colours (the light grey
+    band around notebooks, message boxes, fields). Widgets given a colour on
+    purpose, and ttk widgets (styled by style_ttk), are left as they are."""
+    C = _C()
+    tk = top.tk
+    bg, fg = C.get('surface', C['bg']), C['text']
+    field = C.get('surface2', bg)
+    todo = [str(top)]
+    while todo:
+        w = todo.pop()
+        todo.extend(str(c) for c in tk.splitlist(tk.call('winfo', 'children',
+                                                          w)))
+        cls = str(tk.call('winfo', 'class', w))
+        try:
+            opts = dict((str(o[0]), o) for o in
+                        (tk.splitlist(x) for x in
+                         tk.splitlist(tk.call(w, 'configure')))
+                        if len(o) == 5)
+        except Exception:                # ttk and others: no such options
+            continue
+        want = {'-background': field if cls in _FIELDS else bg,
+                '-foreground': fg, '-highlightbackground': bg,
+                '-activebackground': C['btn'], '-activeforeground': fg,
+                '-insertbackground': fg, '-selectbackground': C['accent'],
+                '-selectforeground': C['on_accent'],
+                '-disabledforeground': C['muted'],
+                '-selectcolor': field, '-troughcolor': field}
+        args = []
+        for name, value in want.items():
+            o = opts.get(name)
+            # only colours still at Tk's default: never one set on purpose
+            if o is not None and str(o[4]) == str(o[3]):
+                args += [name, value]
+        if args:
+            try:
+                tk.call(w, 'configure', *args)
+            except Exception:
+                pass
+
+
+def install_dialog_chrome(root):
+    """Give every pop-up window (Toplevel, message box, file picker) the
+    app's own title bar when it first appears. Tooltips, drop-down lists and other borderless windows
+    (overrideredirect) are left alone. Once per Tk interpreter."""
+    if getattr(root, '_wim_dialog_chrome', False):
+        return
+    root._wim_dialog_chrome = True
+    done = set()
+
+    def on_map(e):
+        top = e.widget
+        try:
+            if isinstance(top, str):     # a window Tk builds (message box)
+                top = _tk_toplevel(root, top)
+            path = str(top)
+            # any top-level window but the main one: Toplevel, and the
+            # ones Tk builds (message boxes: Dialog, file pickers...)
+            if path in done or path == str(root) or \
+                    str(root.tk.call('winfo', 'toplevel', path)) != path \
+                    or top.wm_overrideredirect():
+                return
+            done.add(path)
+            top.bind('<Destroy>', lambda ev, p=path: ev.widget is top and
+                     done.discard(p), add='+')
+            theme_window(top)
+            if not strip_decorations(top):
+                return
+            DialogBar(top)
+        except Exception:                # never break a dialog
+            pass
+    root.bind_all('<Map>', on_map, add='+')
+
+
 def strip_decorations(root):
     """Remove the system title bar and rounded corners; True on success."""
     root.update_idletasks()
@@ -7331,32 +7510,67 @@ def strip_decorations(root):
     return False
 
 
-def _motif_hints(root):
+def _x11_toplevel(x, dpy, win):
+    """The X window the window manager manages: walk up from a Tk window
+    to the direct child of the screen's root. Tk's wm_frame() can return
+    the inner window (seen on KDE / XWayland), and a hint set there is
+    ignored, so the system title bar stayed above the app's own."""
     import ctypes
+    for _ in range(8):
+        root, parent = ctypes.c_ulong(), ctypes.c_ulong()
+        kids, n = ctypes.c_void_p(), ctypes.c_uint()
+        if not x.XQueryTree(dpy, win, ctypes.byref(root), ctypes.byref(parent),
+                            ctypes.byref(kids), ctypes.byref(n)):
+            break
+        if kids.value:
+            x.XFree(kids)
+        if not parent.value or parent.value == root.value:
+            break
+        win = parent.value
+    return win
+
+
+def _motif_hints(root):
+    """Ask the window manager for no decorations (_MOTIF_WM_HINTS), on the
+    window it really manages. Works on X11 and XWayland (GNOME, KDE...)."""
     import ctypes.util
     lib = ctypes.util.find_library('X11')
     if not lib:
         return False
     x = ctypes.cdll.LoadLibrary(lib)
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
     x.XOpenDisplay.restype = ctypes.c_void_p
     x.XInternAtom.restype = ctypes.c_ulong
     x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
     x.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                   ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int,
                                   ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    x.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                             ctypes.POINTER(ctypes.c_ulong),
+                             ctypes.POINTER(ctypes.c_ulong),
+                             ctypes.POINTER(ctypes.c_void_p),
+                             ctypes.POINTER(ctypes.c_uint)]
+    x.XFree.argtypes = [ctypes.c_void_p]
     x.XFlush.argtypes = [ctypes.c_void_p]
     x.XCloseDisplay.argtypes = [ctypes.c_void_p]
     dpy = x.XOpenDisplay(None)
     if not dpy:
         return False
     try:
-        win = int(root.wm_frame(), 16)
+        inner = int(root.wm_frame(), 16)
         atom = x.XInternAtom(dpy, b'_MOTIF_WM_HINTS', 0)
         hints = (ctypes.c_long * 5)(2, 0, 0, 0, 0)   # decorations = 0
-        x.XChangeProperty(dpy, win, atom, atom, 32, 0, hints, 5)
+        for win in sorted({inner, _x11_toplevel(x, dpy, inner)}):
+            x.XChangeProperty(dpy, win, atom, atom, 32, 0, hints, 5)
         x.XFlush(dpy)
     finally:
         x.XCloseDisplay(dpy)
+    if not getattr(root, '_wim_motif_bound', False):
+        # set again whenever the window is shown (a window shown later, or
+        # hidden and shown again, gets a new top-level on some systems)
+        root._wim_motif_bound = True
+        root.bind('<Map>', lambda e: e.widget is root and _motif_hints(root),
+                  add='+')
     return True
 
 
@@ -7580,11 +7794,16 @@ def style_ttk(root):
                  indicatorbackground=C['surface2'],
                  indicatorforeground=C['accent'])
     st.configure('TNotebook', background=C['surface'], tabmargins=0,
-                 bordercolor=C['border'])
+                 bordercolor=C['border'], lightcolor=C['surface'],
+                 darkcolor=C['surface'])
     st.configure('TNotebook.Tab', background=C['tabs'],
                  foreground=C['muted'], padding=(12, 4), **flat)
     st.map('TNotebook.Tab', background=[('selected', C['surface'])],
            foreground=[('selected', C['accent'])],
+           # clam's own light edge on tabs, in every state
+           lightcolor=[('selected', C['surface']), ('!selected', C['tabs'])],
+           darkcolor=[('selected', C['surface']), ('!selected', C['tabs'])],
+           bordercolor=[('selected', C['border']), ('!selected', C['border'])],
            expand=[('selected', (0, 0, 0, 0))])
     st.configure('Treeview', background=C['surface'],
                  fieldbackground=C['surface'], foreground=C['text'],
@@ -11235,13 +11454,12 @@ class _Window(object):
             Motion.set(self.v_motion.get()),
             self.toasts.show('Animations: %s.' % self.v_motion.get())))
         self.v_titlebar = tk.StringVar(
-            value=self.props.get('ui', 'titlebar', 'custom'))
+            value='custom')      # always the app's own title bar
         self.v_gpu_pause = tk.BooleanVar(
             value=self.props.get('ui', 'gpu_pauses_canvas', True))
         self.v_guide = tk.BooleanVar(value=self.props.get('ui', 'guide',
                                                           True))
-        self.props.bind('ui', [('titlebar', self.v_titlebar),
-                               ('gpu_pauses_canvas', self.v_gpu_pause),
+        self.props.bind('ui', [('gpu_pauses_canvas', self.v_gpu_pause),
                                ('guide', self.v_guide)])
         self.titlebar = None
         if self.v_titlebar.get() == 'custom':
@@ -11529,9 +11747,6 @@ class _Window(object):
                     cmd=lambda: self.guide.set_visible(self.v_guide.get()))
         g = rb.group(stt, 'WINDOW & GPU')
         r1, r2 = rows(g)
-        pair_combo(r1, self.v_titlebar, TITLEBAR_MODES, 16,
-                   after=lambda: self.toasts.show(
-                       'Title bar: restart the viewer to apply.'))
         self._btn(r2, 'GPU view', self.toggle_gpu, width=10)
         self._check(r2, 'Pause canvas', self.v_gpu_pause, cmd=lambda: None)
         g = rb.group(stt, 'HELP')
