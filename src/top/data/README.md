@@ -8,7 +8,7 @@ topologies in `../resources/` are shared.
 |---|---|---|
 | `topology.json` | the topology `main.py` runs by default (falls back to `../resources/topology.json`) | the editor |
 | `topologies/` | other topologies you save | the editor |
-| `results/` | measurement CSVs, benchmark output | `experiments/collect_wifi.py`, `experiments/benchmark_roaming.py` |
+| `results/` | measurement CSVs, benchmark output | the viewer's Tools tab (Measure all, Roaming test) |
 | `ai/` | AI datasets, trained models, heatmaps | `src/ai/` |
 | `auth/` | the authentication database (accounts, attributes, VLAN rules) | the editor, the simulator |
 | `logs/` | simulation logs | the launcher |

@@ -27,3 +27,7 @@ roaming-*/
 local_device_number
 .tc/
 .claude/settings.local.json
+
+# Your add-on scripts (src/top/addons): local, like data/
+src/top/addons/*
+!src/top/addons/.gitkeep
