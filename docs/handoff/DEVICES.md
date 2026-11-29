@@ -5,7 +5,7 @@ Board branch: review-fixes
 Device branch: device/D<n>
 Merger device: 778da479
 Merge state: open
-Setup: in progress
+Setup: done
 
 # DEVICES — how this project is split across devices
 
