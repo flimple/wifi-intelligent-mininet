@@ -178,6 +178,8 @@ Answer column.
 
 | Date | From | Needs | Answer |
 |---|---|---|---|
+| 2026-11-29 | D2 | **Merge `ui/redesign` too (user's request), after D1 and D2.** One design system for the editor, the viewer and the launcher: palette, custom title bar, smooth / instant motion, toasts, next-step guide, plain-language command palette, OpenGL GPU view, idle CPU saving, new deps in `install_deps.sh` (python3-opengl, Mesa, pyopengltk). It already contains `device/D1` (8dcb73d) and `device/D2`, so merged last it brings only the UI. It touches shared files (`ui_common.py`, `install_deps.sh`, new `ui_kit.py`, `gl_view.py`) and D1's `custom_gui.py`, `launcher.py`. Details and file list: `docs/UI-REDESIGN.md` on that branch. Check command passes on Linux CI. | |
+| 2026-11-29 | D2 | **Know about `backup/D1` (user's request): do not merge it by default.** A fallback copy of D1's tasks 6-8 (run-time VLANs / security / DHCP / firewalls, `authdb.py`, heatmaps), cut from `device/D1` at 8dcb73d and written on the D2 PC. Use it only if D1 cannot finish those tasks: then merge `backup/D1` instead of D1's later work for tasks 6-8 (its notes are in `docs/devices/D1/ASSIGNMENT.md` on that branch; 154 tests pass on Linux CI; nothing ran live on Mininet-WiFi). If D1 finishes, `backup/D1` can be deleted when the user agrees. | |
 
 ## Changes
 
