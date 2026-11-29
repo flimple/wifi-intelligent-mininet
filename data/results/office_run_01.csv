@@ -1,4 +1,0 @@
-run_id,timestamp_utc,wireless_mode,station,x,y,z,status,ap,bssid,channel,ap_clients,reported_rssi_dbm,tcp_mbps,ping_avg_ms,ping_loss_pct,error
-9deb1e06ef7243e8b543dd61f9f26fa1,2026-11-26T22:43:24.812214+00:00,tc,sta1,10.0,17.0,0.0,ok,ap1,02:00:00:00:03:00,1,1,-35.0,10.127,3.593,0.0,
-9deb1e06ef7243e8b543dd61f9f26fa1,2026-11-26T22:43:32.270552+00:00,tc,sta2,29.0,5.0,0.0,ok,ap3,02:00:00:00:05:00,11,1,-36.0,10.11,3.591,0.0,
-9deb1e06ef7243e8b543dd61f9f26fa1,2026-11-26T22:43:39.747256+00:00,tc,sta3,38.0,15.0,0.0,ok,ap4,02:00:00:00:06:00,1,1,-35.0,10.114,3.724,0.0,
