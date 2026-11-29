@@ -36,6 +36,8 @@ sim = connect('<id>', '<key>')
 sim.devices(); sim.set_position(station='sta1', x=20, y=15)
 ```
 
+Every method, its arguments and the error codes: `docs/SIMAPI.md`.
+
 ## 2. Repository map
 
 ```text
