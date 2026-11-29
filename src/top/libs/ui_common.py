@@ -744,6 +744,103 @@ def draw_icon(cv, kind, x, y, ow='white', s=1.0):
                             fill=col, outline=ow, width=1)
 
 
+# ==========================================================================
+# Labels: level of detail by zoom + decluttering; off-screen culling
+# ==========================================================================
+LABEL_MODES = [('auto', 'Labels: auto (by zoom)'), ('all', 'Labels: all'),
+               ('names', 'Labels: names only'), ('off', 'Labels: off')]
+# level 1: device names  2: + device details, link labels
+#         3: + wall labels, control-link labels
+
+
+def detail_level(mode, px_per_m, visible):
+    """How much text to show. auto: by zoom (pixels per metre) and by
+    how many devices are on screen."""
+    if mode == 'off':
+        return 0
+    if mode == 'names':
+        return 1
+    if mode == 'all':
+        return 3
+    lvl = 3 if px_per_m >= 14 else 2 if px_per_m >= 6 else \
+        1 if px_per_m >= 2.5 else 0
+    if visible > 60:
+        lvl = min(lvl, 1)
+    elif visible > 25:
+        lvl = min(lvl, 2)
+    return lvl
+
+
+class Declutter(object):
+    """Greedy label placement: a label is drawn only where it does not
+    cover one already placed. Callers queue labels with a priority (0 =
+    selected / hovered: always drawn) and flush most important first."""
+    CELL = 48
+
+    def __init__(self):
+        self.cells, self.queue = {}, []
+
+    @staticmethod
+    def box(x, y, text, size, anchor='center'):
+        lines = str(text).split('\n')
+        w = max(len(l) for l in lines) * size * 0.62 + 4
+        h = len(lines) * size * 1.55 + 2
+        x0 = x - w / 2 if anchor == 'center' else x
+        return (x0, y - h / 2, x0 + w, y + h / 2)
+
+    def fits(self, b):
+        c = self.CELL
+        for i in range(int(b[0] // c), int(b[2] // c) + 1):
+            for j in range(int(b[1] // c), int(b[3] // c) + 1):
+                for o in self.cells.get((i, j), ()):
+                    if b[0] < o[2] and o[0] < b[2] and b[1] < o[3] and \
+                            o[1] < b[3]:
+                        return False
+        return True
+
+    def take(self, b):
+        c = self.CELL
+        for i in range(int(b[0] // c), int(b[2] // c) + 1):
+            for j in range(int(b[1] // c), int(b[3] // c) + 1):
+                self.cells.setdefault((i, j), []).append(b)
+
+    def add(self, prio, x, y, text, size=8, **kw):
+        if text:
+            self.queue.append((prio, len(self.queue), x, y, text, size, kw))
+
+    def flush(self, cv, W=None, H=None):
+        """Draw the queued labels that fit; returns how many were hidden."""
+        hidden = 0
+        for prio, _, x, y, text, size, kw in sorted(self.queue,
+                                                    key=lambda q: q[:2]):
+            b = self.box(x, y, text, size, kw.get('anchor', 'center'))
+            if W is not None and (b[2] < 0 or b[0] > W or b[3] < 0 or
+                                  b[1] > H):
+                continue                                # off screen
+            if prio > 0 and not self.fits(b):
+                hidden += 1
+                continue
+            self.take(b)
+            font = kw.pop('font', None) or (FONT[0], size)
+            chip = kw.pop('chip', True)
+            tid = cv.create_text(x, y, text=text, font=font, **kw)
+            if chip:                   # readable on floor plans and ranges
+                bb = cv.bbox(tid)
+                if bb:
+                    r = cv.create_rectangle(bb[0] - 3, bb[1], bb[2] + 3,
+                                            bb[3], fill=C['surface'],
+                                            outline=C['border'])
+                    cv.tag_lower(r, tid)
+        self.queue = []
+        return hidden
+
+
+def on_screen(xs, ys, W, H, margin=40):
+    """True when the box around the points touches the canvas."""
+    return not (max(xs) < -margin or min(xs) > W + margin or
+                max(ys) < -margin or min(ys) > H + margin)
+
+
 WALL_MODES = [('solid', 'Walls always visible'),
               ('fade', 'Front walls transparent'),
               ('cutaway', 'Front walls cut down'),

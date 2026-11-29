@@ -1663,8 +1663,10 @@ def _ui():
 
 try:                                    # design system (ui_kit.py)
     from . import ui_kit
+    from .ui_common import Declutter, detail_level, on_screen, LABEL_MODES
 except ImportError:
     import ui_kit
+    from ui_common import Declutter, detail_level, on_screen, LABEL_MODES
 
 
 def _data_dir():
@@ -1940,6 +1942,7 @@ class Editor(object):
                 self.titlebar = None
         self.toasts = ui_kit.Toasts(root)
         self.gl = None                           # GPU preview (gl_view.py)
+        self.decl, self.lod = Declutter(), 3     # labels (redraw_now)
         # navigation, accessibility, performance (profile/editor.ini)
         self.nav_mode = tk.StringVar(value='mouse')
         self.v_navpad = tk.BooleanVar(value=True)
@@ -2494,6 +2497,31 @@ class Editor(object):
         self._btn(r1, 'Lock', self.toggle_lock, width=8)
         self._btn(r2, 'Ungroup', self.ungroup_walls, width=8)
         self._btn(r2, 'Duplicate', self.duplicate_wall, width=8)
+        g = rb.group(wt, 'NEW WALLS  (extruded from base Z)')
+        r1, r2 = rows(g)
+        self.v_wall_z = tk.StringVar()
+        self.v_wall_h = tk.StringVar()
+        for row, label, var, key, hint in (
+                (r1, 'base Z (m)', self.v_wall_z, 'z',
+                 'Height the next walls start from: 0 = the floor, 3 = an '
+                 'upper floor or a mezzanine. You draw them on that level.'),
+                (r2, 'height (m)', self.v_wall_h, 'height',
+                 'How tall the next walls are (0 = a flat 2D wall that '
+                 'blocks at any height).')):
+            tk.Label(row, text=label, bg=C['bar'], fg=C['muted'],
+                     font=ui_kit.FONT_SMALL, width=10,
+                     anchor='w').pack(side='left')
+            ent = tk.Entry(row, textvariable=var, width=6, relief='flat',
+                           bg=C['btn'], fg=C['text'], insertbackground=C[
+                               'text'], highlightthickness=1,
+                           highlightbackground=C['border'],
+                           highlightcolor=C['focus'])
+            ent.pack(side='left', padx=2)
+            for seq in ('<Return>', '<FocusOut>', '<KP_Enter>'):
+                ent.bind(seq, lambda e, k=key, v=var, w=ent:
+                         self.set_new_wall(k, v, w))
+            _Hint(ent, hint)
+        self.sync_new_wall()
         g = rb.group(wt, 'DISPLAY')
         r1, r2 = rows(g)
         check(r1, 'Show walls', self.v_walls)
@@ -2544,6 +2572,10 @@ class Editor(object):
         self.cb_outline = check(r1, 'outline only', self.v_outline)
         check(r1, 'Sphere', self.v_sphere)
         check(r2, 'Labels', self.v_labels)
+        self.label_mode = tk.StringVar(
+            value=self.props.get('ui', 'label_mode', 'auto'))
+        self.props.bind('ui', [('label_mode', self.label_mode)])
+        combo(r2, self.label_mode, LABEL_MODES, 20, cmd=self.redraw)
         check(r2, 'Links', self.v_links)
         check(r2, 'AP clients', self.v_clients)
         check(r2, 'Snap %g m' % self.SNAP, self.v_snap)
@@ -3292,6 +3324,38 @@ class Editor(object):
     def zone_zrange(self):
         return wall_zrange(self.last_wall)
 
+    def wall_base(self):
+        """Base Z of the walls being drawn (Walls tab, default 0)."""
+        try:
+            return max(0.0, float(self.last_wall.get('z') or 0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def sync_new_wall(self):
+        if hasattr(self, 'v_wall_z'):
+            self.v_wall_z.set(fmt_num(self.last_wall.get('z') or 0))
+            self.v_wall_h.set(fmt_num(self.last_wall.get('height') or 0))
+
+    def set_new_wall(self, key, var, widget=None):
+        try:
+            v = float(var.get().replace('m', '').strip() or 0)
+            if v < 0 or v > 1000:
+                raise ValueError
+        except ValueError:
+            if widget is not None:
+                widget.config(bg=C['bad_entry'])
+            return self.say('!  %s: a number of metres, 0 or more.' % (
+                'Base Z' if key == 'z' else 'Height'))
+        if widget is not None:
+            widget.config(bg=C['btn'])
+        if abs(float(self.last_wall.get(key) or 0) - v) > 1e-9:
+            self.last_wall[key] = round(v, 3)
+            self.toasts.show('New walls: base %s m, height %s m.' % (
+                fmt_num(self.last_wall.get('z') or 0),
+                fmt_num(self.last_wall.get('height') or 0)))
+        self.sync_new_wall()
+        self.redraw()
+
     def wall_from_zone(self, p0, p1):
         (x0, y0), (x1, y1) = p0, p1
         dx, dy = abs(x1 - x0), abs(y1 - y0)
@@ -3324,6 +3388,7 @@ class Editor(object):
         keep = dict((k, w[k]) for k in ('material', 'loss', 'color', 'height',
                                          'z', 'thick_mult', 'ref_thickness'))
         self.last_wall.update(keep)
+        self.sync_new_wall()
         self.add_wall(w)
 
     # --------------------------------------------- presets / duplicate ----
@@ -3982,7 +4047,7 @@ class Editor(object):
                              'a0': math.atan2(my - w['y'], mx - w['x'])}
                 return
         if self.tool == 'wall':
-            x, y = self.unproject(e.x, e.y, 0.0)
+            x, y = self.unproject(e.x, e.y, self.wall_base())  # on its level
             p, snapped = self.snap_wall_point(self.snap(x), self.snap(y),
                                               self.zone_zrange())
             self.drag = {'mode': 'wall_draw', 'p0': p, 'p1': p,
@@ -4117,7 +4182,7 @@ class Editor(object):
             if self.inspector:
                 self.inspector.refresh()
         elif d['mode'] == 'wall_draw':
-            x, y = self.unproject(e.x, e.y, 0.0)
+            x, y = self.unproject(e.x, e.y, self.wall_base())
             zr = self.zone_zrange()
             p1, snapped = self.snap_wall_point(self.snap(x), self.snap(y), zr)
             p1, blocked = self.clamp_zone(d['p0'], p1, zr)
@@ -4831,6 +4896,13 @@ class Editor(object):
         sel_pic = self.sel[1] if self.sel and self.sel[0] == 'pic' else None
         sel_wall = self.sel[1] if self.sel and self.sel[0] == 'wall' else None
         sel_walls = set(self.sel_wall_ids())
+        W, H = self.size()
+        self.decl = Declutter()
+        nvis = sum(1 for p in pos.values()
+                   if on_screen(*[[v] for v in self.project(*p)[:2]], W, H, 0))
+        self.lod = detail_level(
+            getattr(self, 'label_mode', None) and self.label_mode.get()
+            if self.v_labels.get() else 'off', self.scale, nvis)
         self._assoc = assoc = self.associations()
 
         for pid in sorted(self.pics):                  # pictures under all
@@ -4847,6 +4919,11 @@ class Editor(object):
                 if r <= 0:
                     continue
                 p = pos[n['id']]
+                cx, cy, _ = self.project(*p)
+                rr = r * self.scale
+                if not on_screen((cx - rr, cx + rr), (cy - rr, cy + rr), W,
+                                 H, 0):
+                    continue                     # culled: off screen
                 is_ap = n['kind'] == 'ap'
                 col = C['ap'] if is_ap else C[n['kind']]
                 wd = 2.8 if n['id'] == sel_node else (1.5 if is_ap else 1.2)
@@ -4895,10 +4972,9 @@ class Editor(object):
                     x2, y2, _ = self.project(*pos[n['id']])
                     cv.create_line(x1, y1, x2, y2, fill=C['control'], width=2,
                                    dash=(8, 5))
-                    if labels:
-                        cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 8,
-                                       text='OpenFlow', fill=C['control'],
-                                       font=('TkDefaultFont', 8))
+                    if self.lod >= 3:
+                        self.decl.add(6, (x1 + x2) / 2, (y1 + y2) / 2 - 8,
+                                      'OpenFlow', 8, fill=C['control'])
 
         # user links
         self.link_hits = []
@@ -4907,6 +4983,8 @@ class Editor(object):
                 continue
             x1, y1, _ = self.project(*pos[l['a']])
             x2, y2, _ = self.project(*pos[l['b']])
+            if not on_screen((x1, x2), (y1, y2), W, H, 10):
+                continue                         # culled: off screen
             if lid == sel_link:
                 cv.create_line(x1, y1, x2, y2, fill=C['halo'], width=10,
                                capstyle='round')
@@ -4929,9 +5007,10 @@ class Editor(object):
                 txt = 'Wi-Fi  est. %d dBm%s%s' % (
                     round(rssi), ('  (-%s dB walls)' % fmt_num(wl)) if whit
                     else '', '' if ok else '  NO SIGNAL')
-                if labels:
-                    cv.create_text(mx, my - 14, text=txt, fill=col,
-                                   font=('TkDefaultFont', 8, 'bold'))
+                if self.lod >= 2 or lid == sel_link:
+                    self.decl.add(0 if lid == sel_link else 3, mx, my - 14,
+                                  txt, 8, fill=col,
+                                  font=(ui_kit.FONT[0], 8, 'bold'))
                 self.link_hits.append((lid, x1, y1, x2, y2))
                 continue
             if l['kind'] == 'wired':
@@ -4945,10 +5024,11 @@ class Editor(object):
                                dash=(6, 4))
                 txt = '%s  %s  ch %s' % (l['kind'], l['p'].get('ssid') or '',
                                          l['p'].get('channel') or '-')
-            if labels and txt:
-                cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 10, text=txt,
-                               fill=C['wired'] if l['kind'] == 'wired'
-                               else C['rf'], font=('TkDefaultFont', 8, 'bold'))
+            if txt and (self.lod >= 2 or lid == sel_link):
+                self.decl.add(0 if lid == sel_link else 4, (x1 + x2) / 2,
+                              (y1 + y2) / 2 - 10, txt, 8,
+                              fill=C['wired'] if l['kind'] == 'wired'
+                              else C['rf'], font=(ui_kit.FONT[0], 8, 'bold'))
             self.link_hits.append((lid, x1, y1, x2, y2))
 
         # automatic associations (no explicit link, inside an AP range)
@@ -4990,23 +5070,30 @@ class Editor(object):
         d = self.drag
         if d and d.get('mode') == 'wall_draw':
             (x0, y0), (x1, y1) = d['p0'], d['p1']
-            pts = [self.project(x, y, 0)[:2] for x, y in
-                   ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+            zb = self.wall_base()
+            corners = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+            pts = [self.project(x, y, zb)[:2] for x, y in corners]
+            if zb > 0:                       # guides down to the floor
+                for (x, y), (sx, sy) in zip(corners, pts):
+                    gx, gy, _ = self.project(x, y, 0)
+                    cv.create_line(gx, gy, sx, sy, fill=C['muted'],
+                                   dash=(2, 3))
             col = self.last_wall.get('color') or C['wired']
             cv.create_polygon([v for q in pts for v in q], fill=col,
                               stipple='gray50', outline=C['select'],
                               dash=(4, 3), width=1.5)
             cx = sum(q[0] for q in pts) / 4
             cy = sum(q[1] for q in pts) / 4
-            cv.create_text(cx, cy, text='%s x %s m%s' % (
+            cv.create_text(cx, cy, text='%s x %s m%s%s' % (
                 fmt_num(round(abs(x1 - x0), 2)),
                 fmt_num(round(abs(y1 - y0), 2)),
+                '  at z = %s m' % fmt_num(zb) if zb > 0 else '',
                 '  (stopped at a wall)' if d.get('blocked') else ''),
                 fill=C['warn'] if d.get('blocked') else C['text'],
                 font=('TkDefaultFont', 9, 'bold'))
             for q in (d['p0'] if d.get('snap0') else None, d.get('snap')):
                 if q:
-                    sx, sy, _ = self.project(q[0], q[1], 0)
+                    sx, sy, _ = self.project(q[0], q[1], zb)
                     cv.create_oval(sx - 6, sy - 6, sx + 6, sy + 6,
                                    outline=C['ap'], width=2)
         self.wall_handles = []
@@ -5027,6 +5114,12 @@ class Editor(object):
         if sel_pic in self.pics:
             self.draw_pic_handles(self.pics[sel_pic])
 
+        hidden = self.decl.flush(cv, W, H)
+        if hidden:
+            cv.create_text(10, H - 8, anchor='sw', fill=C['muted'],
+                           font=ui_kit.FONT_SMALL,
+                           text='%d labels hidden to keep the view readable: '
+                           'zoom in, or View > Labels: all' % hidden)
         self.draw_overlay()
         self.update_status()
 
@@ -5072,7 +5165,14 @@ class Editor(object):
         labels = self.v_labels.get()
         node_scr = [self.project(*p) for p in pos.values()]
         tilted = self.pitch > math.radians(8)
+        W, H = self.size()
         for wid, w in sorted(self.walls.items()):
+            wx, wy, _ = self.project(w['x'], w['y'], float(w.get('z') or 0))
+            rr = (float(w['length']) / 2 + float(w.get('height') or 0)) * \
+                self.scale + 20
+            if wid not in sel_wall and not on_screen(
+                    (wx - rr, wx + rr), (wy - rr, wy + rr), W, H, 0):
+                continue                         # culled: off screen
             col = w.get('color') or '#999999'
             dark = _mix(col, '#000000', 0.4)
             glass = w.get('material') == 'glass'
@@ -5155,12 +5255,15 @@ class Editor(object):
         return items
 
     def wall_label(self, w, x, y, col):
-        self.canvas.create_text(
-            x, y, text='%s · %s %s dB%s%s' % (
+        sel = w.get('id') in set(self.sel_wall_ids())
+        if getattr(self, 'lod', 3) < 3 and not sel:
+            return
+        self.decl.add(
+            0 if sel else 5, x, y, '%s · %s %s dB%s%s' % (
                 w['name'], w['material'], fmt_num(round(wall_db(w), 1)),
                 '  [%s]' % w['group'] if w.get('group') else '',
                 '  (locked)' if w.get('locked') else ''),
-            fill=col, font=('TkDefaultFont', 8, 'bold'))
+            8, fill=col, font=(ui_kit.FONT[0], 8, 'bold'))
 
     def draw_wall_handles(self, w):
         """Ends: length. Side: thickness. Round: rotate. Top: height."""
@@ -5357,6 +5460,9 @@ class Editor(object):
     def draw_node(self, n, x, y, selected):
         cv = self.canvas
         nid = n['id']
+        W, H = self.size()
+        if not selected and not on_screen((x,), (y,), W, H, 30):
+            return                               # culled: off screen
         hl = selected or self.hover == nid or \
             (self.drag and self.drag.get('id') == nid)
         if selected:
@@ -5371,13 +5477,16 @@ class Editor(object):
                            width=1.5)
             cv.create_text(bx, by, text=str(cnt), fill='white',
                            font=('TkDefaultFont', 8, 'bold'))
-        if self.v_labels.get():
-            cv.create_text(x, y + 20, text=n['name'], fill=C['text'],
-                           font=('TkDefaultFont', 10, 'bold'))
-            sub = self.sub_label(n)
+        lod = getattr(self, 'lod', 3)
+        must = selected or self.hover == nid
+        if lod >= 1 or must:
+            prio = 0 if must else (1 if n['kind'] == 'ap' else 2)
+            self.decl.add(prio, x, y + 20, n['name'], 10, fill=C['text'],
+                          font=(ui_kit.FONT[0], 10, 'bold'))
+            sub = self.sub_label(n) if (lod >= 2 or must) else ''
             if sub:
-                cv.create_text(x, y + 33, text=sub, fill=C['muted'],
-                               font=('TkDefaultFont', 8))
+                self.decl.add(prio + 1 if prio else 0, x, y + 33, sub, 8,
+                              fill=C['muted'])
         self.hits.append((nid, x, y))
 
     def draw_range_handle(self, n):

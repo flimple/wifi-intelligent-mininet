@@ -1295,8 +1295,10 @@ def _rate(pps, bps):
 
 try:                                    # design system (ui_kit.py)
     from . import ui_kit
+    from .ui_common import Declutter, detail_level, on_screen, LABEL_MODES
 except ImportError:
     import ui_kit
+    from ui_common import Declutter, detail_level, on_screen, LABEL_MODES
 
 MOTION_MODES = [('smooth', 'Smooth'), ('instant', 'Instant (no animations)')]
 TITLEBAR_MODES = [('custom', 'Custom (compact)'), ('system', 'System')]
@@ -1372,6 +1374,10 @@ class _Window(object):
                 self.titlebar = None
         self.toasts = ui_kit.Toasts(root)
         self.gl = None
+        self.decl, self.lod = Declutter(), 3     # labels (see redraw)
+        self.label_mode = tk.StringVar(
+            value=self.props.get('ui', 'label_mode', 'auto'))
+        self.props.bind('ui', [('label_mode', self.label_mode)])
         self._focused = True
         root.bind('<FocusIn>', lambda e: setattr(self, '_focused', True))
         root.bind('<FocusOut>', lambda e: setattr(self, '_focused', False))
@@ -1538,6 +1544,7 @@ class _Window(object):
         g = rb.group(st, 'SCENE')
         r1, r2 = rows(g)
         self._check(r1, 'Labels', self.v_labels)
+        labels_row = r1                  # label-mode box added below
         self._check(r1, 'Links', self.v_links)
         self._check(r1, 'Walls', self.v_walls)
         self._check(r2, 'Pictures', self.v_pics)
@@ -1593,6 +1600,8 @@ class _Window(object):
                 label_of(pairs, var.get())))
             return cb
 
+        pair_combo(labels_row, self.label_mode, LABEL_MODES, 20,
+                   after=self.redraw)
         stt = rb.tab('Settings')
         g = rb.group(stt, 'NAVIGATION')
         r1, r2 = rows(g)
@@ -2518,6 +2527,12 @@ class _Window(object):
         pos = self.positions()
         nodes = {n['name']: n for n in self.data['nodes']}
         projected = {name: self.project(*p) for name, p in pos.items()}
+        W, H = self.size()
+        self.decl = Declutter()
+        nvis = sum(1 for q in projected.values()
+                   if on_screen((q[0],), (q[1],), W, H, 0))
+        self.lod = detail_level(self.label_mode.get() if self.v_labels.get()
+                                else 'off', self.scale, nvis)
         colocated = {}
         for name, p in pos.items():
             if nodes[name]['kind'] == 'ap':
@@ -2542,6 +2557,11 @@ class _Window(object):
                 n = nodes[name]
                 if n['range'] <= 0:
                     continue
+                cx, cy = projected[name][:2]
+                rr = n['range'] * self.scale
+                if not on_screen((cx - rr, cx + rr), (cy - rr, cy + rr), W,
+                                 H, 0):
+                    continue                     # culled: off screen
                 is_ap = n['kind'] == 'ap'
                 col = C['ap'] if is_ap else C.get(n['kind'], C['sta'])
                 if sphere:
@@ -2590,33 +2610,33 @@ class _Window(object):
                     continue
                 x2, y2, _ = projected[ap]
                 cv.create_line(x1, y1, x2, y2, fill=C['peer'], dash=(3, 5))
-                if labels:
-                    cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 10,
-                                   text=f'{ap} {signal:.0f} dBm', fill=C['peer'],
-                                   font=('TkDefaultFont', 8))
+                if self.lod >= 2:
+                    self.decl.add(4, (x1 + x2) / 2, (y1 + y2) / 2 - 10,
+                                  f'{ap} {signal:.0f} dBm', 8, fill=C['peer'])
         for link in (self.data['links'] if show_links else ()):
             a, b, kind = link[0], link[1], link[2]
             if a in pos and b in pos:
                 x1, y1, _ = projected[a]
                 x2, y2, _ = projected[b]
+                if not on_screen((x1, x2), (y1, y2), W, H, 10):
+                    continue                     # culled: off screen
                 if kind == 'wired':
                     cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
                 elif kind in ('adhoc', 'mesh'):
                     cv.create_line(x1, y1, x2, y2, fill=C['peer'], width=2.5,
                                    dash=(6, 4))
-                    if labels:
-                        cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 9,
-                                       text='%s %s' % (kind, link[3] if
-                                                       len(link) > 3 else ''),
-                                       fill=C['peer'],
-                                       font=('TkDefaultFont', 8, 'bold'))
+                    if self.lod >= 2:
+                        self.decl.add(4, (x1 + x2) / 2, (y1 + y2) / 2 - 9,
+                                      '%s %s' % (kind, link[3] if
+                                                 len(link) > 3 else ''), 8,
+                                      fill=C['peer'],
+                                      font=(ui_kit.FONT[0], 8, 'bold'))
                 else:
                     cv.create_line(x1, y1, x2, y2, fill=C['control'], width=2,
                                    dash=(8, 5))
-                    if labels:
-                        cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 8,
-                                       text='OpenFlow', fill=C['control'],
-                                       font=('TkDefaultFont', 8))
+                    if self.lod >= 3:
+                        self.decl.add(6, (x1 + x2) / 2, (y1 + y2) / 2 - 8,
+                                      'OpenFlow', 8, fill=C['control'])
         rf = []                  # wall losses computed once, not every frame
         for name, n in nodes.items():
             if n['kind'] in CLIENT_KINDS and n['ap'] in pos and name in pos \
@@ -2648,6 +2668,12 @@ class _Window(object):
         for fn in self._wall_late:                  # labels, ghost tops
             fn()
         self.draw_selection()
+        hidden = self.decl.flush(cv, W, H)
+        if hidden:
+            cv.create_text(12, H - 30, anchor='sw', fill=C['muted'],
+                           font=ui_kit.FONT_SMALL,
+                           text='%d labels hidden: zoom in, or Show > '
+                           'Labels: all' % hidden)
 
         self.draw_overlay()
         self.update_status(pos, nodes)
@@ -2823,12 +2849,14 @@ class _Window(object):
         return items
 
     def wall_label(self, w, x, y, col):
-        self.canvas.create_text(
-            x, y, text='%s · %s %s dB%s' % (
+        if self.lod < 3:
+            return
+        self.decl.add(
+            5, x, y, '%s · %s %s dB%s' % (
                 w['name'], w['material'], _g(wall_db(w)),
-                '' if w.get('locked') else '  (movable)'),
+                '' if w.get('locked') else '  (movable)'), 8,
             fill=col if not self.v_dark.get() else _mix(col, '#ffffff', 0.5),
-            font=('TkDefaultFont', 8, 'bold'))
+            font=(ui_kit.FONT[0], 8, 'bold'))
 
     def wall_connections(self, w):
         """Connections (Wi-Fi associations, ad-hoc / mesh) crossing w."""
@@ -3029,7 +3057,9 @@ class _Window(object):
         cv.create_line(*pts, fill=color, width=3, smooth=True)
         walls_txt = ('  %d wall%s -%s dB' % (nwalls, '' if nwalls == 1 else 's',
                                              _g(wl))) if nwalls else ''
-        if rssi is not None:
+        if rssi is not None and self.lod < 2:
+            pass                                   # far away: line only
+        elif rssi is not None:
             text = '%.1f dBm%s' % (rssi, walls_txt)
             cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 15, text=text,
                            fill=color, font=('TkDefaultFont', 10, 'bold'))
@@ -3037,7 +3067,7 @@ class _Window(object):
             cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 12,
                            text='OUT OF RANGE' + walls_txt, fill='#cc3a2f',
                            font=('TkDefaultFont', 8, 'bold'))
-        elif walls_txt:
+        elif walls_txt and self.lod >= 2:
             cv.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 12,
                            text=walls_txt.strip(), fill=color,
                            font=('TkDefaultFont', 8, 'bold'))
@@ -3045,6 +3075,9 @@ class _Window(object):
     def draw_node(self, n, x, y):
         cv = self.canvas
         kind, name = n['kind'], n['name']
+        W, H = self.size()
+        if name != self.selected and not on_screen((x,), (y,), W, H, 30):
+            return                               # culled: off screen
         hl = (self.hover == name) or (self.drag and self.drag.get('name') == name)
         if name == self.selected:
             cv.create_oval(x - 19, y - 19, x + 19, y + 19, fill='',
@@ -3058,10 +3091,12 @@ class _Window(object):
                            outline=C['outline'], width=1.5)
             cv.create_text(bx, by, text=str(cnt), fill='white',
                            font=('TkDefaultFont', 8, 'bold'))
-        if self.v_labels.get():
+        must = name == self.selected or self.hover == name
+        if self.lod >= 1 or must:
             label = name + (' (auto)' if kind == 'ctrl' and self.is_auto(name) else '')
-            cv.create_text(x, y + 20, text=label, fill=C['text'],
-                           font=('TkDefaultFont', 10, 'bold'))
+            self.decl.add(0 if must else (1 if kind == 'ap' else 2), x, y + 20,
+                          label, 10, fill=C['text'],
+                          font=(ui_kit.FONT[0], 10, 'bold'))
         self.hits.append((name, x, y))
 
     def is_auto(self, name):

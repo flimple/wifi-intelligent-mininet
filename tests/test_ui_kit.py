@@ -157,5 +157,41 @@ class GLMathTests(unittest.TestCase):
             self.assertAlmostEqual(math.hypot(x - 1, y - 2), 3)
 
 
+class LabelTests(unittest.TestCase):
+    def test_detail_level_by_zoom_and_crowd(self):
+        from src.top.libs.ui_common import detail_level
+        self.assertEqual(detail_level('auto', 20, 5), 3)
+        self.assertEqual(detail_level('auto', 8, 5), 2)
+        self.assertEqual(detail_level('auto', 3, 5), 1)
+        self.assertEqual(detail_level('auto', 1, 5), 0)
+        self.assertEqual(detail_level('auto', 20, 100), 1)
+        self.assertEqual(detail_level('all', 0.1, 500), 3)
+        self.assertEqual(detail_level('names', 50, 1), 1)
+        self.assertEqual(detail_level('off', 50, 1), 0)
+
+    def test_declutter_keeps_the_important_label(self):
+        from src.top.libs.ui_common import Declutter, on_screen
+        drawn = []
+
+        class Cv(object):
+            def create_text(self, x, y, text, **kw):
+                drawn.append(text)
+                return len(drawn)
+
+            def bbox(self, i):
+                return None
+        d = Declutter()
+        d.add(2, 100, 100, 'sta1', 10)
+        d.add(1, 102, 101, 'ap1', 10)          # overlaps: AP wins
+        d.add(0, 250, 300, 'selected', 10)     # always drawn
+        d.add(2, 400, 100, 'far away', 10)
+        d.add(2, 5000, 100, 'off screen', 10)
+        hidden = d.flush(Cv(), 1000, 800)
+        self.assertEqual(drawn, ['selected', 'ap1', 'far away'])
+        self.assertEqual(hidden, 1)
+        self.assertTrue(on_screen((10,), (10,), 100, 100))
+        self.assertFalse(on_screen((-200, -100), (10,), 100, 100))
+
+
 if __name__ == '__main__':
     unittest.main()
