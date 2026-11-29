@@ -4709,7 +4709,12 @@ class NetConfig(object):
 
     def apply_stations(self):
         vlans = vlan_by_name(self.nd)
-        dhcp_vlans = set(d.get('vlan') for d in self.entries('dhcp'))
+        # a VLAN names its server (vlan.dhcp, what the editor saves); a
+        # server may also name its VLAN (dhcp.vlan)
+        dnames = set(d.get('name') for d in self.entries('dhcp'))
+        dhcp_vlans = set(d.get('vlan') for d in self.entries('dhcp')) | set(
+            v.get('name') for v in self.entries('vlans')
+            if v.get('dhcp') in dnames)
         links = dict((l['node1'], l['node2']) for l in self.entries('links')
                      if l.get('type') == 'wifi')
         for e in self.entries('stations') + self.entries('cars'):
