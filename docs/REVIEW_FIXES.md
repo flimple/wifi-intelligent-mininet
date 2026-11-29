@@ -11,17 +11,17 @@ the `connectivity`, `manual-test` and `main` branches are unchanged.
 | --- | --- |
 | Editor features restored | The newer editor (the source of the compiled `miniedit`) is merged back in with the connectivity work: command palette, navigation, auto-configure, random topology, network check, performance levels |
 | Live tests | Run on this machine with Mininet-WiFi installed: smoke test (both modes), wall check, VLAN pilot, office runner, full enterprise regression, launcher Simulate. All pass (one known topology-data issue, below) |
-| Bugs fixed | 13 groups (below), including the editor menu crash, leaked networks, data lost on save and walls that didn't move in the simulation |
+| Bugs fixed | 14 groups (below), including the editor menu crash, leaked networks, data lost on save and walls that didn't move in the simulation |
 | Viewer | Now has the editor's navigation, command palette, help, Settings tab and quality levels |
 | Launcher | Source recreated as `src/top/launcher.py`; `miniedit` and `mininet-launcher` rebuilt from source |
 | Speed | Viewer: 46% → 30% CPU while animating. Editor redraw: 1.06 s → 0.37 s for 20 redraws |
 | Duplicate code | About 550 identical lines in the editor and viewer moved into 3 shared modules |
 | Cleanup | 20 MB dead binary, a 5,104-line backup file, 2 empty stray files and 9 root-level CSVs removed or moved |
-| Tests | 27 → 48. All pass. 12 new tests fail on the old code, which proves they detect the bugs |
+| Tests | 27 → 50. All pass. 12 new tests fail on the old code, which proves they detect the bugs |
 
 ## How the changes were checked
 
-- **Unit tests:** `python3 -m unittest discover -s tests` runs 48 tests and all pass. The 21 new tests are in [tests/test_review_fixes.py](../tests/test_review_fixes.py). They replace Mininet-WiFi and Ryu with small fakes, so they need no root.
+- **Unit tests:** `python3 -m unittest discover -s tests` runs 50 tests and all pass. The 23 new tests are in [tests/test_review_fixes.py](../tests/test_review_fixes.py). They replace Mininet-WiFi and Ryu with small fakes, so they need no root.
 - **Old code:** the new tests were also run against the original code. 12 of them fail there, so they detect the bugs. The others check the success path, the new shared modules, or code that didn't exist before (viewer navigation, launcher).
 - **Real windows:** a smoke test opened the real editor and viewer under Xvfb (a virtual display) and drove them: menus, the Inspector, adding devices, undo, hovering, the CLI, live config, theme switching, and the restored features. It reported 0 errors.
   - To make this possible, `python3-tk`, `python3-pil.imagetk` and `xvfb` were installed on this machine. `python3-dev` and `patchelf` were added later to build the binaries.
@@ -243,6 +243,23 @@ launcher's "Clean up now" and "Clean up before each simulation" now also run
 Mininet-WiFi's clean-up (`Cleanup.cleanup_wifi()`). Live result: 15 leftover
 interfaces → 0.
 
+### 14. A station that started out of range never connected, even after moving
+
+Mininet-WiFi's `iw_connect` sends a bare `iw connect` (no scan, no frequency).
+In wmediumd interference mode that fails silently, and Mininet-WiFi records
+the station as associated anyway, so later moves never retry. In the default
+topology, `sta1` (out of range of `ap3` at startup) stayed disconnected
+wherever it was moved.
+
+When the network is built, `iw_connect` is now replaced
+(`install_wifi_fixes`). The replacement scans the AP's frequency, connects to
+its BSSID, retries while the radio is busy, and records the association only
+when `iw ... link` confirms it. A failed join is no longer recorded, so the
+next move tries again. Live result: after `sta1.setPosition(...)` into range
+(or a drag in the viewer), `sta1` joins the first AP in range (`ap1`) and
+pings `h1` 3/3. The smoke tests (both modes) and the office topology still
+pass all checks.
+
 ## Live test results
 
 Run on this machine (Ubuntu 26.04, kernel 7.0, Python 3.14, Mininet-WiFi
@@ -259,7 +276,7 @@ Run on this machine (Ubuntu 26.04, kernel 7.0, Python 3.14, Mininet-WiFi
 | Launcher, Simulate hidden (+ clean-up first) | Started `main.py`, CLI commands through the pipe work, Stop the simulation ends it ("main.py finished.") |
 | Launcher, Simulate in a terminal | Starts in xterm as root |
 | Launcher, Clean up now | 15 leftover interfaces → 0 |
-| `main.py` (default `topology.json`) | All controller checks PASS after #12. `sta1` doesn't associate: it sits about 45 m from its declared AP `ap3`, whose range is 40 m. That is the topology data (already noted in `WIFI_STARTUP_ASSOCIATION.md`) and was left as designed |
+| `main.py` (default `topology.json`) | All controller checks PASS after #12. At startup `sta1` doesn't associate: it sits about 45 m from its declared AP `ap3`, whose range is 40 m (topology data, noted in `WIFI_STARTUP_ASSOCIATION.md`, left as designed). Moving it into range connects it (#14) |
 
 ## Optimizations
 
@@ -330,8 +347,7 @@ Docs updated:
 
 ## Open items
 
-1. In `resources/topology.json`, move `sta1` within 40 m of `ap3` (or link it to `ap1`, about 32 m away) if the default topology should start fully connected.
-2. Rebuild `miniedit` and `mininet-launcher` whenever their sources change. Command lines: `python3 -m nuitka --onefile --enable-plugin=tk-inter --nofollow-import-to=mininet,mn_wifi --output-filename=miniedit custom_edit.py` (in `src/top/libs`) and `python3 -m nuitka --onefile --enable-plugin=tk-inter --output-filename=mininet-launcher launcher.py` (in `src/top`).
+1. Rebuild `miniedit` and `mininet-launcher` whenever their sources change. Command lines: `python3 -m nuitka --onefile --enable-plugin=tk-inter --nofollow-import-to=mininet,mn_wifi --output-filename=miniedit custom_edit.py` (in `src/top/libs`) and `python3 -m nuitka --onefile --enable-plugin=tk-inter --output-filename=mininet-launcher launcher.py` (in `src/top`).
 
 ## Files changed
 
@@ -345,7 +361,7 @@ Docs updated:
 ## How to verify
 
 ```bash
-python3 -m unittest discover -s tests                 # 48 tests, no root
+python3 -m unittest discover -s tests                 # 50 tests, no root
 python3 src/top/libs/custom_edit.py src/top/resources/office_baseline.json
 sudo python3 tests/live_network_smoke.py              # on the Mininet-WiFi host
 sudo -E python3 src/top/main.py --topology src/top/resources/office_baseline.json
