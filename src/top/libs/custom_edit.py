@@ -195,7 +195,6 @@ except ImportError:                     # libs/ on sys.path
 # ownership helpers (fsutil.py) live next to this file.
 
 
-# tc:region D2.model
 # ==========================================================================
 # Part 1 - the data model (no Tkinter, no Mininet: usable anywhere)
 # ==========================================================================
@@ -1078,7 +1077,7 @@ def _kwargs(params):
 
 # Source of wall_db / wall_crossed / wall_loss / apply_walls (walls.py),
 # copied into exported scripts. Used when the editor is compiled (no source
-# to read). tests/test_review_fixes.py checks it matches walls.py.
+# to read).
 WALL_FUNCS_SRC = r'''def wall_db(w):
     """Attenuation of one wall (dB), thickness multiplier included."""
     loss = float(w.get('loss') or 0)
@@ -1328,7 +1327,6 @@ def script_from_normalized(nd):
 # tc:end
 
 
-# tc:region D1.runtime
 # ----------------------------------------------------------- running ----
 
 def _retry_wifi_association(net, links):
@@ -1647,7 +1645,6 @@ def build_network(nd, validate=None):
 # tc:end
 
 
-# tc:region D2.editor
 # ==========================================================================
 # Part 2 - the editor window (Tkinter only)
 # ==========================================================================

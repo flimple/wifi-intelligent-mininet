@@ -1,2 +1,1 @@
-tools/tc/*.sh text eol=lf
 *.pdf binary
