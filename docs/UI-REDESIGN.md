@@ -41,7 +41,7 @@ Without them the GPU view says why and the canvas stays.
 ## Merging
 
 `ui/redesign` was cut from `device/D2` and already contains `device/D1` (as
-of 8dcb73d) merged cleanly, so merging it last (after D1 and D2) only brings
+of cdab3cd, which includes `backup/D1`) merged cleanly, so merging it last (after D1 and D2) only brings
 the UI changes. Files touched outside the devices' own paths: `ui_common.py`,
 `ui_kit.py` (new), `gl_view.py` (new), `install_deps.sh`, `launcher.py` (D1),
 `custom_gui.py` (D1), `custom_edit.py` (regions D2.model / D2.editor only),

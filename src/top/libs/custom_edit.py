@@ -1584,6 +1584,13 @@ def build_network(nd, validate=None):
             intf = station.defaultIntf() if station.intfs else None
             if intf is not None and not intf.IP():
                 intf.updateIP()
+        # VLANs, SSIDs / security, DHCP, firewalls, commands (schema.py);
+        # net.stop() then also stops what this started
+        try:
+            from .runtime.netconfig import apply_sections
+        except ImportError:
+            from runtime.netconfig import apply_sections
+        apply_sections(net, nd)
     except BaseException:
         # A half-built network keeps radios, bridges and processes alive
         # until "mn -c". Tear it down before passing the error on.
