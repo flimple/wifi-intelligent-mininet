@@ -101,5 +101,18 @@ sed -i -e 's/"numpy<2" //' \
        "$MN_DIR/util/install.sh"
 grep -n "pip install.*FlightRadarAPI" "$MN_DIR/util/install.sh"
 
-# -W Mininet-WiFi dependencies, -l wmediumd, -n Mininet-WiFi core
-sudo "$MN_DIR/util/install.sh" -Wln
+# -W Mininet-WiFi dependencies, -l wmediumd, -n Mininet-WiFi core.
+# The installer patches and builds hostapd, and a second run fails on its
+# own patches: run it once per Mininet-WiFi version (recorded in a stamp
+# file inside the ignored checkout). MININET_WIFI_REINSTALL=1 forces it.
+STAMP="$MN_DIR/.wim-installed"
+MN_HEAD="$(git -C "$MN_DIR" rev-parse HEAD)"
+if [ "${MININET_WIFI_REINSTALL:-}" != 1 ] && \
+        [ "$(cat "$STAMP" 2>/dev/null)" = "$MN_HEAD" ] && \
+        python3 -c 'import mn_wifi' 2>/dev/null; then
+    echo "Mininet-WiFi $MN_HEAD is installed: skipped" \
+         "(MININET_WIFI_REINSTALL=1 ./install_deps.sh to redo it)"
+else
+    sudo "$MN_DIR/util/install.sh" -Wln
+    echo "$MN_HEAD" > "$STAMP"
+fi
