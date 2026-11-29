@@ -2,8 +2,8 @@
 
 This guide explains what the repository does today, how its parts fit
 together, and the concepts needed to work with it. For the whole workflow,
-see [README.md](README.md); for step-by-step network checks, see
-[build/docs/MININET_WIFI_MANUAL_TESTING.md](build/docs/MININET_WIFI_MANUAL_TESTING.md).
+see [README.md](../README.md); for step-by-step network checks, see
+the README's "Useful commands" and "Troubleshooting".
 
 ## 1. What the project is
 
@@ -40,15 +40,14 @@ sim.devices(); sim.set_position(station='sta1', x=20, y=15)
 ```text
 .
 ├── install_deps.sh                 # Ubuntu / Arch setup (packages + Mininet-WiFi)
-├── README.md, guide.md
-├── build/                          # editor build, docs (PDF guide, architecture,
-│                                   #   add-ons, runbooks), conventions, reports
+├── README.md                       # the whole workflow
 └── src
+    ├── guide.md                    # this guide
     ├── ai/main.py                  # poor-service classifier (scikit-learn)
     ├── wifi/sdn_controller.py      # Ryu OpenFlow 1.3 learning switch
     └── top
         ├── main.py                 # runner: the launcher's topology (else data/topology.json, resources/) -> network + viewer + CLI + API
-        ├── data/                   # YOUR files, local only (Git ignores all but README):
+        ├── data/                   # YOUR files, local only (made when needed, never in Git):
         │                           #   topology.json, topologies/, results/, ai/, auth/, logs/
         ├── addons/                 # YOUR scripts run from the viewer (Tools > Add-ons)
         ├── launcher.py             # launcher window: Simulate / Open editor / System check
@@ -161,8 +160,8 @@ lists what will not work. See the README, "Troubleshooting".
 
 - `mininet-launcher` and `libs/miniedit` are compiled from `launcher.py` and
   `custom_edit.py` for x86-64 Linux with Python 3.14. Rebuild them with
-  Nuitka after changing the sources (`build/editor/build_linux.sh` for the
-  editor).
+  Nuitka after changing the sources (the build scripts are kept outside
+  the repository).
   `launcher.py` was recreated from the compiled program, because its
   original source was never committed.
 - The Ryu controller is a learning switch (with flow expiry for roaming),

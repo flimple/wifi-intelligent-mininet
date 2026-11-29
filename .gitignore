@@ -30,3 +30,8 @@ roaming-*/
 
 # Your add-on scripts (src/top/addons): local, like data/
 src/top/addons/*
+
+# Kept on this PC only, not on GitHub
+/build/
+/CLAUDE.md
+/.gitattributes
