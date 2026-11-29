@@ -274,11 +274,17 @@ class NetOps(object):
     def _stop_traffic(self):
         """Kill traffic programs started from a node's shell (CLI commands,
         xterms, & jobs). Returns "node:program(pid)" for each."""
+        stopped = []
+        for proc in list(getattr(self, '_spawned', [])):   # API's iperf servers
+            try:
+                proc.kill()
+                stopped.append('api:iperf3(%s)' % getattr(proc, 'pid', '?'))
+            except Exception:
+                pass
         table = self._processes()
         children = {}
         for pid, (ppid, _) in table.items():
             children.setdefault(ppid, []).append(pid)
-        stopped = []
         seen = set()
         for nodes in self._groups().values():
             for node in nodes:

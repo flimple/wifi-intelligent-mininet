@@ -10,10 +10,12 @@ try:
     from ..walls import active_walls, wall_contains_point, wall_crossed
     from ..simapi.errors import Busy, NoDevice
     from .netops import NetOps
+    from .measures import Measures
 except ImportError:                     # libs/ on sys.path
     from walls import active_walls, wall_contains_point, wall_crossed
     from simapi.errors import Busy, NoDevice
     from runtime.netops import NetOps
+    from runtime.measures import Measures
 
 KINDS = ('station', 'ap', 'switch', 'host', 'router', 'controller')
 GROUPS = {'station': 'stations', 'ap': 'aps', 'switch': 'switches',
@@ -85,11 +87,11 @@ def stop_at_walls(walls, a, b, margin=WALL_MARGIN):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-class Runtime(NetOps):
+class Runtime(Measures, NetOps):
     """Live view and control of one Mininet-WiFi network."""
 
     API = ('devices', 'get_stats', 'get_position', 'set_position') + \
-        NetOps.NETOPS_API
+        NetOps.NETOPS_API + Measures.MEASURES_API
     DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT
 
     def __init__(self, net, gui=None, data=None, walls=None):
@@ -105,6 +107,7 @@ class Runtime(NetOps):
                 if isinstance(entry, dict) and entry.get('name'):
                     self._entries[entry['name']] = entry
         self._init_netops()
+        self._init_measures()
 
     # ----------------------------------------------------------- nodes ----
     def walls(self):

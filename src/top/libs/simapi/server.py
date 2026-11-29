@@ -124,6 +124,9 @@ class SimServer(object):
         lo, hi = self.port_range
         for port in list(range(lo, hi + 1)) + [0]:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # reuse a port left in TIME_WAIT by an earlier simulation (Linux
+            # still refuses two listeners on one port)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((HOST, port))
             except OSError:
