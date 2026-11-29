@@ -199,7 +199,10 @@ class PureTests(unittest.TestCase):
             self.assertIn('static_lease 02:00:00:00:00:07 192.168.10.7', conf)
             argv, files = nc.dhcp_setup(dict(d, software='kea'), VLANS[0],
                                         'x', w)
-            self.assertEqual(argv[0], 'kea-dhcp4')
+            self.assertEqual(argv[0], 'env')            # Kea 3 directories
+            self.assertIn('kea-dhcp4', argv)
+            self.assertIn('KEA_DHCP_DATA_DIR=%s' % argv[1].split('=', 1)[1],
+                          argv)
             kea = json.loads([t for p, t in files.items()
                               if p.endswith('.json')][0])
             self.assertEqual(kea['Dhcp4']['subnet4'][0]['pools'][0]['pool'],
@@ -310,7 +313,8 @@ class ApplyTests(unittest.TestCase):
     def apply(self):
         with mock.patch.object(nc.NetConfig, '_certs', lambda s: {
                 'ca': '/ca', 'cert': '/c', 'key': '/k'}), \
-                mock.patch('builtins.print'):
+                mock.patch('builtins.print'), \
+                mock.patch.object(nc.NetConfig, '_sleep', lambda *a: None):
             cfg = nc.NetConfig(self.net, self.nd, rt=self.rt,
                                work=os.path.join(self.tmp.name, 'w'))
             os.makedirs(cfg.work, exist_ok=True)
@@ -374,6 +378,22 @@ class ApplyTests(unittest.TestCase):
         self.assertIn('carol@x', users)
         self.assertIn((77, nc.SIGHUP), self.rt.killed)
         cfg.stop()
+
+    def test_a_dhcp_server_that_dies_is_reported(self):
+        self.nd['dhcp'][0]['software'] = 'kea'
+        r1 = self.nodes['r1']
+        popen = r1.popen
+
+        def dying(argv, **kw):              # AppArmor kills Kea at once
+            p = popen(argv, **kw)
+            if 'kea-dhcp4' in argv:
+                p.done = True
+            return p
+        r1.popen = dying
+        cfg = self.apply()
+        self.assertEqual(len(cfg.problems), 1)
+        self.assertIn('DHCP d1 (kea) stopped at once', cfg.problems[0])
+        self.assertIn('install_deps.sh', cfg.problems[0])
 
     def test_one_broken_section_does_not_stop_the_rest(self):
         self.nd['dhcp'][0]['software'] = 'nope'
