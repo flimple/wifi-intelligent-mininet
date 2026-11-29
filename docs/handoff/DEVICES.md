@@ -37,7 +37,7 @@ same computer. Two devices never share one working folder.
 | Device | Assignment | Owns | Branch |
 |---|---|---|---|
 | D1 | `docs/devices/D1/ASSIGNMENT.md` — simulator runtime, library API, viewer, restructure | `src/top/main.py`, `src/top/launcher.py`, `src/top/mininet-launcher`, `src/top/experiments/` (+ the scripts moving there), `src/top/libs/custom_gui.py`, `connectivity.py`, `simapi/`, `runtime/`, `authdb.py`, `src/wifi/`, simulator/viewer tests; region `custom_edit.py` `D1.runtime` | `device/D1` |
-| D2 | `docs/devices/D2/ASSIGNMENT.md` — standalone editor (Linux + Windows), AI, checks | `src/top/libs/miniedit`, `routes.py`, `editor_ui.py`, `src/ai/`, `build/editor/`, `.github/workflows/build-editor.yml`, `tests/test_editor.py`, `tests/test_routes.py`, `tests/test_ai*.py`, `tests/checks/`; regions `custom_edit.py` `D2.model`, `D2.editor` | `device/D2` |
+| D2 | `docs/devices/D2/ASSIGNMENT.md` — standalone editor (Linux), AI, checks | `src/top/libs/miniedit`, `routes.py`, `editor_ui.py`, `src/ai/`, `build/editor/`, `.github/workflows/build-editor.yml`, `tests/test_editor.py`, `tests/test_routes.py`, `tests/test_ai*.py`, `tests/checks/`; regions `custom_edit.py` `D2.model`, `D2.editor` | `device/D2` |
 
 Owned paths never overlap. A path not listed for any device is **shared**
 and belongs to the merger: `CLAUDE.md`, `docs/` outside `docs/devices/`,
@@ -168,6 +168,7 @@ per decision, so anyone can see what was chosen and why.
 | DHCP servers | dnsmasq default + udhcpd, Kea, ISC dhcpd | all packaged for Ubuntu 26.04 (ADR-5) |
 | New settings | top-level sections + node `x` keys | node params must stay Mininet kwargs (ADR-6) |
 | Merge order | D1, D2 | contract providers first |
+| Scope cut (user, 2026-11-29) | no Windows build of the editor; no 802.11k/v/r roaming feature | the user asked to remove them (ADR-8); existing roaming demos and benchmarks stay |
 
 ## Requests to the merger
 
@@ -183,3 +184,4 @@ Answer column.
 | Date | Change | By |
 |---|---|---|
 | 2026-11-29 | Split into 2 devices, mode branches, sync live | merger (778da479) |
+| 2026-11-29 | Removed the Windows editor build and the 802.11k/v/r roaming feature from both assignments and `schema.py` (`Roaming`, `Ssid.roaming`, routine `generated: roaming`) | merger (778da479), asked by the user |
