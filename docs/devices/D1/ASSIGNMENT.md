@@ -230,3 +230,24 @@ board branch, never mixed into device work.
   (`tests/checks/run_all.py`, `tests/live_network_smoke.py`); the launcher
   is rebuilt after `ui/redesign`, which changes `launcher.py`.
 
+### Live checks on the trial merge (2026-11-29, merger)
+
+- Trial merge review-fixes + D1 + D2 + `ui/redesign` (scratch branch, not
+  pushed): no conflicts, check command 193 tests OK.
+- `tests/checks/run_all.py` first gave 2/6. Two bugs of the never-live
+  task 6-7 code, both fixed on `device/D1` (cdab3cd): Wi-Fi associations in
+  `net.links` (interface names, not objects) stopped `apply_ports` /
+  `apply_routers`, so no VLAN port or router interface was set (100 %
+  loss); FreeRADIUS's authdb program runs as `freerad`, which could read
+  neither `authdb.py` under `/home` (0750) nor the root-only database
+  (every login refused). After the fixes: **6/6 PASS** (0 % loss on 6
+  paths, SAE, internal EAP and FreeRADIUS accept / refuse, purpose).
+  `tests/live_network_smoke.py`: PASS.
+- Task 6 acceptance, `sudo python3 tests/live_dhcp_vlans.py` (new): run A
+  dnsmasq + udhcpd PASS (sta1 192.168.10.144/24, sta2 192.168.20.140/24,
+  gateways answer) after the udhcpc script fix (3b74b46). Run B Kea + ISC
+  dhcpd: both are stopped by their AppArmor profiles; the override is in
+  `install_deps.sh` (889fae3 on the board branch) and needs the user to run
+  it (changing the system's AppArmor policy is the user's decision). The
+  simulator now reports this as a problem instead of failing silently.
+
