@@ -16,7 +16,7 @@ tools/tc/board.sh set working|blocked|done [note]
 | Device | Tasks | State | Claimed by | Workflow | Updated | Note |
 |---|---|---|---|---|---|---|
 | D1 | Simulator runtime, library API, viewer, restructure (`docs/devices/D1/ASSIGNMENT.md`) | working | 778da479 | none | 2026-11-29 | task 6: VLANs, firewall, DHCP, commands |
-| D2 | Standalone editor (Linux + Windows), AI, checks (`docs/devices/D2/ASSIGNMENT.md`) | working | a684f7a3 | none | 2026-11-29 | tasks 1-7 finished; 8 needs a live run after merge; 9 needs Linux |
+| D2 | Standalone editor (Linux + Windows), AI, checks (`docs/devices/D2/ASSIGNMENT.md`) | working | a684f7a3 | none | 2026-11-29 | tasks 1-7, 9 finished; 8 needs a live run after the merge |
 
 States:
 
