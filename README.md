@@ -4,7 +4,7 @@ An intelligent Wi-Fi project in a startup model environment that uses multiple p
 
 It is built on [Mininet-WiFi](https://github.com/intrig-unicamp/mininet-wifi): you **draw** a Wi-Fi network in an editor, **run** it as a real emulated network (real Linux network stacks, real `hostapd`, `wpa_supplicant`, DHCP and RADIUS), **watch** it live in a 3D viewer, and **measure** it.
 
-This README walks through the whole workflow, from installing to building an enterprise Wi-Fi with RADIUS. For how the code is organised, see [guide.md](guide.md); for writing scripts against a running simulation, see [build/docs/ADDONS.md](build/docs/ADDONS.md).
+This README walks through the whole workflow, from installing to building an enterprise Wi-Fi with RADIUS. For how the code is organised, see [src/guide.md](src/guide.md); for writing scripts against a running simulation, see [Step 7](#11-step-7-measure-automate-analyse).
 
 ---
 
@@ -272,7 +272,7 @@ The status line shows the simulation's **id and key** for the simulator API.
 
 * **Tools > Measure all** writes a CSV of every station (RSSI, throughput, latency, loss) to `src/top/data/results/`.
 * **Wall cost** shows what each wall costs in signal; **Roaming test** benchmarks roaming between APs.
-* **Add-ons**: **New...** writes a script template in `src/top/addons/`; edit it and **Run**. An add-on uses the simulator API to move stations, read every measure, change channels and bands, ban IPs, load heatmaps; with `EVERY_S` it keeps running as an agent. See [build/docs/ADDONS.md](build/docs/ADDONS.md).
+* **Add-ons**: **New...** writes a script template in `src/top/addons/`; edit it and **Run**. An add-on uses the simulator API to move stations, read every measure, change channels and bands, ban IPs, load heatmaps; with `EVERY_S` it keeps running as an agent. The template explains itself: `run(sim, log)` is called with the simulator API (the same object as `connect()` below) and a log function.
 * **From outside**, with the id and key from the status line:
 
   ```python
@@ -392,7 +392,7 @@ Everything under `src/top/data/` is local: Git ignores it.
 
 ## 16. Checking that it works
 
-Every simulation checks itself when it starts: interfaces, addresses, cables, associations, connected groups, pings between every pair, controllers and flow tables (the `[PASS]` / `[FAIL]` lines in `src/top/data/logs/simulation.log`, see [Step 5](#9-step-5-simulate)). Before running, the editor's **Check network** lists what will not work ([Step 4](#8-step-4-check-before-you-run)). Contributing: see [build/CONVENTIONS.md](build/CONVENTIONS.md).
+Every simulation checks itself when it starts: interfaces, addresses, cables, associations, connected groups, pings between every pair, controllers and flow tables (the `[PASS]` / `[FAIL]` lines in `src/top/data/logs/simulation.log`, see [Step 5](#9-step-5-simulate)). Before running, the editor's **Check network** lists what will not work ([Step 4](#8-step-4-check-before-you-run)).
 
 ## Built with
 
