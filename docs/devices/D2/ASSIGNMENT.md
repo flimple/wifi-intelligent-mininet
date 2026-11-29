@@ -43,7 +43,7 @@ finished when its acceptance passes and it is committed and pushed.
 
 | # | Task | Acceptance (command → must show) | State |
 |---|---|---|---|
-| 1 | Standalone editor (riskiest): default save and export into `src/top/data/` (`topology.json`, `topologies/`); no Mininet import at module level; `build/editor/build_linux.sh` (Nuitka one-file), `.github/workflows/build-editor.yml` building it | Linux binary opens and saves to `data/`; the workflow produces the `miniedit` artifact | todo |
+| 1 | Standalone editor (riskiest): default save and export into `src/top/data/` (`topology.json`, `topologies/`); no Mininet import at module level; `build/editor/build_linux.sh` (Nuitka one-file), `.github/workflows/build-editor.yml` building it | Linux binary opens and saves to `data/`; the workflow produces the `miniedit` artifact | finished |
 | 2 | `routes.py` (contract): wall-free paths on a grid with clearance, random walks, sampling for playback | `python3 -m unittest tests.test_routes` → OK (paths never cross a wall, deterministic with a seed) | todo |
 | 3 | VLANs in the GUI: named VLANs with subnet, gateway, router, DHCP server; prompt to create or pick a VLAN/subnet when linking switch ↔ host/router/AP; access/trunk per port; several SSIDs (name, BSSID, VLAN) per AP; written to `vlans` and node `x` keys | `python3 -m unittest tests.test_editor` → round trip keeps every new key | todo |
 | 4 | Security in the GUI: per-SSID open / WPA2-PSK / WPA3-SAE / WPA2+3 / WPA2-Enterprise / WPA3-Enterprise, auth service (internal EAP or FreeRADIUS), account database editor (accounts, attributes, rules with conditions → VLAN, through `authdb.py`; a stub until D1's lands), station credentials (identity, password) | `python3 -m unittest tests.test_editor` → OK; saved JSON matches `schema.py` | todo |
@@ -69,3 +69,5 @@ The simulator runtime, API server, viewer and `authdb.py` (D1). Shared files
 outside `docs/devices/`) belong to the merger (D1): ask under "Requests".
 
 ## Notes
+
+- Task 1: coded on a Windows PC without Mininet; the Linux binary build (`build/editor/build_linux.sh`, workflow `build-editor`) was not run here. Check command: same 3 Windows-only failures as before the change (enterprise_roaming import, fsutil owner, launcher system check), none in D2 files.

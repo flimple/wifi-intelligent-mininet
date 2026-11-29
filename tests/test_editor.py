@@ -85,3 +85,25 @@ class EditorMenuTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EditorDataDirTests(unittest.TestCase):
+    def test_data_dir_is_src_top_data(self):
+        self.assertEqual(os.path.normcase(custom_edit.DATA_DIR),
+                         os.path.normcase(str(ROOT / 'src/top/data')))
+
+    def test_default_save_dir(self):
+        self.assertEqual(custom_edit.default_save_dir('/x/y/t.json'),
+                         os.path.abspath('/x/y'))
+        self.assertIn(custom_edit.default_save_dir(),
+                      (custom_edit.DATA_DIR, custom_edit.TOPOLOGIES_DIR))
+
+    def test_no_mininet_import_at_module_level(self):
+        import ast
+        src = (ROOT / 'src/top/libs/custom_edit.py').read_text(encoding='utf-8')
+        for node in ast.parse(src).body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [getattr(node, 'module', '') or ''] + [
+                    a.name for a in node.names]
+                self.assertFalse(any(n.startswith(('mininet', 'mn_wifi'))
+                                     for n in names), names)

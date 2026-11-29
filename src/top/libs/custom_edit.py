@@ -1630,6 +1630,38 @@ def run_topology(path, gui=False, validate=None):
 # icons) is imported from ui_common.py at the top of this file.
 
 
+def _data_dir():
+    """src/top/data/: where topologies are saved by default. A compiled
+    binary sits in src/top/libs/ (its __file__ is a temp dir), so look next
+    to argv[0]; MINIEDIT_DATA overrides; APP_DIR/data when neither fits."""
+    env = os.environ.get('MINIEDIT_DATA')
+    if env:
+        return os.path.abspath(env)
+    for base in (os.path.dirname(os.path.abspath(__file__)),
+                 os.path.dirname(os.path.abspath(sys.argv[0] or '.'))):
+        cand = os.path.normpath(os.path.join(base, '..', 'data'))
+        if os.path.isfile(os.path.join(cand, 'README.md')):
+            return cand
+    return os.path.join(APP_DIR, 'data')
+
+
+DATA_DIR = _data_dir()
+TOPOLOGY_PATH = os.path.join(DATA_DIR, 'topology.json')
+TOPOLOGIES_DIR = os.path.join(DATA_DIR, 'topologies')
+
+
+def default_save_dir(path=None):
+    """Folder a save / export dialog opens in: the file's own folder, else
+    data/ (untitled = topology.json) or data/topologies/ once it exists."""
+    if path:
+        return os.path.dirname(os.path.abspath(path))
+    try:
+        makedirs_owned(TOPOLOGIES_DIR)
+    except OSError:
+        pass
+    return DATA_DIR if not os.path.exists(TOPOLOGY_PATH) else TOPOLOGIES_DIR
+
+
 PRESET_SKIP = ('ip', 'mac', 'dpid')        # identity, never copied
 
 
@@ -5992,6 +6024,7 @@ class Editor(object):
             return
         path = self.fd.askopenfilename(
             parent=self.root, title='Open topology',
+            initialdir=default_save_dir(self.path),
             filetypes=[('Topology JSON', '*.json'), ('All files', '*')])
         if path:
             self.open_path(path)
@@ -6033,6 +6066,7 @@ class Editor(object):
         base = os.path.splitext(os.path.basename(self.path or 'topology'))[0]
         path = self.fd.asksaveasfilename(
             parent=self.root, title='Save topology (%s)' % fmt,
+            initialdir=default_save_dir(self.path),
             defaultextension='.json', initialfile=base + '.json',
             filetypes=[('Topology JSON', '*.json'), ('All files', '*')])
         if not path:
@@ -6047,6 +6081,7 @@ class Editor(object):
         base = os.path.splitext(os.path.basename(self.path or 'topology'))[0]
         path = self.fd.asksaveasfilename(
             parent=self.root, title='Export Mininet-WiFi script',
+            initialdir=default_save_dir(self.path),
             defaultextension='.py', initialfile=base + '.py',
             filetypes=[('Python script', '*.py'), ('All files', '*')])
         if path:
