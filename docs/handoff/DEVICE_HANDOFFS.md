@@ -15,7 +15,7 @@ tools/tc/board.sh set working|blocked|done [note]
 
 | Device | Tasks | State | Claimed by | Workflow | Updated | Note |
 |---|---|---|---|---|---|---|
-| D1 | Simulator runtime, library API, viewer, restructure (`docs/devices/D1/ASSIGNMENT.md`) | working | 778da479 | none | 2026-11-29 | task 3 done; next task 4: measurements |
+| D1 | Simulator runtime, library API, viewer, restructure (`docs/devices/D1/ASSIGNMENT.md`) | working | 778da479 | none | 2026-11-29 | task 4: measurements |
 | D2 | Standalone editor (Linux + Windows), AI, checks (`docs/devices/D2/ASSIGNMENT.md`) | open | - | - | - | - |
 
 States:
