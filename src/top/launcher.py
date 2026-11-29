@@ -53,16 +53,29 @@ NM_CONF = '/etc/NetworkManager/conf.d/99-mininet-wifi.conf'
 NM_TEXT = ('[keyfile]\nunmanaged-devices=driver:mac80211_hwsim;'
            'interface-name:*-eth*;interface-name:hwsim*\n')
 
-LIGHT = {'bg': '#f6f6f3', 'bar': '#ebebe7', 'tile': '#ffffff',
-         'hover': '#e1eafa', 'text': '#26272a', 'muted': '#6d6e69',
-         'ap': '#2563c9', 'sta': '#e0761a', 'rf': '#16a05a', 'line': '#c9cbc3',
-         'warn': '#b3261e', 'btn': '#dcdcd6', 'term': '#16171a',
-         'term_fg': '#d8d8d4'}
-DARK = {'bg': '#1d1e21', 'bar': '#26282c', 'tile': '#2b2d32',
-        'hover': '#1c2740', 'text': '#e4e4e0', 'muted': '#9a9ca3',
-        'ap': '#4f86f0', 'sta': '#f28c3a', 'rf': '#2ec472', 'line': '#3a3d43',
-        'warn': '#ff6b5e', 'btn': '#34373d', 'term': '#111214',
-        'term_fg': '#d8d8d4'}
+sys.path.insert(0, os.path.join(HERE, 'libs'))
+try:                                     # one palette for every app
+    import ui_kit
+except ImportError:                      # libs/ missing: plain Tk look
+    ui_kit = None
+
+
+def _palette(name):
+    if ui_kit is None:
+        T = {'bg': '#f3f4f6', 'bar': '#ffffff', 'surface': '#ffffff',
+             'accent_soft': '#dbe6fd', 'text': '#1a1d23', 'muted': '#5c6370',
+             'accent': '#2563eb', 'sta': '#e8710a', 'rf': '#16a34a',
+             'border': '#d3d7de', 'warn': '#c2261e', 'btn': '#eef0f3'}
+    else:
+        T = ui_kit.THEMES[name]
+    return {'bg': T['bg'], 'bar': T['bar'], 'tile': T['surface'],
+            'hover': T['accent_soft'], 'text': T['text'],
+            'muted': T['muted'], 'ap': T['accent'], 'sta': T['sta'],
+            'rf': T['rf'], 'line': T['border'], 'warn': T['warn'],
+            'btn': T['btn'], 'term': '#0f1114', 'term_fg': '#d7dbe1'}
+
+
+LIGHT, DARK = _palette('light'), _palette('dark')
 
 
 def python_exe():
@@ -368,6 +381,9 @@ class Launcher(object):
         root = self.root = tk.Tk()
         root.title('Mininet-WiFi')
         root.resizable(False, False)
+        self.titlebar = None
+        if ui_kit is not None:
+            ui_kit.Motion.load()
         self.v_dark = tk.BooleanVar(value=self.settings.theme() == 'dark')
         self.v_hide = tk.BooleanVar(value=self.settings.hide_terminal())
         self.v_pause_nm = tk.BooleanVar(value=self.settings.flag('pause_nm'))
@@ -391,6 +407,19 @@ class Launcher(object):
             if not isinstance(w, tk.Toplevel):
                 w.destroy()
         self.root.configure(bg=C['bg'])
+        if ui_kit is not None:                 # same chrome as the apps
+            try:
+                from ui_common import C as UC
+            except ImportError:
+                UC = None
+            if UC is not None:
+                UC.clear()
+                UC.update(ui_kit.THEMES['dark' if self.v_dark.get()
+                                        else 'light'])
+            self.titlebar = ui_kit.TitleBar(tk, self.root, 'Mininet-WiFi',
+                                            self.quit, resizable=False)
+            if not self.titlebar.active:
+                self.titlebar = None
         head = tk.Frame(self.root, bg=C['bar'], padx=20, pady=12)
         head.pack(fill='x')
         left = tk.Frame(head, bg=C['bar'])
@@ -484,7 +513,11 @@ class Launcher(object):
         def hl(on):
             for w in parts:
                 try:
-                    w.configure(bg=C['hover'] if on else C['tile'])
+                    if ui_kit is not None:     # smooth (or instant) fade
+                        ui_kit.color_to(w, 'bg', C['hover'] if on
+                                        else C['tile'])
+                    else:
+                        w.configure(bg=C['hover'] if on else C['tile'])
                 except tk.TclError:
                     pass
         for w in parts:

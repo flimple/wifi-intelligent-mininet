@@ -1254,6 +1254,8 @@ class WifiGUI(object):
 KIND_LABEL = {'ap': 'access point', 'sta': 'station', 'car': 'car',
               'ctrl': 'controller', 'switch': 'switch', 'host': 'host'}
 CLIENT_KINDS = ('sta', 'car')
+VIEW_ICONS = {'Controls (F1)': 'help', 'Search (Ctrl+K)': 'search',
+              'GPU view': 'gpu'}
 PKT_SPEEDS = [('Real time (1x)', 1.0), ('Slowed 0.5x', 0.5),
               ('Slowed 0.25x', 0.25), ('Slowed 0.1x', 0.1),
               ('Slowed 0.05x', 0.05), ('Paused', 0.0)]
@@ -1289,6 +1291,16 @@ def _rate(pps, bps):
     else:
         b = '%d B/s' % bps
     return '%s pkt/s, %s' % (_g(pps), b)
+
+
+try:                                    # design system (ui_kit.py)
+    from . import ui_kit
+except ImportError:
+    import ui_kit
+
+MOTION_MODES = [('smooth', 'Smooth'), ('instant', 'Instant (no animations)')]
+TITLEBAR_MODES = [('custom', 'Custom (compact)'), ('system', 'System')]
+IDLE_MS, BACKGROUND_MS = 250, 600       # tick when nothing moves / unfocused
 
 
 class _Window(object):
@@ -1337,6 +1349,32 @@ class _Window(object):
         root.title(cfg['title'])
         root.configure(bg=C['bar'])
         style_ttk(root)
+        ui_kit.Motion.load()
+        self.v_motion = tk.StringVar(value=ui_kit.Motion.mode)
+        self.v_motion.trace_add('write', lambda *a: (
+            ui_kit.Motion.set(self.v_motion.get()),
+            self.toasts.show('Animations: %s.' % self.v_motion.get())))
+        self.v_titlebar = tk.StringVar(
+            value=self.props.get('ui', 'titlebar', 'custom'))
+        self.v_gpu_pause = tk.BooleanVar(
+            value=self.props.get('ui', 'gpu_pauses_canvas', True))
+        self.v_guide = tk.BooleanVar(value=self.props.get('ui', 'guide',
+                                                          True))
+        self.props.bind('ui', [('titlebar', self.v_titlebar),
+                               ('gpu_pauses_canvas', self.v_gpu_pause),
+                               ('guide', self.v_guide)])
+        self.titlebar = None
+        if self.v_titlebar.get() == 'custom':
+            self.titlebar = ui_kit.TitleBar(tk, root, cfg['title'],
+                                            self.on_close,
+                                            on_search=self.open_palette)
+            if not self.titlebar.active:
+                self.titlebar = None
+        self.toasts = ui_kit.Toasts(root)
+        self.gl = None
+        self._focused = True
+        root.bind('<FocusIn>', lambda e: setattr(self, '_focused', True))
+        root.bind('<FocusOut>', lambda e: setattr(self, '_focused', False))
         w, h = cfg['size']
         V = tk.BooleanVar
         self.v_ranges, self.v_outline = V(value=True), V(value=False)
@@ -1392,10 +1430,16 @@ class _Window(object):
             self.ribbon.select(tab)
         if self.props.get('window', 'ribbon_collapsed', False):
             self.ribbon.toggle()
+        self.guide = ui_kit.Guide(tk, root, self.guide_steps,
+                                  self.guide_action)
+        if self.v_guide.get():
+            self.guide.frame.pack(side='top', fill='x')
+        else:
+            self.guide.visible = False
 
         self.status = tk.Label(root, anchor='nw', justify='left', padx=10,
                                pady=4, bg=C['bar'], fg=C['text'], height=6,
-                               font=('TkDefaultFont', 9))
+                               font=ui_kit.FONT)
         self.status.pack(side='bottom', fill='x')
         self.canvas = tk.Canvas(root, width=w, height=h, bg=C['bg'],
                                 highlightthickness=0)
@@ -1435,14 +1479,9 @@ class _Window(object):
 
     # ---------------------------------------------------------- ribbon ----
     def _btn(self, parent, text, cmd, width=None, side='left', accent=False):
-        b = self.tk.Button(parent, text=text, command=cmd, relief='flat',
-                           bg=C['ap'] if accent else C['btn'],
-                           fg='white' if accent else C['text'],
-                           activebackground=C['grid'],
-                           activeforeground=C['text'], highlightthickness=0,
-                           padx=6, pady=1)
-        if width:
-            b.config(width=width)
+        b = ui_kit.flat_button(self.tk, parent, text, cmd, accent=accent,
+                               icon_name=VIEW_ICONS.get(text), width=width,
+                               compact=True)
         b.pack(side=side, padx=2, pady=1)
         return b
 
@@ -1572,6 +1611,18 @@ class _Window(object):
                        % self.ui_scale.get(), time.time() + 6)))
         g = rb.group(stt, 'CAMERA')
         self._check(g, 'Remember in the topology file', self.v_camsave)
+        g = rb.group(stt, 'MOTION')
+        r1, r2 = rows(g)
+        pair_combo(r1, self.v_motion, MOTION_MODES, 16)
+        self._check(r2, 'Next-step guide', self.v_guide,
+                    cmd=lambda: self.guide.set_visible(self.v_guide.get()))
+        g = rb.group(stt, 'WINDOW & GPU')
+        r1, r2 = rows(g)
+        pair_combo(r1, self.v_titlebar, TITLEBAR_MODES, 16,
+                   after=lambda: self.toasts.show(
+                       'Title bar: restart the viewer to apply.'))
+        self._btn(r2, 'GPU view', self.toggle_gpu, width=10)
+        self._check(r2, 'Pause canvas', self.v_gpu_pause, cmd=lambda: None)
         g = rb.group(stt, 'HELP')
         r1, r2 = rows(g)
         self._btn(r1, 'Controls (F1)', self.show_controls, width=13)
@@ -1590,6 +1641,7 @@ class _Window(object):
 
     def toggle_theme(self):
         name = 'dark' if self.v_dark.get() else 'light'
+        self.toasts.show('%s mode.' % name.capitalize())
         apply_theme(self.root, name)
         self.props.set('ui', 'theme', name)
         self.props.save()
@@ -1609,7 +1661,7 @@ class _Window(object):
         if self.user_view or not self.placed():
             self.redraw()
         else:
-            self.fit()                 # keep the network centred until you move the view
+            self.fit(False)            # keep the network centred until you move the view
 
     # ------------------------------------------------------------ data ----
     def tick(self):
@@ -1664,7 +1716,10 @@ class _Window(object):
                 self.fit()
             self.fitted = True
             self.root.after(700, self.cam_saver.arm)   # initial camera set
-        if changed or self.drag:
+        gpu_only = self.gl is not None and self.v_gpu_pause.get()
+        if gpu_only:
+            pass                                # the GPU view draws
+        elif changed or self.drag:
             self.redraw()
             self._pkt_drawn = bool(self.dots)
         elif self.v_anim.get():
@@ -1677,12 +1732,21 @@ class _Window(object):
             self._status_t = now
             self.update_status(self.positions(),
                                dict((n['name'], n) for n in self.data['nodes']))
+            self.guide.refresh()
         if changed and self.tree and self.tree.alive and \
                 now - self._tree_t > 1.0:
             self._tree_t = now
             self.tree.refresh()
-        # frame rate follows the quality level (30 / 20 / 12 fps)
-        self.root.after(max(20, int(1000 / self.perf.q('fps'))), self.tick)
+        # frame rate follows the quality level (30 / 20 / 12 fps); with
+        # nothing moving, or the window in the background, tick slower
+        delay = max(20, int(1000 / self.perf.q('fps')))
+        busy = changed or self.drag or self.dots or (
+            self.v_anim.get() and not gpu_only)
+        if not busy:
+            delay = max(delay, IDLE_MS)
+        if not self._focused and not changed and not self.drag:
+            delay = max(delay, BACKGROUND_MS)
+        self.root.after(delay, self.tick)
 
     def node(self, name):
         for n in self.data['nodes']:
@@ -1792,7 +1856,9 @@ class _Window(object):
             return 0, 0, 100, 100
         return min(xs_lo), min(ys_lo), max(xs_hi), max(ys_hi)
 
-    def fit(self):
+    def fit(self, smooth=True):
+        if smooth:
+            return ui_kit.smooth_camera(self, lambda: self.fit(False))
         lo_x, lo_y, hi_x, hi_y = self.world_box()
         zs = [p[2] for p in self.positions().values()] or [0]
         self.target = ((lo_x + hi_x) / 2, (lo_y + hi_y) / 2, (min(zs) + max(zs)) / 2)
@@ -1803,21 +1869,28 @@ class _Window(object):
         self.redraw()
 
     def view_top(self):
-        self.yaw, self.pitch = 0.0, 0.0
-        self.fit()
+        def go():
+            self.yaw, self.pitch = 0.0, 0.0
+            self.fit(False)
+        ui_kit.smooth_camera(self, go)
 
     def view_3d(self):
-        self.yaw, self.pitch = math.radians(-30), math.radians(55)
-        self.fit()
+        def go():
+            self.yaw, self.pitch = math.radians(-30), math.radians(55)
+            self.fit(False)
+        ui_kit.smooth_camera(self, go)
 
     def go_to(self, name):
         p = self.positions().get(name)
         if p is None:
             return
-        self.target = tuple(p)
-        self.pan = [0.0, 0.0]
+
+        def go():
+            self.target = tuple(p)
+            self.pan = [0.0, 0.0]
         self.user_view = True
         self.selected = name
+        ui_kit.smooth_camera(self, go)
         self.redraw()
 
     # ----------------------------------------------------------- mouse ----
@@ -2121,7 +2194,84 @@ class _Window(object):
         return acts
 
     def open_palette(self):
-        _Palette(self.root, self.palette_actions())
+        _Palette(self.root, self.palette_actions(), intents=self.intents)
+
+    # ------------------------------------------- smart UI (ui_kit.py) ----
+    def guide_summary(self):
+        nodes = self.data.get('nodes') or []
+        stas = [n for n in nodes if n.get('kind') in ('sta', 'car')]
+        vs = {}
+        rt = getattr(self, 'runtime', None)
+        if rt is not None:
+            try:
+                rs = rt.viewer_state().get('routes') or {}
+            except Exception:
+                rs = {}
+            vs = {'routines': len(rs), 'routines_running': sum(
+                1 for r in rs.values() if r.get('state') == 'running')}
+        self._disconnected = [n['name'] for n in stas if not n.get('ap')]
+        return dict(vs, nodes=len(nodes),
+                    disconnected=len(self._disconnected),
+                    api=bool(self.data.get('api')),
+                    heatmaps=bool(self.data.get('heatmaps')))
+
+    def guide_steps(self):
+        return ui_kit.viewer_steps(self.guide_summary())
+
+    def guide_action(self, act):
+        if act == 'select:disconnected' and getattr(self, '_disconnected',
+                                                    None):
+            name = self._disconnected[0]
+            self.go_to(name)
+            self.open_details(name)
+        elif act == 'api':
+            self.copy_api()
+            self.toasts.show('API connection code copied to the clipboard.',
+                             'ok')
+        elif act == 'routines':
+            self.toasts.show('Start routines from Python: sim.start_routine()'
+                             ' (simapi).')
+
+    def intents(self, text):
+        names = [n['name'] for n in self.data.get('nodes') or []]
+        out = []
+        for label, spec in ui_kit.parse_intent(text, names):
+            fn = None
+            if spec[0] == 'select':
+                fn = lambda n=spec[1]: (self.go_to(n), self.open_details(n))
+            elif spec[0] == 'theme':
+                fn = lambda d=spec[1] == 'dark': (
+                    self.v_dark.set(d), self.toggle_theme())
+            elif spec[0] == 'animations':
+                fn = lambda m=spec[1]: self.v_motion.set(m)
+            elif spec[0] == 'do':
+                fn = {'fit': self.fit, 'top': self.view_top,
+                      '3d': self.view_3d, 'help': self.show_controls}.get(
+                          spec[1])
+            if fn is not None:
+                out.append((label, fn))
+        return out
+
+    def toggle_gpu(self):
+        if self.gl is not None:
+            self.gl.close()
+            return
+        try:
+            try:
+                from . import gl_view
+            except ImportError:
+                import gl_view
+            self.gl = gl_view.open_preview(self.root, self, 'viewer')
+            self.toasts.show('GPU view open%s.' % (
+                ': canvas drawing paused' if self.v_gpu_pause.get() else ''),
+                'ok')
+        except Exception as e:
+            self.gl = None
+            self.toasts.show('GPU view not available: %s' % e, 'warn', 6000)
+
+    def on_gl_closed(self):
+        self.gl = None
+        self.redraw()
 
     def copy_api(self):
         api = self.data.get('api') or {}

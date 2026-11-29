@@ -15,48 +15,25 @@ except ImportError:
     from fsutil import match_owner, makedirs_owned
 
 
-THEMES = {
-    'light': {
-        'bg': '#f6f6f3', 'grid': '#dedfd9', 'grid_major': '#c9cbc3',
-        'axis': '#8a8b85', 'text': '#26272a', 'muted': '#6d6e69',
-        'ap': '#2563c9', 'ap_fill': '#e1eafa', 'ap_ring': '#7fa3e3',
-        'sta': '#e0761a', 'sta_ring': '#eaa66a', 'car': '#b9461a',
-        'ctrl': '#7b3fc4', 'switch': '#4a4d55', 'host': '#6b6e74',
-        'rf': '#16a05a', 'rf_glow': '#cdebd9', 'rf_bad': '#cc3a2f',
-        'wired': '#4a4d55', 'control': '#7b3fc4', 'peer': '#0f9b8e',
-        'shadow': '#d4d5cf', 'select': '#111111', 'warn': '#b3261e',
-        'tip_bg': '#26272a', 'tip_fg': '#ffffff', 'bar': '#ebebe7',
-        'halo': '#a9c1ee', 'bad_entry': '#fbe3e0', 'btn': 'white',
-        'tabs': '#dcdcd6', 'x': '#c0392b', 'y': '#1e8449', 'z': '#2457a6',
-        'pkt_wifi': '#11a85a', 'pkt_wired': '#2563c9', 'pkt_peer': '#0f9b8e',
-        'wall': '#b4583d', 'outline': 'white',
-    },
-    'dark': {
-        'bg': '#1d1e21', 'grid': '#2c2e33', 'grid_major': '#3a3d43',
-        'axis': '#7e818a', 'text': '#e4e4e0', 'muted': '#9a9ca3',
-        'ap': '#4f86f0', 'ap_fill': '#1c2740', 'ap_ring': '#335a9e',
-        'sta': '#f28c3a', 'sta_ring': '#8a5226', 'car': '#e0602a',
-        'ctrl': '#9a63e0', 'switch': '#a3a7b0', 'host': '#8e9299',
-        'rf': '#2ec472', 'rf_glow': '#1c3b2b', 'rf_bad': '#ff5a4d',
-        'wired': '#a3a7b0', 'control': '#9a63e0', 'peer': '#2ec4a0',
-        'shadow': '#2a2b2f', 'select': '#f2f2f2', 'warn': '#ff6b5e',
-        'tip_bg': '#eeeeea', 'tip_fg': '#1d1e21', 'bar': '#26282c',
-        'halo': '#3d5a8f', 'bad_entry': '#5b2b2b', 'btn': '#34373d',
-        'tabs': '#18191c', 'x': '#e05a4a', 'y': '#3cbf6a', 'z': '#5a8de0',
-        'pkt_wifi': '#3ee08a', 'pkt_wired': '#6fa0ff', 'pkt_peer': '#3ee0c0',
-        'wall': '#c96a4f', 'outline': '#1d1e21',
-    },
-}
+try:                                    # one palette for every app
+    from .ui_kit import (THEMES, Motion, fade_in, slide_open, hoverable,
+                         bind_icon, retint, parse_intent, FONT, FONT_BOLD,
+                         FONT_SMALL)
+except ImportError:
+    from ui_kit import (THEMES, Motion, fade_in, slide_open, hoverable,
+                        bind_icon, retint, parse_intent, FONT, FONT_BOLD,
+                        FONT_SMALL)
 
 
 C = dict(THEMES['light'])
 
 
 _BG_KEYS = ('bg', 'bar', 'btn', 'tabs', 'grid', 'grid_major', 'ap', 'ap_ring',
-            'halo', 'bad_entry', 'select', 'tip_bg', 'axis')
+            'halo', 'bad_entry', 'select', 'tip_bg', 'axis', 'surface2',
+            'border', 'title_bg', 'title_btn', 'accent_soft')
 
 
-_FG_KEYS = ('text', 'muted', 'warn', 'ap', 'tip_fg')
+_FG_KEYS = ('text', 'muted', 'warn', 'ap', 'tip_fg', 'title_fg')
 
 
 _BG_OPTS = ('background', 'activebackground', 'highlightbackground',
@@ -119,6 +96,45 @@ def style_ttk(root):
     root.option_add('*TCombobox*Listbox.background', C['btn'])
     root.option_add('*TCombobox*Listbox.foreground', C['text'])
     root.option_add('*TCombobox*Listbox.selectBackground', C['ap'])
+    # flat, square, one palette for every ttk widget (dialogs, tables)
+    flat = dict(bordercolor=C['border'], lightcolor=C['surface'],
+                darkcolor=C['surface'], relief='flat', borderwidth=1)
+    st.configure('.', background=C['surface'], foreground=C['text'],
+                 font=FONT, focuscolor=C['focus'], troughcolor=C['surface2'],
+                 fieldbackground=C['surface2'], **flat)
+    st.configure('TFrame', background=C['surface'])
+    st.configure('TLabel', background=C['surface'], foreground=C['text'])
+    st.configure('TButton', background=C['btn'], padding=(10, 3), **flat)
+    st.map('TButton', background=[('pressed', C['accent']),
+                                  ('active', C['accent_soft'])],
+           foreground=[('pressed', C['on_accent'])],
+           bordercolor=[('focus', C['focus'])])
+    st.configure('Accent.TButton', background=C['accent'],
+                 foreground=C['on_accent'], bordercolor=C['accent'])
+    st.map('Accent.TButton', background=[('active', C['accent_hover'])])
+    st.configure('TEntry', fieldbackground=C['surface2'],
+                 insertcolor=C['text'], padding=3, **flat)
+    st.map('TEntry', bordercolor=[('focus', C['focus'])])
+    st.configure('TCheckbutton', background=C['surface'],
+                 indicatorbackground=C['surface2'],
+                 indicatorforeground=C['accent'])
+    st.configure('TNotebook', background=C['surface'], tabmargins=0,
+                 bordercolor=C['border'])
+    st.configure('TNotebook.Tab', background=C['tabs'],
+                 foreground=C['muted'], padding=(12, 4), **flat)
+    st.map('TNotebook.Tab', background=[('selected', C['surface'])],
+           foreground=[('selected', C['accent'])],
+           expand=[('selected', (0, 0, 0, 0))])
+    st.configure('Treeview', background=C['surface'],
+                 fieldbackground=C['surface'], foreground=C['text'],
+                 rowheight=24, **flat)
+    st.map('Treeview', background=[('selected', C['accent'])],
+           foreground=[('selected', C['on_accent'])])
+    st.configure('Treeview.Heading', background=C['tabs'],
+                 foreground=C['muted'], font=FONT_BOLD, **flat)
+    st.configure('Vertical.TScrollbar', background=C['surface2'],
+                 arrowcolor=C['muted'], gripcount=0, **flat)
+    root.option_add('*Font', FONT)
     return st
 
 
@@ -151,6 +167,7 @@ def apply_theme(root, name):
             walk(ch)
     walk(root)
     style_ttk(root)
+    retint()                            # icons follow the palette
 
 
 def _app_dir():
@@ -326,13 +343,21 @@ class _Ribbon(object):
 
     def tab(self, name):
         tk = self.tk
-        lb = tk.Label(self.head, text=name, padx=14, pady=4, bg=C['tabs'],
-                      fg=C['muted'], cursor='hand2',
-                      font=('TkDefaultFont', 9, 'bold'))
-        lb.pack(side='left')
+        box = tk.Frame(self.head, bg=C['tabs'])
+        box.pack(side='left')
+        lb = tk.Label(box, text=name, padx=14, pady=5, bg=C['tabs'],
+                      fg=C['muted'], cursor='hand2', font=FONT_BOLD)
+        lb.pack(side='top')
+        line = tk.Frame(box, height=2, bg=C['tabs'])    # active underline
+        line.pack(side='top', fill='x')
         lb.bind('<Button-1>', lambda e, n=name: self.select(n))
         lb.bind('<Double-Button-1>', lambda e: self.toggle())
+        lb.bind('<Enter>', lambda e: self.current != name and lb.config(
+            fg=C['text']))
+        lb.bind('<Leave>', lambda e: self.current != name and lb.config(
+            fg=C['muted']))
         page = _FlowBar(tk, self.body, C['bar'])
+        lb.line = line
         self.tabs[name] = (lb, page)
         if self.current is None:
             self.select(name)
@@ -342,12 +367,12 @@ class _Ribbon(object):
         """Captioned group inside a tab page (caption under it, like Word)."""
         tk = self.tk
         outer = page.group()
-        tk.Frame(outer, width=1, bg=C['grid_major']).pack(side='right',
-                                                          fill='y', padx=(8, 0))
+        tk.Frame(outer, width=1, bg=C['border']).pack(side='right', fill='y',
+                                                      padx=(8, 0), pady=4)
         col = tk.Frame(outer, bg=C['bar'])
         col.pack(side='left', fill='y')
-        tk.Label(col, text=caption, bg=C['bar'], fg=C['muted'],
-                 font=('TkDefaultFont', 7, 'bold')).pack(side='bottom')
+        tk.Label(col, text=caption.upper(), bg=C['bar'], fg=C['muted'],
+                 font=(FONT_SMALL[0], 7, 'bold')).pack(side='bottom')
         body = tk.Frame(col, bg=C['bar'])
         body.pack(side='top', expand=True)
         return body
@@ -357,22 +382,23 @@ class _Ribbon(object):
             self.toggle()
         for n, (lb, page) in self.tabs.items():
             if n == name:
-                lb.config(bg=C['bar'], fg=C['ap'])
+                lb.config(bg=C['bar'], fg=C['accent'])
+                lb.master.config(bg=C['bar'])
+                lb.line.config(bg=C['accent'])
                 page.frame.pack(fill='x')
                 page.frame.after_idle(page.layout)
             else:
                 lb.config(bg=C['tabs'], fg=C['muted'])
+                lb.master.config(bg=C['tabs'])
+                lb.line.config(bg=C['tabs'])
                 page.frame.pack_forget()
         self.current = name
 
     def toggle(self):
         self.collapsed = not self.collapsed
-        if self.collapsed:
-            self.body.pack_forget()
-            self.btn.config(text='Expand ribbon')
-        else:
-            self.body.pack(fill='x')
-            self.btn.config(text='Collapse ribbon')
+        slide_open(self.body, not self.collapsed)       # smooth or instant
+        self.btn.config(text='Expand ribbon' if self.collapsed
+                        else 'Collapse ribbon')
 
 
 LANE_COL = {'wifi': 'rf', 'auto': 'rf', 'wired': 'wired',
@@ -652,57 +678,70 @@ def _in_poly(x, y, pts):
 
 
 def draw_icon(cv, kind, x, y, ow='white', s=1.0):
-    """Device icons shared by the editor and the viewer."""
+    """Device icons shared by the editor and the viewer: flat, square-cut
+    shapes in the palette colour, a 1.5 px outline so they read on any
+    floor plan."""
     k = s
+    lw = max(1.0, 1.5 * k)
     if kind == 'ap':
-        cv.create_rectangle(x - 10 * k, y - 7 * k, x + 10 * k, y + 7 * k,
-                            fill=C['ap'], outline=ow, width=2)
-        cv.create_line(x + 6 * k, y - 7 * k, x + 6 * k, y - 15 * k,
-                       fill=C['ap'], width=2)
-        for r in (5 * k, 9 * k):
-            cv.create_arc(x + 6 * k - r, y - 15 * k - r, x + 6 * k + r,
-                          y - 15 * k + r, start=45, extent=90, style='arc',
-                          outline=C['ap'], width=1.5)
-        for i in (-5, 0):
-            cv.create_oval(x + i * k - 1.5, y - 1.5, x + i * k + 1.5, y + 1.5,
-                           fill='#9ff0b8', outline='')
+        col = C['ap']
+        cv.create_rectangle(x - 11 * k, y - 6 * k, x + 11 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        for ax in (-6, 6):                                   # antennas
+            cv.create_line(x + ax * k, y - 6 * k, x + ax * k, y - 13 * k,
+                           fill=col, width=max(1.0, 2 * k))
+        for r in (4 * k, 8 * k):                             # signal
+            cv.create_arc(x - r, y - 15 * k - r, x + r, y - 15 * k + r,
+                          start=50, extent=80, style='arc', outline=col,
+                          width=max(1.0, 1.5 * k))
+        for i in (-6, -2, 2):                                # status LEDs
+            cv.create_rectangle(x + i * k, y - 0.5 * k, x + (i + 2) * k,
+                                y + 1.5 * k, fill='#86efac', outline='')
     elif kind == 'sta':
-        cv.create_oval(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
-                       fill=C['sta'], outline=ow, width=2)
-        cv.create_oval(x - 2.5 * k, y - 2.5 * k, x + 2.5 * k, y + 2.5 * k,
-                       fill='white', outline='')
+        col = C['sta']
+        cv.create_rectangle(x - 9 * k, y - 9 * k, x + 9 * k, y + 3 * k,
+                            fill=col, outline=ow, width=lw)          # screen
+        cv.create_rectangle(x - 6 * k, y - 6 * k, x + 6 * k, y,
+                            fill=_mix(col, '#ffffff', 0.55), outline='')
+        cv.create_polygon(x - 12 * k, y + 4 * k, x + 12 * k, y + 4 * k,
+                          x + 10 * k, y + 8 * k, x - 10 * k, y + 8 * k,
+                          fill=col, outline=ow, width=lw)            # base
     elif kind == 'car':
-        cv.create_polygon(x - 7 * k, y - 4 * k, x - 3 * k, y - 10 * k,
+        col = C['car']
+        cv.create_polygon(x - 7 * k, y - 4 * k, x - 4 * k, y - 10 * k,
                           x + 5 * k, y - 10 * k, x + 8 * k, y - 4 * k,
-                          fill=C['car'], outline=ow, width=1.5)
-        cv.create_rectangle(x - 1 * k, y - 8.5 * k, x + 4.5 * k, y - 5 * k,
+                          fill=col, outline=ow, width=lw)
+        cv.create_rectangle(x - 2 * k, y - 8.5 * k, x + 4.5 * k, y - 5 * k,
                             fill='#f3e3d8', outline='')
         cv.create_rectangle(x - 12 * k, y - 4 * k, x + 12 * k, y + 4 * k,
-                            fill=C['car'], outline=ow, width=2)
+                            fill=col, outline=ow, width=lw)
         for wx in (-6, 6):
-            cv.create_oval(x + (wx - 3.5) * k, y + 0.5 * k,
-                           x + (wx + 3.5) * k, y + 7.5 * k,
-                           fill='#26272a', outline=ow, width=1)
+            cv.create_rectangle(x + (wx - 3) * k, y + 2 * k,
+                                x + (wx + 3) * k, y + 7 * k,
+                                fill='#1a1d23', outline=ow, width=1)
     elif kind == 'ctrl':
         pts = []
         for i in range(6):
             a = math.pi / 6 + i * math.pi / 3
             pts += [x + 12 * k * math.cos(a), y + 12 * k * math.sin(a)]
-        cv.create_polygon(pts, fill=C['ctrl'], outline=ow, width=2)
+        cv.create_polygon(pts, fill=C['ctrl'], outline=ow, width=lw)
         cv.create_text(x, y, text='C', fill='white',
                        font=('TkDefaultFont', max(int(9 * k), 6), 'bold'))
     elif kind == 'switch':
-        cv.create_rectangle(x - 12 * k, y - 6 * k, x + 12 * k, y + 6 * k,
-                            fill=C['switch'], outline=ow, width=2)
-        cv.create_line(x - 7 * k, y - 2 * k, x + 7 * k, y - 2 * k,
-                       fill='white', arrow='last', arrowshape=(3, 4, 2))
-        cv.create_line(x + 7 * k, y + 2 * k, x - 7 * k, y + 2 * k,
-                       fill='white', arrow='last', arrowshape=(3, 4, 2))
-    else:                                                     # host
-        cv.create_rectangle(x - 8 * k, y - 8 * k, x + 8 * k, y + 8 * k,
-                            fill=C['host'], outline=ow, width=2)
-        cv.create_rectangle(x - 4.5 * k, y - 4.5 * k, x + 4.5 * k, y + 1 * k,
-                            fill='#c4c6cb', outline='')
+        cv.create_rectangle(x - 13 * k, y - 6 * k, x + 13 * k, y + 6 * k,
+                            fill=C['switch'], outline=ow, width=lw)
+        for i in range(5):                                     # ports
+            px = x + (-10 + i * 4.5) * k
+            cv.create_rectangle(px, y - 2 * k, px + 3 * k, y + 2 * k,
+                                fill='#e4e7ec', outline='')
+    else:                                                      # host
+        col = C['host']
+        cv.create_rectangle(x - 9 * k, y - 9 * k, x + 9 * k, y + 4 * k,
+                            fill=col, outline=ow, width=lw)
+        cv.create_rectangle(x - 6 * k, y - 6 * k, x + 6 * k, y + 1 * k,
+                            fill='#d4d8df', outline='')
+        cv.create_rectangle(x - 5 * k, y + 5 * k, x + 5 * k, y + 8 * k,
+                            fill=col, outline=ow, width=1)
 
 
 WALL_MODES = [('solid', 'Walls always visible'),
@@ -759,7 +798,11 @@ class Perf(object):
         self.mode = mode if mode in ('auto',) + QUALITY_ORDER else 'auto'
         self.level = 'high' if self.mode == 'auto' else self.mode
 
+    hold = False                       # True while a camera glide runs
+
     def record(self, dt):
+        if self.hold:
+            return
         self.avg = dt if not self.avg else self.avg * 0.85 + dt * 0.15
         self._frames += 1
         now = time.time()
@@ -1217,11 +1260,12 @@ class _Hint(object):
             top = self.tip = tkinter.Toplevel(self.w)
             top.wm_overrideredirect(True)
             tkinter.Label(top, text=self.text, bg=C['tip_bg'], fg=C['tip_fg'],
-                          padx=8, pady=4, justify='left', wraplength=340,
-                          font=('TkDefaultFont', 9)).pack()
+                          padx=10, pady=6, justify='left', wraplength=340,
+                          font=FONT).pack()
             x = self.w.winfo_rootx() + 4
             y = self.w.winfo_rooty() + self.w.winfo_height() + 4
             top.wm_geometry('+%d+%d' % (x, y))
+            fade_in(top, 120)
         except Exception:
             self.tip = None
 
@@ -1231,34 +1275,43 @@ class _Palette(object):
     Every ribbon button and option is in it, so the whole program can be
     used from the keyboard."""
 
-    def __init__(self, root, actions, title='Command palette'):
+    def __init__(self, root, actions, title='Command palette', intents=None):
+        """intents(text) -> [(label, fn)]: what the typed words ask for
+        ("add 3 stations", "connect sta1 to ap2"), listed first."""
         import tkinter as tk
-        self.actions = actions
+        self.actions, self.intents = actions, intents
         top = self.top = tk.Toplevel(root)
         top.title(title)
-        top.configure(bg=C['bar'])
+        top.configure(bg=C['surface'], highlightthickness=1,
+                      highlightbackground=C['border'])
         top.transient(root)
-        w = 560
+        w = 600
         x = root.winfo_rootx() + max((root.winfo_width() - w) // 2, 0)
-        y = root.winfo_rooty() + 70
-        top.geometry('%dx380+%d+%d' % (w, x, y))
+        y = root.winfo_rooty() + 60
+        top.geometry('%dx400+%d+%d' % (w, x, y))
         self.v = tk.StringVar()
         ent = self.ent = tk.Entry(top, textvariable=self.v, relief='flat',
-                                  bg=C['bg'], fg=C['text'],
+                                  bg=C['surface2'], fg=C['text'],
                                   insertbackground=C['text'],
-                                  highlightthickness=2,
-                                  highlightbackground=C['grid_major'],
-                                  highlightcolor=C['ap'],
-                                  font=('TkDefaultFont', 12))
-        ent.pack(fill='x', padx=10, pady=(10, 6), ipady=4)
-        self.lb = tk.Listbox(top, relief='flat', bg=C['bg'], fg=C['text'],
-                             selectbackground=C['ap'], selectforeground='white',
-                             highlightthickness=0, activestyle='none',
-                             font=('TkDefaultFont', 10))
-        self.lb.pack(fill='both', expand=True, padx=10)
+                                  highlightthickness=1,
+                                  highlightbackground=C['border'],
+                                  highlightcolor=C['focus'],
+                                  font=(FONT[0], 12))
+        ent.pack(fill='x', padx=10, pady=(10, 4), ipady=5)
+        self.hint = tk.Label(top, text='Search a command, or just say what '
+                             'you want: "add 3 stations", "connect sta1 to '
+                             'ap2", "dark mode"', bg=C['surface'],
+                             fg=C['muted'], font=FONT_SMALL, anchor='w')
+        self.hint.pack(fill='x', padx=12)
+        self.lb = tk.Listbox(top, relief='flat', bg=C['surface'],
+                             fg=C['text'], selectbackground=C['accent'],
+                             selectforeground='#ffffff', highlightthickness=0,
+                             activestyle='none', bd=0, font=(FONT[0], 10))
+        self.lb.pack(fill='both', expand=True, padx=10, pady=(4, 0))
         tk.Label(top, text='Type to search    Up / Down: choose    Enter: run'
-                 '    Esc: close', bg=C['bar'], fg=C['muted'],
-                 font=('TkDefaultFont', 8)).pack(pady=4)
+                 '    Esc: close', bg=C['surface'], fg=C['muted'],
+                 font=FONT_SMALL).pack(pady=4)
+        fade_in(top, 140)
         self.v.trace_add('write', lambda *a: self.fill())
         for w_ in (ent, self.lb):
             w_.bind('<Return>', self.run)
@@ -1280,10 +1333,19 @@ class _Palette(object):
                 res.append((0 if words and name.startswith(words[0]) else 1,
                             label, fn))
         res.sort(key=lambda r: (r[0], r[1].lower()))
-        self.shown = [(l, f) for _, l, f in res]
+        smart = []
+        if self.intents and words:
+            try:
+                smart = list(self.intents(self.v.get()))
+            except Exception:
+                smart = []
+        self.shown = [('Do: ' + l, f) for l, f in smart] + \
+            [(l, f) for _, l, f in res]
         self.lb.delete(0, 'end')
-        for l, _ in self.shown:
+        for i, (l, _) in enumerate(self.shown):
             self.lb.insert('end', '  ' + l)
+            if i < len(smart):
+                self.lb.itemconfig(i, fg=C['accent'])
         if self.shown:
             self.lb.selection_set(0)
 

@@ -1661,6 +1661,12 @@ def _ui():
     return editor_ui
 
 
+try:                                    # design system (ui_kit.py)
+    from . import ui_kit
+except ImportError:
+    import ui_kit
+
+
 def _data_dir():
     """src/top/data/: where topologies are saved by default. A compiled
     binary sits in src/top/libs/ (its __file__ is a temp dir), so look next
@@ -1693,6 +1699,14 @@ def default_save_dir(path=None):
     return DATA_DIR if not os.path.exists(TOPOLOGY_PATH) else TOPOLOGIES_DIR
 
 
+MOTION_MODES = [('smooth', 'Smooth'), ('instant', 'Instant (no animations)')]
+TITLEBAR_MODES = [('custom', 'Custom (compact)'), ('system', 'System')]
+RENDERERS = [('canvas', 'Canvas (CPU)'), ('gpu', 'GPU preview (OpenGL)')]
+BTN_ICONS = {'Auto-configure...': 'auto', 'Random topology...': 'random',
+             'Check network': 'check', 'Export .py': 'export',
+             'Network options': 'settings', 'Network settings...': 'vlan',
+             'Device settings...': 'shield', 'Controls (F1)': 'help',
+             'Search (Ctrl+K)': 'search'}
 PRESET_SKIP = ('ip', 'mac', 'dpid', '_x')  # identity + x keys (credentials)
 
 
@@ -1901,8 +1915,31 @@ class Editor(object):
         apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.geometry(self.props.get('window', 'geometry', '1300x840'))
         root.minsize(640, 480)
+        if self.props.get('ui', 'theme', 'light') == 'dark':
+            C.clear()
+            C.update(THEMES['dark'])
         root.configure(bg=C['bar'])
         style_ttk(root)
+        ui_kit.Motion.load()
+        self.v_motion = tk.StringVar(value=ui_kit.Motion.mode)
+        self.v_motion.trace_add('write', lambda *a: (
+            ui_kit.Motion.set(self.v_motion.get()),
+            self.toasts.show('Animations: %s.' % self.v_motion.get())))
+        self.v_titlebar = tk.StringVar(
+            value=self.props.get('ui', 'titlebar', 'custom'))
+        self.v_renderer = tk.StringVar(
+            value=self.props.get('ui', 'renderer', 'canvas'))
+        self.props.bind('ui', [('titlebar', self.v_titlebar),
+                               ('renderer', self.v_renderer)])
+        self.titlebar = None
+        if self.v_titlebar.get() == 'custom':
+            self.titlebar = ui_kit.TitleBar(tk, root, 'MiniEdit-WiFi',
+                                            self.on_close,
+                                            on_search=self.open_palette)
+            if not self.titlebar.active:
+                self.titlebar = None
+        self.toasts = ui_kit.Toasts(root)
+        self.gl = None                           # GPU preview (gl_view.py)
         # navigation, accessibility, performance (profile/editor.ini)
         self.nav_mode = tk.StringVar(value='mouse')
         self.v_navpad = tk.BooleanVar(value=True)
@@ -1954,6 +1991,12 @@ class Editor(object):
             ('ask_preset_on_spawn', self.v_ask_spawn)])
         self.props.bind('autosave', [('enabled', self.v_autosave)])
         self.build_toolbar()
+        self.guide = ui_kit.Guide(tk, root, self.guide_steps,
+                                  self.guide_action)
+        if self.props.get('ui', 'guide', True):
+            self.guide.frame.pack(side='top', fill='x')
+        else:
+            self.guide.visible = False
         tab = self.props.get('window', 'ribbon_tab', 'Home')
         if tab in self.ribbon.tabs:
             self.ribbon.select(tab)
@@ -2001,8 +2044,7 @@ class Editor(object):
 
         self.set_tool('select')
         self.on_toggle()
-        if self.v_dark.get():
-            apply_theme(root, 'dark')
+        root.after(300, self.guide.refresh)
         if path:
             self.open_path(path)
         else:
@@ -2015,15 +2057,9 @@ class Editor(object):
     # --------------------------------------------------------- toolbar ----
     def _btn(self, parent, text, cmd, accent=False, side='left', width=None,
              hint=None):
-        b = self.tk.Button(parent, text=text, command=cmd, relief='flat',
-                           bg=C['ap'] if accent else C['btn'],
-                           fg='white' if accent else C['text'],
-                           activebackground=C['ap_ring'] if accent
-                           else C['grid'], activeforeground=C['text'],
-                           highlightthickness=0, padx=6, pady=1,
-                           cursor='hand2')
-        if width:
-            b.config(width=width)
+        b = ui_kit.flat_button(self.tk, parent, text, cmd, accent=accent,
+                               icon_name=BTN_ICONS.get(text), width=width,
+                               compact=True)
         b.pack(side=side, padx=2, pady=1)
         self.register(text, cmd)
         if hint:
@@ -2037,7 +2073,8 @@ class Editor(object):
             self.actions.append((label, cmd))
 
     def open_palette(self):
-        _Palette(self.root, self.actions + self.extra_actions())
+        _Palette(self.root, self.actions + self.extra_actions(),
+                 intents=self.intents)
 
     def extra_actions(self):
         acts = [('Camera: zoom in', lambda: NAV_ACTIONS['zoom_in'](self)),
@@ -2253,7 +2290,10 @@ class Editor(object):
             'a few dB worse). Choose "custom" to type your own value.',
             parent=self.root))
         m.add_cascade(label='Help', menu=hm)
-        self.root.config(menu=m)
+        if getattr(self, 'titlebar', None):
+            self.titlebar.attach_menu(m)          # menus in the title bar
+        else:
+            self.root.config(menu=m)
 
     def fill_recent_menu(self):
         m = self.recent_menu
@@ -2567,6 +2607,26 @@ class Editor(object):
               cmd=lambda: self.say('UI size %s: restart the editor to apply.'
                                    % self.ui_scale.get()))
         check(r2, 'Dark mode', self.v_dark, self.toggle_theme)
+        g = rb.group(stt, 'MOTION')
+        r1, r2 = rows(g)
+        tk.Label(r1, text='animations:', bg=C['bar'], fg=C['muted'],
+                 font=ui_kit.FONT_SMALL).pack(side='left')
+        combo(r1, self.v_motion, MOTION_MODES, 16)
+        self.v_guide = tk.BooleanVar(value=self.props.get('ui', 'guide',
+                                                          True))
+        self.props.bind('ui', [('guide', self.v_guide)])
+        check(r2, 'Next-step guide', self.v_guide,
+              lambda: self.guide.set_visible(self.v_guide.get()))
+        g = rb.group(stt, 'WINDOW & GPU')
+        r1, r2 = rows(g)
+        tk.Label(r1, text='title bar:', bg=C['bar'], fg=C['muted'],
+                 font=ui_kit.FONT_SMALL).pack(side='left')
+        combo(r1, self.v_titlebar, TITLEBAR_MODES, 18,
+              cmd=lambda: self.toasts.show('Title bar: restart the editor '
+                                           'to apply.'))
+        tk.Label(r2, text='3D view:', bg=C['bar'], fg=C['muted'],
+                 font=ui_kit.FONT_SMALL).pack(side='left')
+        combo(r2, self.v_renderer, RENDERERS, 18, cmd=self.apply_renderer)
         g = rb.group(stt, 'HELP')
         r1, r2 = rows(g)
         self._btn(r1, 'Controls (F1)', self.show_controls, width=13)
@@ -2580,6 +2640,13 @@ class Editor(object):
             lb.pack(side='right')
             lb.bind('<Button-1>', lambda e, f=fn: f())
         self.root.bind('<Control-F1>', lambda e: rb.toggle())
+        self.register('Settings: instant transitions (no animations)',
+                      lambda: self.v_motion.set('instant'))
+        self.register('Settings: smooth animations',
+                      lambda: self.v_motion.set('smooth'))
+        self.register('View: GPU 3D preview (OpenGL)',
+                      lambda: self.v_renderer.set('gpu') or
+                      self.apply_renderer())
 
     # -------------------------------------------------- range entry ----
     def on_range_entry(self, e=None):
@@ -3637,6 +3704,8 @@ class Editor(object):
         self.dirty = True
         self.update_title()
         self.sync_slider()
+        if not getattr(self, '_guide_job', None) and hasattr(self, 'guide'):
+            self._guide_job = self.root.after(250, self._guide_tick)
         if self.inspector and src != 'inspector':
             self.inspector.refresh()
         self.redraw()
@@ -3802,7 +3871,9 @@ class Editor(object):
                     lo_y, hi_y = c - 20, c + 20
         return lo_x, lo_y, hi_x, hi_y
 
-    def fit(self):
+    def fit(self, smooth=True):
+        if smooth:
+            return ui_kit.smooth_camera(self, lambda: self.fit(False))
         lo_x, lo_y, hi_x, hi_y = self.world_box()
         zs = [n['xyz'][2] for n in self.nodes.values()] or [0]
         self.target = ((lo_x + hi_x) / 2, (lo_y + hi_y) / 2,
@@ -3814,19 +3885,23 @@ class Editor(object):
         self.redraw()
 
     def view_top(self):
-        self.yaw, self.pitch = 0.0, 0.0
-        self.fit()
+        def go():
+            self.yaw, self.pitch = 0.0, 0.0
+            self.fit(False)
+        ui_kit.smooth_camera(self, go)
 
     def view_3d(self):
-        self.yaw, self.pitch = math.radians(-30), math.radians(55)
-        self.fit()
+        def go():
+            self.yaw, self.pitch = math.radians(-30), math.radians(55)
+            self.fit(False)
+        ui_kit.smooth_camera(self, go)
 
     def on_resize(self, e):
         self._sz = None
         if self.user_view:
             self.redraw()
         else:
-            self.fit()
+            self.fit(False)
 
     # ----------------------------------------------------------- mouse ----
     def node_at(self, x, y, include_locked=False):
@@ -4486,6 +4561,176 @@ class Editor(object):
     def open_net_options(self):
         self.select(None)
         self.open_inspector()
+
+    # ------------------------------------------- smart UI (ui_kit.py) ----
+    def _guide_tick(self):
+        self._guide_job = None
+        self.guide.refresh()
+
+    def guide_summary(self):
+        count = dict((k, 0) for k in KINDS)
+        for n in self.nodes.values():
+            count[n['kind']] += 1
+        assoc = getattr(self, '_assoc', None) or self.associations()
+        served = set(i for lst in assoc.values() for i, _ in lst)
+        peers = set()
+        for l in self.links.values():
+            if l['kind'] in ('adhoc', 'mesh'):
+                peers.update((l['a'], l['b']))
+        out = [n['id'] for n in self.nodes.values()
+               if n['kind'] in ('sta', 'car') and n['id'] not in served and
+               n['id'] not in peers]
+        backbone = ('ap', 'switch')
+        ap_links = sum(1 for l in self.links.values() if l['kind'] == 'wired'
+                       and self.nodes[l['a']]['kind'] in backbone and
+                       self.nodes[l['b']]['kind'] in backbone)
+        security = any(n['p'].get('encrypt') or (n['p'].get('_x') or {}).get(
+            'ssids') for n in self.nodes.values() if n['kind'] == 'ap')
+        self._out_of_range = out
+        return dict(count, out_of_range=len(out), ap_links=ap_links,
+                    walls=len(self.walls), security=security,
+                    dirty=self.dirty and bool(self.nodes))
+
+    def guide_steps(self):
+        return ui_kit.editor_steps(self.guide_summary())
+
+    def guide_action(self, act):
+        if act.startswith('tool:'):
+            self.set_tool(act[5:])
+            k = act[5:]
+            self.toasts.show('Click the floor to place %s.' % (
+                'a wall: drag a zone' if k == 'wall' else
+                'the ' + KIND_LABEL.get(k, k)))
+        elif act == 'select:out_of_range':
+            ids = getattr(self, '_out_of_range', [])
+            if ids:
+                self.select(('node', ids[0]))
+                self.center_on(ids[0])
+        else:
+            fn = {'autoconf': self.auto_configure_dialog,
+                  'check': self.check_network, 'save': self.save,
+                  'export': self.export_py,
+                  'netsettings': self.open_net_settings}.get(act)
+            if fn:
+                fn()
+
+    def _free_spot(self, near, spacing=4.0):
+        """A point near `near` that is not in a wall nor on a device."""
+        taken = [n['xyz'][:2] for n in self.nodes.values()]
+        for ring in range(0, 40):
+            for k in range(max(1, ring * 6)):
+                a = 2 * math.pi * k / max(1, ring * 6)
+                p = (near[0] + ring * spacing * math.cos(a),
+                     near[1] + ring * spacing * math.sin(a))
+                if self.point_in_wall((p[0], p[1], 0.0)) is None and all(
+                        math.dist(p, q) >= spacing * 0.75 for q in taken):
+                    return round(p[0], 2), round(p[1], 2)
+        return round(near[0], 2), round(near[1], 2)
+
+    def add_node_at(self, kind, x, y, undo=True):
+        if undo:
+            self.push_undo()
+        name = self.unique_name(kind)
+        nid = self.next_id
+        self.next_id += 1
+        ip = self.next_ip() if kind in ('sta', 'car', 'host') else ''
+        self.nodes[nid] = {'id': nid, 'kind': kind, 'name': name,
+                           'xyz': [x, y, 0.0],
+                           'p': default_params(kind, name, ip)}
+        return nid
+
+    def _by_name(self, name):
+        for n in self.nodes.values():
+            if n['name'] == name:
+                return n
+        return None
+
+    def intents(self, text):
+        names = [n['name'] for n in self.nodes.values()]
+        return [(label, lambda s=spec: self.run_intent(s))
+                for label, spec in ui_kit.parse_intent(text, names)]
+
+    def run_intent(self, spec):
+        op = spec[0]
+        if op == 'add':
+            _, kind, count = spec
+            self.push_undo()
+            near = self.target[:2]
+            added = []
+            for _ in range(count):
+                x, y = self._free_spot(near)
+                added.append(self.add_node_at(kind, x, y, undo=False))
+            self.select(('node', added[-1]), quiet=True)
+            self.msg = 'Added %d %s.' % (count, KIND_LABEL[kind] +
+                                         ('s' if count > 1 else ''))
+            self.changed()
+            self.toasts.show(self.msg, 'ok')
+            if count > 1:
+                self.fit()
+        elif op == 'link':
+            a, b = self._by_name(spec[1]), self._by_name(spec[2])
+            wifi = {a['kind'], b['kind']} & {'sta', 'car'} and 'ap' in (
+                a['kind'], b['kind'])
+            old = self.link_kind.get()
+            self.link_kind.set('wifi' if wifi else 'wired')
+            self.add_link(a['id'], b['id'])
+            self.link_kind.set(old)
+            self.toasts.show(self.msg)
+        elif op == 'move':
+            n = self._by_name(spec[1])
+            if self.point_in_wall((spec[2], spec[3], n['xyz'][2])):
+                return self.toasts.show('That point is inside a wall.', 'warn')
+            self.push_undo()
+            n['xyz'][0], n['xyz'][1] = spec[2], spec[3]
+            self.select(('node', n['id']), quiet=True)
+            self.changed()
+        elif op == 'select':
+            n = self._by_name(spec[1])
+            self.select(('node', n['id']))
+            self.center_on(n['id'])
+        elif op == 'delete':
+            n = self._by_name(spec[1])
+            self.select(('node', n['id']), quiet=True)
+            self.delete_selection()
+        elif op == 'tool':
+            self.guide_action('tool:' + spec[1])
+        elif op == 'theme':
+            if self.v_dark.get() != (spec[1] == 'dark'):
+                self.v_dark.set(spec[1] == 'dark')
+                self.toggle_theme()
+        elif op == 'animations':
+            self.v_motion.set(spec[1])
+        elif op == 'do':
+            fn = {'save': self.save, 'open': self.open, 'new': self.new,
+                  'fit': self.fit, 'top': self.view_top, '3d': self.view_3d,
+                  'check': self.check_network,
+                  'autoconf': self.auto_configure_dialog,
+                  'export': self.export_py, 'undo': self.undo,
+                  'redo': self.redo, 'help': self.show_controls,
+                  'run': lambda: self.toasts.show(
+                      'Run it from the launcher (sudo), or: sudo -E python3 '
+                      'custom_edit.py --run <file>.')}.get(spec[1])
+            if fn:
+                fn()
+
+    def apply_renderer(self):
+        """GPU (OpenGL) 3D preview next to the editing canvas."""
+        if self.v_renderer.get() != 'gpu':
+            if self.gl is not None:
+                self.gl.close()
+                self.gl = None
+            return
+        try:
+            try:
+                from . import gl_view
+            except ImportError:
+                import gl_view
+            self.gl = gl_view.open_preview(self.root, self, 'editor')
+        except Exception as e:
+            self.gl = None
+            self.v_renderer.set('canvas')
+            self.toasts.show('GPU view not available: %s' % e, 'warn',
+                             6000)
 
     def open_net_settings(self, tab=None):
         _ui().NetworkSettings(self, tab)
@@ -5997,8 +6242,11 @@ class Editor(object):
     def update_title(self):
         name = os.path.basename(self.path) if self.path else 'untitled'
         fmt = ' [%s]' % self.fmt if self.path else ''
-        self.root.title('MiniEdit-WiFi  -  %s%s%s' % (
-            name, fmt, '  *' if self.dirty else ''))
+        title = 'MiniEdit-WiFi  -  %s%s%s' % (name, fmt,
+                                              '  *' if self.dirty else '')
+        self.root.title(title)
+        if getattr(self, 'titlebar', None):
+            self.titlebar.set_title(title)
 
     def to_doc(self):
         nodes = [{'kind': n['kind'], 'name': n['name'],
@@ -6179,6 +6427,8 @@ class Editor(object):
         self.add_recent(path)
         self.update_title()
         self.redraw()
+        self.toasts.show('Saved %s' % os.path.basename(path), 'ok')
+        self.guide.refresh()
         return True
 
     # ------------------------------------------- recent files / start ----
