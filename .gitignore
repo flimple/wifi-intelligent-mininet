@@ -1,1 +1,37 @@
 src/top/libs/mininet-wifi
+# Arch: install_deps.sh builds these from source
+src/top/libs/mininet/
+src/top/libs/wmediumd/
+src/top/libs/mac80211_hwsim_mgmt/
+src/top/libs/__pycache__/
+src/top/data/*
+src/top/libs/profile/*
+src/top/libs/data/*
+src/top/profile/*
+# Mininet-WiFi runtime hostapd configurations
+mn[0-9]*_*.apconf
+
+# Python bytecode caches
+__pycache__/
+
+# Editor / viewer temporary and backup files
+*.tmp
+*.bak
+
+# Default collector output and benchmark runs (keep finished results in data/results/)
+wifi_measurements.csv
+roaming-*/
+
+# Built by Mininet-WiFi's installer (install_deps.sh) in the repo root
+/wmediumd/
+/mac80211_hwsim_mgmt/
+
+.claude/settings.local.json
+
+# Your add-on scripts (src/top/addons): local, like data/
+src/top/addons/*
+
+# Kept on this PC only, not on GitHub
+/build/
+/CLAUDE.md
+/.gitattributes
