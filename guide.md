@@ -48,15 +48,10 @@ sim.devices(); sim.set_position(station='sta1', x=20, y=15)
     ├── ai/main.py                  # poor-service classifier (scikit-learn)
     ├── wifi/sdn_controller.py      # Ryu OpenFlow 1.3 learning switch
     └── top
-        ├── main.py                 # runner: data/topology.json (else resources/) -> network + viewer + CLI + API
+        ├── main.py                 # runner: the launcher's topology (else data/topology.json, resources/) -> network + viewer + CLI + API
         ├── data/                   # YOUR files, local only (Git ignores all but README):
         │                           #   topology.json, topologies/, results/, ai/, auth/, logs/
-        ├── experiments/
-        │   ├── collect_wifi.py     # measurement collector (CSV -> data/results/)
-        │   ├── check_wall_effect.py    # live wall-attenuation check
-        │   ├── check_segmentation.py   # staff / guest VLAN pilot
-        │   ├── check_enterprise.py     # WPA2-Enterprise office demo and roaming
-        │   └── benchmark_roaming.py    # paired WPA-EAP vs FT-EAP runs
+        ├── addons/                 # YOUR scripts run from the viewer (Tools > Add-ons)
         ├── launcher.py             # launcher window: Simulate / Open editor / System check
         ├── mininet-launcher        # launcher.py compiled (Nuitka)
         ├── resources/              # topology.json, office_baseline.json, images
@@ -71,6 +66,11 @@ sim.devices(); sim.set_position(station='sta1', x=20, y=15)
             ├── contracts/          # interfaces shared by both devices (schema, simapi, authdb, routes)
             ├── simapi/             # simulator as a library: registry, JSON-RPC server, client
             ├── runtime/            # what the API does to the running network
+            ├── tools.py            # in-simulation tools (measure, wall cost, roaming) + add-on runner
+            ├── editor_ui.py        # editor windows: VLANs, SSIDs, security, DHCP, firewalls, routines, templates
+            ├── routes.py           # walls-aware paths for routines
+            ├── ui_kit.py           # design system: palette, title bar, motion, icons, guide, intents
+            ├── gl_view.py          # GPU (OpenGL) 3D view
             └── miniedit            # custom_edit.py compiled (Nuitka)
 ```
 
@@ -83,10 +83,12 @@ computer is missing.
 
 
 ```bash
-sudo -E python3 src/top/main.py                                   # resources/topology.json
-sudo -E python3 src/top/main.py --topology src/top/resources/office_baseline.json
-sudo -E python3 src/top/main.py --no-validate-connectivity
+sudo -E python3 src/top/main.py      # the topology chosen in the launcher
 ```
+
+`main.py` has no options: the launcher chooses the topology (Topology >
+Change..., saved in `profile/launcher.ini`, `[run] topology`), else it runs
+`data/topology.json`, else the example in `resources/`.
 
 1. Load the topology file (either JSON format saved by the editor).
 2. `build_network()` checks the file, creates every node, link, controller

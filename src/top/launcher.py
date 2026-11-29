@@ -147,8 +147,17 @@ class Settings(object):
         except ValueError:
             return default
 
-    def set(self, key, value):
-        self.cp.set('launcher', key, str(value))
+    def topology(self):
+        """The topology main.py runs ([run] topology, read by main.py)."""
+        return self.cp.get('run', 'topology', fallback='')
+
+    def set_topology(self, path):
+        self.set('topology', path, section='run')
+
+    def set(self, key, value, section='launcher'):
+        if not self.cp.has_section(section):
+            self.cp.add_section(section)
+        self.cp.set(section, key, str(value))
         try:
             os.makedirs(PROFILE, exist_ok=True)
             with open(INI, 'w') as fh:
@@ -463,10 +472,87 @@ class Launcher(object):
                   self.simulate, 'S').pack(side='left', padx=10)
         self.tile(body, 'Open editor', self.editor_path(), self.draw_editor,
                   self.editor, 'E').pack(side='left', padx=10)
+        run = tk.Frame(self.root, bg=C['bg'], padx=26)
+        run.pack(fill='x', pady=(0, 12))
+        tk.Label(run, text='TOPOLOGY', bg=C['bg'], fg=C['muted'],
+                 font=('TkDefaultFont', 7, 'bold')).pack(anchor='w')
+        row = tk.Frame(run, bg=C['bg'])
+        row.pack(fill='x')
+        self.topo_label = tk.Label(row, text=self.topology_text(), anchor='w',
+                                   bg=C['bg'], fg=C['text'])
+        self.topo_label.pack(side='left')
+        b = tk.Label(row, text='Change...', bg=C['btn'], fg=C['text'],
+                     padx=10, pady=2, cursor='hand2')
+        b.pack(side='right')
+        b.bind('<Button-1>', lambda e: self.choose_topology())
         self.status = tk.Label(self.root, text=text, anchor='w',
                                justify='left', padx=20, pady=8, wraplength=520,
                                bg=C['bar'], fg=C['text'])
         self.status.pack(fill='x')
+
+    # ------------------------------------------------------- topology ----
+    def topologies(self):
+        """[(label, path)]: yours in data/, then the examples."""
+        import glob
+        out = []
+        for folder, tag in ((os.path.join(HERE, 'data'), 'yours'),
+                            (os.path.join(HERE, 'data', 'topologies'),
+                             'yours'),
+                            (os.path.join(HERE, 'resources'), 'example')):
+            for p in sorted(glob.glob(os.path.join(folder, '*.json'))):
+                out.append(('%s  (%s)' % (os.path.relpath(p, HERE), tag), p))
+        return out
+
+    def topology_text(self):
+        p = self.settings.topology()
+        if p and os.path.isfile(p):
+            return os.path.relpath(p, HERE)
+        for cand in (os.path.join(HERE, 'data', 'topology.json'),
+                     os.path.join(HERE, 'resources', 'topology.json')):
+            if os.path.isfile(cand):
+                return '%s  (default)' % os.path.relpath(cand, HERE)
+        return '(none: save one from the editor)'
+
+    def choose_topology(self):
+        tk, C = self.tk, self.C
+        items = self.topologies()
+        top = tk.Toplevel(self.root)
+        top.title('Topology to simulate')
+        top.configure(bg=C['tile'])
+        top.transient(self.root)
+        tk.Label(top, text='Which topology should Simulate run?',
+                 bg=C['tile'], fg=C['text']).pack(anchor='w', padx=14,
+                                                  pady=(12, 6))
+        lb = tk.Listbox(top, width=60, height=min(max(len(items), 3), 14),
+                        bg=C['bg'], fg=C['text'], relief='flat',
+                        selectbackground=C['ap'], selectforeground='white',
+                        highlightthickness=1, highlightbackground=C['line'])
+        lb.pack(fill='both', expand=True, padx=14)
+        for label, _ in items:
+            lb.insert('end', '  ' + label)
+        cur = self.settings.topology()
+        for i, (_, p) in enumerate(items):
+            if p == cur:
+                lb.selection_set(i)
+
+        def pick(e=None):
+            sel = lb.curselection()
+            if sel:
+                self.settings.set_topology(items[sel[0]][1])
+                self.topo_label.config(text=self.topology_text())
+                self.say('Simulate will run %s.' % self.topology_text())
+            top.destroy()
+        lb.bind('<Double-Button-1>', pick)
+        lb.bind('<Return>', pick)
+        bar = tk.Frame(top, bg=C['tile'])
+        bar.pack(fill='x', padx=14, pady=12)
+        tk.Button(bar, text='Use it', command=pick, relief='flat',
+                  bg=C['ap'], fg='white', padx=12).pack(side='right')
+        tk.Button(bar, text='Default', relief='flat', bg=C['btn'],
+                  fg=C['text'], padx=12, command=lambda: (
+                      self.settings.set_topology(''),
+                      self.topo_label.config(text=self.topology_text()),
+                      top.destroy())).pack(side='right', padx=6)
 
     def toggle_dark(self):
         self.settings.set('theme', 'dark' if self.v_dark.get() else 'light')

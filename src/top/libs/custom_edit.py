@@ -2171,6 +2171,8 @@ class Editor(object):
         m = self._menu(self.root)
         fm = self._menu(m)
         for label, cmd, acc in (('New', self.new, 'Ctrl+N'),
+                                ('New from template...',
+                                 self.new_from_template, ''),
                                 ('Open...', self.open, 'Ctrl+O'),
                                 ('Save', self.save, 'Ctrl+S'),
                                 ('Save as...', self.save_as, 'Ctrl+Shift+S'),
@@ -6449,6 +6451,66 @@ class Editor(object):
         self.fit()
         self.cam_saver.arm()
 
+    def new_from_template(self, key=None):
+        """Start from a ready network (editor_ui.TEMPLATES): office,
+        office with VLANs and enterprise Wi-Fi, two floors..."""
+        ui = _ui()
+        if key is None:
+            key = self.ask_template()
+            if key is None:
+                return
+        if not self.confirm_discard():
+            return
+        nd = ui.template(key)
+        if nd is None:
+            self.dirty = False
+            return self.new()
+        doc = normalized_to_doc(nd)
+        for pc in doc.get('pictures') or []:     # template images: resources
+            if pc.get('path') and not os.path.isabs(pc['path']):
+                pc['path'] = os.path.normpath(os.path.join(ui._RES,
+                                                           pc['path']))
+        self.cam_saver.flush()
+        self.from_doc(doc)
+        self.path, self.fmt = None, 'normalized'
+        self.user_view = False
+        self.changed()
+        self.update_title()
+        self.fit()
+        label = dict((k, l) for k, l, _ in ui.TEMPLATES)[key]
+        self.toasts.show('New from template: %s. Save it to keep it.'
+                         % label, 'ok', 4000)
+
+    def ask_template(self):
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        top.title('New from template')
+        top.configure(bg=C['surface'])
+        top.transient(self.root)
+        tk.Label(top, text='Start from a ready network, then change '
+                 'anything:', bg=C['surface'], fg=C['text'],
+                 font=ui_kit.FONT_BOLD).pack(anchor='w', padx=14,
+                                             pady=(12, 6))
+        choice = tk.StringVar(value='office')
+        for k, label, _ in _ui().TEMPLATES:
+            tk.Radiobutton(top, text=label, value=k, variable=choice,
+                           bg=C['surface'], fg=C['text'],
+                           selectcolor=C['surface2'], anchor='w',
+                           activebackground=C['surface'],
+                           font=ui_kit.FONT).pack(fill='x', padx=14)
+        res = []
+        bar = tk.Frame(top, bg=C['surface'])
+        bar.pack(fill='x', padx=14, pady=12)
+        ui_kit.flat_button(tk, bar, 'Create', lambda: (
+            res.append(choice.get()), top.destroy()), accent=True).pack(
+            side='right')
+        ui_kit.flat_button(tk, bar, 'Cancel', top.destroy).pack(
+            side='right', padx=6)
+        ui_kit.fade_in(top)
+        top.grab_set()
+        top.wait_window()
+        return res[0] if res else None
+
     def open(self):
         if not self.confirm_discard():
             return
@@ -6856,12 +6918,26 @@ class StartPage(object):
                                                          pady=(6, 0))
         tk.Label(left, text='topology editor', bg=C['bar'], fg=C['muted']
                  ).pack(anchor='w', pady=(0, 18))
+        def template(key):
+            top.destroy()
+            ed.dirty = False                     # nothing to lose yet
+            ed.new_from_template(key)
         for text, cmd, acc in (('Blank network', top.destroy, True),
                                ('Open...', self.open_other, False)):
-            tk.Button(left, text=text, command=cmd, relief='flat', anchor='w',
-                      bg=C['ap'] if acc else C['btn'],
-                      fg='white' if acc else C['text'], padx=10, pady=4
-                      ).pack(fill='x', pady=3)
+            ui_kit.flat_button(tk, left, text, cmd, accent=acc).pack(
+                fill='x', pady=3)
+        tk.Label(left, text='OR START FROM A TEMPLATE', bg=C['bar'],
+                 fg=C['muted'], font=(ui_kit.FONT[0], 7, 'bold')).pack(
+            anchor='w', pady=(12, 2))
+        for key, label, fn in _ui().TEMPLATES:
+            if fn is None:
+                continue
+            b = ui_kit.flat_button(tk, left, label.split(':')[0].split(
+                ' with ')[0] + ('  (VLANs, WPA3-Ent.)' if key == 'enterprise'
+                                else ''), lambda k=key: template(k))
+            b.configure(anchor='w')
+            b.pack(fill='x', pady=2)
+            _Hint(b, label)
         rp = ed.recovery_path()
         if os.path.isfile(rp):
             tk.Button(left, text='Recover unsaved network', relief='flat',

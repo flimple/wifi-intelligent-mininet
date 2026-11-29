@@ -1220,3 +1220,121 @@ def link_vlan_text(l):
     if p.get('mode') == 'access':
         return 'access VLAN %s' % p.get('vlan')
     return 'trunk %s' % ','.join(str(v) for v in p.get('trunks') or [])
+
+
+
+# ============================================================ templates ===
+_RES = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(
+    __file__)), '..', 'resources'))
+
+
+def _office():
+    with open(os.path.join(_RES, 'office_baseline.json')) as fh:
+        return json.load(fh)
+
+
+def _enterprise_office():
+    """Office + staff / guest VLANs, WPA3-Enterprise for staff (hostapd
+    EAP, accounts in the auth DB), WPA3-SAE for guests, DHCP on the router,
+    a firewall that keeps guests away from staff. A fresh guest passphrase
+    each time (no secret in any tracked file)."""
+    import secrets
+    nd = _office()
+    nd['vlans'] = [
+        {'id': 10, 'name': 'staff', 'subnet': '192.168.10.0/24',
+         'gateway': '192.168.10.1', 'router': 'h1', 'dhcp': 'dhcp-staff',
+         'ssids': ['Corp-Staff']},
+        {'id': 20, 'name': 'guest', 'subnet': '192.168.20.0/24',
+         'gateway': '192.168.20.1', 'router': 'h1', 'dhcp': 'dhcp-guest',
+         'ssids': ['Corp-Guest'], 'isolated': True}]
+    nd['dhcp'] = [
+        {'name': 'dhcp-staff', 'software': 'dnsmasq', 'node': 'h1',
+         'vlan': 'staff', 'range': ['192.168.10.100', '192.168.10.199'],
+         'lease_s': 3600},
+        {'name': 'dhcp-guest', 'software': 'dnsmasq', 'node': 'h1',
+         'vlan': 'guest', 'range': ['192.168.20.100', '192.168.20.199'],
+         'lease_s': 1800}]
+    nd['firewalls'] = [{'node': 'h1', 'default': 'accept', 'rules': [
+        {'action': 'drop', 'src': 'vlan:guest', 'dst': 'vlan:staff',
+         'proto': 'any', 'comment': 'guests never reach staff'}]}]
+    nd['auth'] = [{'name': 'corp', 'kind': 'internal',
+                   'database': 'auth/auth.json'}]
+    guest_pw = 'guest-' + secrets.token_urlsafe(6)
+    for e in nd['accessPoints']:
+        e.setdefault('x', {})['ssids'] = [
+            {'ssid': 'Corp-Staff', 'vlan': 'staff',
+             'security': 'wpa3-enterprise', 'auth': 'corp', 'eap': 'peap'},
+            {'ssid': 'Corp-Guest', 'vlan': 'guest', 'security': 'wpa3-sae',
+             'passphrase': guest_pw}]
+        e['params']['ssid'] = 'Corp-Staff'
+    for i, e in enumerate(nd['stations']):
+        e.setdefault('x', {})['credentials'] = (
+            {'ssid': 'Corp-Guest', 'password': guest_pw} if i % 3 == 2 else
+            {'ssid': 'Corp-Staff', 'identity': 'user%d@corp.test' % (i + 1),
+             'password': ''})
+    for l in nd['links']:
+        if l.get('type') == 'wired':
+            l.setdefault('params', {})['x'] = {'vlan': {
+                'mode': 'trunk', 'trunks': [10, 20]}}
+    return nd
+
+
+def _wall(name, x, y, length, rot, z, height, group, loss=10.0,
+          thickness=0.2):
+    return {'name': name, 'material': 'concrete', 'loss': loss,
+            'thick_mult': 0.0, 'color': '#9c9a94', 'height': height,
+            'z': z, 'length': length, 'thickness': thickness,
+            'rotation': rot, 'x': x, 'y': y, 'locked': False,
+            'group': group, 'ref_thickness': 0.2}
+
+
+def _two_floors():
+    """Two floors: walls of the upper floor start at z = 3 m."""
+    nd = {'format': 'mininet-wifi-topology', 'schema': 'normalized',
+          'network': {'mininet_wifi': {'ipBase': '10.0.0.0/8',
+                                       'noise_th': -91},
+                      'wmediumd': False, 'interference': False,
+                      'propagation': {'model': 'logDistance', 'exp': 3}},
+          'accessPoints': [], 'stations': [], 'hosts': [], 'switches': [],
+          'controllers': [], 'cars': [], 'links': [], 'start': {},
+          'walls': []}
+    for f, z in enumerate((0.0, 3.0)):
+        ap = 'ap%d' % (f + 1)
+        nd['accessPoints'].append({'name': ap, 'band': '2.4', 'params': {
+            'ssid': 'Building', 'mode': 'g', 'channel': '1' if f else '6',
+            'range': 30, 'failMode': 'standalone',
+            'position': '15,10,%g' % (z + 2.5)}})
+        nd['start'][ap] = []
+        for i, x in enumerate((5, 25)):
+            n = 2 * f + i + 1
+            nd['stations'].append({'name': 'sta%d' % n, 'params': {
+                'ip': '10.0.0.%d/8' % n,
+                'position': '%d,15,%g' % (x, z + 1)}})
+        for name, x, y, length, rot, h in (('outer_n', 15, 20, 30, 0, 3.0),
+                                           ('outer_s', 15, 0, 30, 0, 3.0),
+                                           ('room', 15, 10, 20, 90, 2.6)):
+            nd['walls'].append(_wall('f%d_%s' % (f, name), x, y, length,
+                                     rot, z, h, 'floor %d' % f))
+    nd['walls'].append(_wall('slab', 15, 10, 30, 0, 2.9, 0.25, 'floor 1',
+                             loss=15.0, thickness=20))
+    nd['links'] = [{'type': 'wired', 'node1': 'ap1', 'node2': 'ap2',
+                    'params': {}}]
+    return nd
+
+
+TEMPLATES = [
+    ('blank', 'Blank network', None),
+    ('office', 'Office: 4 APs, roaming, walls on a floor plan', _office),
+    ('enterprise', 'Office with VLANs, WPA3-Enterprise staff and WPA3 '
+     'guest Wi-Fi, DHCP, firewall', _enterprise_office),
+    ('floors', 'Two floors: walls extruded from z = 0 and z = 3 m',
+     _two_floors),
+]
+
+
+def template(key):
+    """Normalized topology of a template (None for blank)."""
+    for k, _, fn in TEMPLATES:
+        if k == key:
+            return fn() if fn else None
+    raise KeyError(key)

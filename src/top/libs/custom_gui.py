@@ -1117,8 +1117,56 @@ class WifiGUI(object):
         elif code:
             send('(exit code %d)\n' % code)
 
+    def _tools(self):
+        """The tool / add-on runner (libs/tools.py), on the simulator API
+        (simapi runtime when it runs, else a local one), each call under
+        NODE_LOCK like the API's own worker."""
+        if getattr(self, '_runner', None) is None:
+            try:
+                from . import tools
+                from .runtime import Runtime
+            except ImportError:
+                import tools
+                from runtime import Runtime
+            rt = self.runtime or Runtime(self.net, gui=self)
+
+            class Locked(object):          # one node command at a time
+                def __getattr__(_, name):
+                    fn = getattr(rt, name)
+                    if not callable(fn):
+                        return fn
+
+                    def call(*a, **k):
+                        with NODE_LOCK:
+                            return fn(*a, **k)
+                    return call
+            self._tools_mod = tools
+            self._runner = tools.Runner(Locked(), lambda key, text:
+                                        self._to_win.put({'type': 'tool_out',
+                                                          'key': key,
+                                                          'text': text}))
+        return self._runner
+
+    def _tool(self, op, arg=None, args=None):
+        run = self._tools()
+        tools = self._tools_mod
+        if op == 'list':
+            self._to_win.put({'type': 'tools', 'items': tools.list_tools()})
+        elif op == 'run':
+            run.run(arg, **(args or {}))
+        elif op == 'stop':
+            run.stop(arg)
+        elif op == 'new':
+            path = tools.new_addon(arg or 'My add-on')
+            self._to_win.put({'type': 'tool_out', 'key': 'new',
+                              'text': 'Created %s: edit it, then Refresh.'
+                                      % path})
+            self._to_win.put({'type': 'tools', 'items': tools.list_tools()})
+
     def _handle(self, msg):
         kind = msg[0]
+        if kind == 'tool':                # runs in its own thread
+            return self._tool(*msg[1:])
         if kind == 'live':
             return self._live(msg[1], msg[2])
         if kind == 'live_tc':
@@ -1482,6 +1530,7 @@ class _Window(object):
         root.bind('<Shift-F10>', lambda e: self.menu_for_selection())
         self.on_toggle()
         root.after(50, self.tick)
+        root.after(400, lambda: self.send(('tool', 'list')))
 
     # ---------------------------------------------------------- ribbon ----
     def _btn(self, parent, text, cmd, width=None, side='left', accent=False):
@@ -1583,6 +1632,29 @@ class _Window(object):
                            command=self.redraw).pack(side='left', padx=2)
         g = rb.group(tt, 'LOCKS')
         self._check(g, 'Respect device locks of the file', self.v_locks)
+        g = rb.group(tt, 'MEASURE & TEST')
+        r1, r2 = rows(g)
+        self._btn(r1, 'Measure all', lambda: self.run_tool('measure'),
+                  width=11, accent=True)
+        self._btn(r1, 'Wall cost', lambda: self.run_tool('walls'), width=10)
+        self._btn(r2, 'Roaming test', lambda: self.run_tool(
+            'roaming', {'station': self.selected} if self.selected and
+            self.node(self.selected) and self.node(self.selected)['kind']
+            in CLIENT_KINDS else None), width=11)
+        self._btn(r2, 'Output', self.show_tool_output, width=10)
+        g = rb.group(tt, 'ADD-ONS  (your scripts in src/top/addons)')
+        r1, r2 = rows(g)
+        self.addon_var = tk.StringVar()
+        self.addon_box = ttk.Combobox(r1, textvariable=self.addon_var,
+                                      state='readonly', width=26)
+        self.addon_box.pack(side='left', padx=2)
+        self._btn(r1, 'Run', self.run_addon, width=6, accent=True)
+        self._btn(r2, 'Stop', lambda: self.send(
+            ('tool', 'stop', self.addon_key())), width=6)
+        self._btn(r2, 'New...', self.new_addon, width=6)
+        self._btn(r2, 'Refresh', lambda: self.send(('tool', 'list')),
+                  width=7)
+        self.tool_items, self.tool_win = [], None
 
         def pair_combo(parent, var, pairs, width, after=None):
             shown = tk.StringVar(value=label_of(pairs, var.get()))
@@ -1697,6 +1769,12 @@ class _Window(object):
                 elif isinstance(item, dict) and item.get('type') == 'cli_done':
                     if self.cli_win:
                         self.cli_win.done()
+                    continue
+                elif isinstance(item, dict) and item.get('type') == 'tools':
+                    self.set_tools(item.get('items') or [])
+                    continue
+                elif isinstance(item, dict) and item.get('type') == 'tool_out':
+                    self.tool_out(item.get('key', ''), item.get('text', ''))
                     continue
                 elif isinstance(item, dict) and item.get('type') == 'notice':
                     self.notice = (item.get('text', ''), time.time() + 8)
@@ -2204,6 +2282,64 @@ class _Window(object):
 
     def open_palette(self):
         _Palette(self.root, self.palette_actions(), intents=self.intents)
+
+    # ---------------------------------------------- tools and add-ons ----
+    def run_tool(self, key, args=None):
+        self.send(('tool', 'run', key, args or {}))
+        self.show_tool_output()
+        self.toasts.show('Running: %s' % dict(
+            (k, l) for k, l, _ in self.tool_items).get(key, key))
+
+    def addon_key(self):
+        label = self.addon_var.get()
+        for k, l, _ in self.tool_items:
+            if l == label and k.startswith('addon:'):
+                return k
+        return None
+
+    def run_addon(self):
+        key = self.addon_key()
+        if not key:
+            return self.toasts.show('No add-on chosen: New... writes one in '
+                                    'src/top/addons.', 'warn')
+        self.run_tool(key)
+
+    def new_addon(self):
+        from tkinter import simpledialog
+        name = simpledialog.askstring('New add-on', 'Name of the add-on '
+                                      '(e.g. Smart channels):',
+                                      parent=self.root)
+        if name:
+            self.send(('tool', 'new', name))
+            self.show_tool_output()
+
+    def set_tools(self, items):
+        self.tool_items = [tuple(i) for i in items]
+        addons = [l for k, l, _ in self.tool_items if k.startswith('addon:')]
+        self.addon_box.configure(values=addons)
+        if addons and self.addon_var.get() not in addons:
+            self.addon_var.set(addons[0])
+
+    def show_tool_output(self):
+        if self.tool_win is not None and self.tool_win.winfo_exists():
+            self.tool_win.deiconify()
+            self.tool_win.lift()
+            return
+        tk = self.tk
+        top = self.tool_win = tk.Toplevel(self.root)
+        top.title('Tools output')
+        top.configure(bg=C['surface'])
+        top.geometry('720x360')
+        self.tool_text = tk.Text(top, bg=C['surface2'], fg=C['text'],
+                                 relief='flat', font=('TkFixedFont', 9),
+                                 insertbackground=C['text'], wrap='none')
+        self.tool_text.pack(fill='both', expand=True, padx=8, pady=8)
+        ui_kit.fade_in(top)
+
+    def tool_out(self, key, text):
+        self.show_tool_output()
+        self.tool_text.insert('end', '[%s] %s\n' % (key, text))
+        self.tool_text.see('end')
 
     # ------------------------------------------- smart UI (ui_kit.py) ----
     def guide_summary(self):
