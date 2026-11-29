@@ -102,5 +102,35 @@ class FirewallAddrTests(unittest.TestCase):
         self.assertEqual(g._addr('s', nd, {}), '10.20.0.0/24')
 
 
+class SyncAssociationTests(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace as NS
+        self.ap_i = NS(mac='02:00:00:00:02:00', associatedStations=[])
+        self.ap = NS(name='ap1', wintfs={0: self.ap_i})
+        self.sta_i = NS(name='sta1-wlan0', associatedTo=None)
+        self.sta = NS(name='sta1', wintfs={0: self.sta_i})
+        self.net = NS(aps=[self.ap], stations=[self.sta], cars=[])
+
+    def run_sync(self, output):
+        from unittest.mock import patch
+        with patch.object(g, 'run_command', return_value=output):
+            return g.sync_associations(self.net)
+
+    def test_radio_link_is_recorded(self):
+        self.assertEqual(self.run_sync(
+            'Connected to 02:00:00:00:02:00 (on sta1-wlan0)\n'), 1)
+        self.assertIs(self.sta_i.associatedTo, self.ap_i)
+        self.assertEqual(self.ap_i.associatedStations, [self.sta_i])
+        self.assertEqual(self.run_sync(
+            'Connected to 02:00:00:00:02:00 (on sta1-wlan0)\n'), 0)
+
+    def test_lost_link_is_cleared(self):
+        self.sta_i.associatedTo = self.ap_i
+        self.ap_i.associatedStations.append(self.sta_i)
+        self.assertEqual(self.run_sync('Not connected.'), 1)
+        self.assertIsNone(self.sta_i.associatedTo)
+        self.assertEqual(self.ap_i.associatedStations, [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1219,6 +1219,7 @@ NODE_GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
 PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
 CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
 WIFI_SETTLE = 20  # seconds stations may take to associate and get a DHCP lease
+ASSOC_SYNC_S = 2  # how often the viewer reads associations from the radios
 
 
 def connected_bssid(output):
@@ -1348,6 +1349,10 @@ class Validator:
                                 pass
             if waiting:
                 time.sleep(0.5)
+        try:
+            sync_associations(self.net)
+        except Exception:
+            pass
         took = time.monotonic() - start
         if took >= 1:
             self.emit('*** waited %.0f s for Wi-Fi association and DHCP%s'
@@ -9517,6 +9522,46 @@ def _range(node):
     return max(ranges) if ranges else 0.0
 
 
+def sync_associations(net, timeout=2):
+    """Make Mininet-WiFi's association records (intf.associatedTo, AP
+    associatedStations) match the radios. Stations that join through
+    wpa_supplicant (SSIDs with security) connect without Mininet-WiFi
+    knowing, so the viewer showed them unconnected. Returns the number of
+    records changed."""
+    ap_by_mac = {}
+    for ap in getattr(net, 'aps', None) or []:
+        for i in getattr(ap, 'wintfs', {}).values():
+            mac = getattr(i, 'mac', None)
+            if isinstance(mac, str):
+                ap_by_mac[mac.lower()] = i
+    changed = 0
+    for sta in list(getattr(net, 'stations', None) or []) + list(
+            getattr(net, 'cars', None) or []):
+        for intf in getattr(sta, 'wintfs', {}).values():
+            cur = getattr(intf, 'associatedTo', None)
+            if isinstance(cur, str):           # adhoc / mesh
+                continue
+            try:
+                bssid = connected_bssid(run_command(
+                    ['iw', 'dev', intf.name, 'link'], timeout, sta))
+            except Exception:
+                continue
+            want = ap_by_mac.get(bssid.lower()) if bssid else None
+            if want is cur or (bssid and want is None):
+                continue                       # same, or an AP we do not know
+            if cur is not None:
+                stations = getattr(cur, 'associatedStations', None)
+                if stations is not None and intf in stations:
+                    stations.remove(intf)
+            intf.associatedTo = want
+            if want is not None:
+                stations = getattr(want, 'associatedStations', None)
+                if stations is not None and intf not in stations:
+                    stations.append(intf)
+            changed += 1
+    return changed
+
+
 def _associated_ap(node):
     """Name of the AP a station is connected to, or None."""
     for intf in getattr(node, 'wintfs', {}).values():
@@ -10430,6 +10475,13 @@ class WifiGUI(object):
                     self._notice('request %s failed (%s)' % (msg[0], e))
             with NODE_LOCK:
                 self._retry_pending()
+                now = time.monotonic()
+                if now - getattr(self, '_synced', 0) >= ASSOC_SYNC_S:
+                    self._synced = now
+                    try:                       # radios -> Mininet records
+                        sync_associations(self.net)
+                    except Exception:
+                        pass
             # 2) send fresh data if something changed
             if not self._proc.is_alive():      # window was closed
                 self.closed.set()
