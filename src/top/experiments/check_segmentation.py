@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Run the office staff/guest VLAN pilot on Mininet-WiFi."""
 
+# Experiments live in src/top/experiments/; the shared code is in src/top/libs.
+import sys
+from pathlib import Path
+TOP = Path(__file__).resolve().parents[1]                  # src/top
+if str(TOP) not in sys.path:
+    sys.path.insert(1, str(TOP))
+
 import argparse
 from pathlib import Path
 import re
@@ -11,7 +18,7 @@ from libs.connectivity import run_command
 from libs.custom_edit import build_network, load_normalized
 
 
-OFFICE = Path(__file__).resolve().parent / 'resources' / 'office_baseline.json'
+OFFICE = TOP / 'resources' / 'office_baseline.json'
 STAFF_IP = '192.168.10.11'
 GUEST_IP = '192.168.20.11'
 SERVER_IP = '192.168.30.10'
