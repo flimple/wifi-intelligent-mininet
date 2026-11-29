@@ -39,18 +39,18 @@ The tree caught four additional poor-service cases and raised three additional f
 From the repository root, with Mininet-WiFi and `iperf3` available, run:
 
 ```bash
-sudo python3 src/top/check_wall_effect.py
-sudo python3 src/top/collect_wifi.py --sweep --wall-snr --output src/top/data/results/my_wall_sweep.csv
-sudo python3 src/top/collect_wifi.py --stress --output src/top/data/results/my_stress.csv
+sudo python3 src/top/experiments/check_wall_effect.py
+sudo python3 src/top/experiments/collect_wifi.py --sweep --wall-snr --output src/top/data/results/my_wall_sweep.csv
+sudo python3 src/top/experiments/collect_wifi.py --stress --output src/top/data/results/my_stress.csv
 python3 src/ai/main.py src/top/data/results/office_stress.csv
-sudo python3 src/top/check_enterprise.py --office
+sudo python3 src/top/experiments/check_enterprise.py --office
 ```
 
 The saved datasets are in `src/top/data/results/` (`office_stress.csv` is the classifier dataset above). The collector refuses to overwrite a file, so use a new filename when repeating an experiment. Run the classifier with scikit-learn installed in the Python environment. Add `--model-output src/ai/models/poor_service.joblib` to save the fitted tree.
 The enterprise check requires FreeRADIUS 3.x, `dnsmasq`, and BusyBox with the `udhcpc` applet. Run the expanded office demo through the same entry point.
 
 ```bash
-sudo python3 src/top/check_enterprise.py --office --gui --extra-staff 2 --demo-email-account
+sudo python3 src/top/experiments/check_enterprise.py --office --gui --extra-staff 2 --demo-email-account
 ```
 
 | VLAN | Subnet | Office assignment |
@@ -89,13 +89,13 @@ At the Mininet prompt, `accounts` shows identities, departments, job levels, and
 The enterprise demo can compare two staff clients on channel 1 with a split between channels 1 and 36. The split uses a co-located simulated AP, `ap6`, as the 5 GHz radio at `ap1`. Both serve `Corp-Staff` on VLAN 10. The test checks the actual station frequencies and runs simultaneous TCP and ping traffic to `h1`.
 
 ```bash
-sudo python3 src/top/check_enterprise.py --office --band-test 2.4-only
-sudo python3 src/top/check_enterprise.py --office --band-test split
+sudo python3 src/top/experiments/check_enterprise.py --office --band-test 2.4-only
+sudo python3 src/top/experiments/check_enterprise.py --office --band-test split
 ```
 
 These runs require `iperf3` and use the enterprise demo's default wireless model. They test dual-band operation separately from the four-AP `wmediumd` channel experiment.
 
-Run the controlled handoff with `sudo python3 src/top/check_enterprise.py --office --band-test handoff`. The test holds `sta6` stationary, establishes traffic to `h1`, and uses `wpa_cli` to disconnect and reconnect from `ap1` at 2412 MHz to `ap6` at 5180 MHz. It checks that the same DHCP address is usable afterward and reports the longest reply gap and missed pings at a 100 ms probe interval. The handoff is triggered by the test script.
+Run the controlled handoff with `sudo python3 src/top/experiments/check_enterprise.py --office --band-test handoff`. The test holds `sta6` stationary, establishes traffic to `h1`, and uses `wpa_cli` to disconnect and reconnect from `ap1` at 2412 MHz to `ap6` at 5180 MHz. It checks that the same DHCP address is usable afterward and reports the longest reply gap and missed pings at a 100 ms probe interval. The handoff is triggered by the test script.
 
 1. **Measure service.** Use the collector to record RSSI, AP associations, client load, throughput, and packet loss. The existing decision tree flags links at risk of poor service from modeled RSSI and requested load.
 2. **Choose a channel plan.** Use Python to rank a small set of valid channel assignments based on active APs and their load. Apply the selected plan before starting the next simulation run.
@@ -118,9 +118,9 @@ The wall-aware experiments used `wmediumd` SNR mode. Their measurements validate
 The interactive enterprise office places `ap1` at (17, 18) and `ap6` at (8, 19) on channel 36. The directed and band benchmarks keep the original co-located placement for comparability. Both radios serve `Corp-Staff` on VLAN 10. In a normal office run `sta1` starts on `ap1` and `sta6` starts on `ap6`. The original four office APs use channel 1 in this run because the fixed-plan comparison observed the fewest missed pings with that assignment. The benchmark used `wmediumd` interference mode and the enterprise office uses its existing wireless model. The dedicated `Corp-Admin` radio keeps channel 6.
 
 ```bash
-sudo python3 src/top/check_enterprise.py --office --gui
-sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-policy directed
-sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed
+sudo python3 src/top/experiments/check_enterprise.py --office --gui
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario across-office --roam-policy directed
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed
 ```
 
 Both scenarios start `sta6` on `ap1`, move it to a fixed waypoint, and request reassociation. `across-office` moves it toward `ap4` on 2.4 GHz. `cross-band` moves it near `ap6` on 5 GHz. The script checks the destination BSSID and frequency, confirms that the original DHCP address still reaches `h1`, and reports the longest ping reply gap and the missed reply count.
@@ -130,10 +130,10 @@ Both scenarios start `sta6` on `ap1`, move it to a fixed waypoint, and request r
 Use `--roam-policy directed` for a fixed target. Directed mode uses disconnect/reconnect unless you select another roam method. To isolate the effect of 802.11r, use the same directed `wpa_cli roam` trigger with both authentication modes.
 
 ```bash
-sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-policy directed --roam-method wpa-eap
-sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-policy directed --roam-method ft
-sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed --roam-method wpa-eap
-sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed --roam-method ft
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario across-office --roam-policy directed --roam-method wpa-eap
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario across-office --roam-policy directed --roam-method ft
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed --roam-method wpa-eap
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario cross-band --roam-policy directed --roam-method ft
 ```
 
 FT mode enables over-the-air FT-EAP on the three staff radios using one mobility domain. The emulated radios share one hostapd process in this mode so it can exchange key-holder messages internally. The station performs its initial enterprise authentication on `ap1`. After the directed roam, an FT pass requires the expected target BSSID and frequency, a completed connection using FT-EAP, and a new FT completion message in the station log. The test also checks that the DHCP address and connectivity to `h1` survive.
@@ -145,8 +145,8 @@ The original reconnect baselines reported reply gaps of 1,127 ms across the offi
 ## Position-driven roaming prototype
 
 ```bash
-sudo python3 src/top/check_enterprise.py --office --roam-scenario across-office --roam-only --gui
-sudo python3 src/top/check_enterprise.py --office --roam-scenario cross-band --roam-only --gui
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario across-office --roam-only --gui
+sudo python3 src/top/experiments/check_enterprise.py --office --roam-scenario cross-band --roam-only --gui
 ```
 
 Position-driven roaming is the default for `--roam-scenario`. The station moves in small steps along a randomly curved route while the probe runs. The policy evaluates up to six waypoints. Pass the printed seed back as `--roam-seed` to replay a route. Directed benchmark routes remain fixed. At each waypoint the policy ranks the in-range staff radios by modeled RSSI. It keeps the current radio unless another offers at least 5 dB more signal. The cross-band scenario prefers 5 GHz when its modeled signal is at least −55 dBm and within 8 dB of the strongest candidate. These thresholds are prototype defaults. The walk stops at the first handoff decision and reports each evaluated waypoint.
@@ -162,8 +162,8 @@ At the Mininet prompt, run `random_walk sta6 6`. Each leg walks toward a randoml
 Start with one pair on each path to verify the new timing output, then collect five pairs per path for a pilot comparison. Use a fresh output directory for each run.
 
 ```bash
-sudo python3 src/top/benchmark_roaming.py --pairs 1 --output roaming-smoke
-sudo python3 src/top/benchmark_roaming.py --pairs 5 --output roaming-pilot
+sudo python3 src/top/experiments/benchmark_roaming.py --pairs 1 --output roaming-smoke   # -> src/top/data/results/roaming-smoke/
+sudo python3 src/top/experiments/benchmark_roaming.py --pairs 5 --output roaming-pilot   # -> src/top/data/results/roaming-pilot/
 ```
 
 Each pair runs the WPA-EAP control and FT-EAP sequentially with the same scenario and traffic. The method order alternates across pairs. The runner saves one log per attempt and one row per attempt in `results.csv`, including failures. The output directory and its files belong to the user who ran `sudo`, so `cat roaming-pilot/results.csv` works without `sudo`.

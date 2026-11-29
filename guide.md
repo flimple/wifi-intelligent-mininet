@@ -24,8 +24,17 @@ Mininet-WiFi. It currently provides:
 - A measurement collector (RSSI, throughput, latency, loss to CSV) and a
   first poor-service classifier (`src/ai/main.py`).
 
-Still planned, not implemented: a device database, day/night routines, an
-inter-process API, and SDN routing beyond a learning switch.
+Still planned, not implemented: a device database, day/night routines and
+SDN routing beyond a learning switch. The simulator API (`src/top/libs/simapi`)
+is in progress: a running simulation prints an id and a key, shows them in
+the viewer's status line, and outside Python lists and controls it:
+
+```python
+from src.top.libs.simapi import client
+print(client.list_simulations())
+sim = client.connect('<id>', '<key>')
+sim.devices(); sim.set_position(station='sta1', x=20, y=15)
+```
 
 ## 2. Repository map
 
@@ -33,19 +42,21 @@ inter-process API, and SDN routing beyond a learning switch.
 .
 ├── install_deps.sh                 # Ubuntu setup (packages + Mininet-WiFi)
 ├── README.md, guide.md
-├── src/top/data/results/                   # CSV results of the saved experiments
 ├── docs/                           # progress, runbooks, design notes
 ├── tests/                          # unit tests (no root) + live smoke test
 └── src
     ├── ai/main.py                  # poor-service classifier (scikit-learn)
     ├── wifi/sdn_controller.py      # Ryu OpenFlow 1.3 learning switch
     └── top
-        ├── main.py                 # runner: topology file -> network + viewer + CLI
-        ├── collect_wifi.py         # measurement collector (CSV)
-        ├── check_wall_effect.py    # live wall-attenuation check
-        ├── check_segmentation.py   # staff / guest VLAN pilot
-        ├── check_enterprise.py     # WPA2-Enterprise office demo and roaming
-        ├── benchmark_roaming.py    # paired WPA-EAP vs FT-EAP runs
+        ├── main.py                 # runner: data/topology.json (else resources/) -> network + viewer + CLI + API
+        ├── data/                   # YOUR files, local only (Git ignores all but README):
+        │                           #   topology.json, topologies/, results/, ai/, auth/, logs/
+        ├── experiments/
+        │   ├── collect_wifi.py     # measurement collector (CSV -> data/results/)
+        │   ├── check_wall_effect.py    # live wall-attenuation check
+        │   ├── check_segmentation.py   # staff / guest VLAN pilot
+        │   ├── check_enterprise.py     # WPA2-Enterprise office demo and roaming
+        │   └── benchmark_roaming.py    # paired WPA-EAP vs FT-EAP runs
         ├── launcher.py             # launcher window: Simulate / Open editor / System check
         ├── mininet-launcher        # launcher.py compiled (Nuitka)
         ├── resources/              # topology.json, office_baseline.json, images
@@ -57,6 +68,9 @@ inter-process API, and SDN routing beyond a learning switch.
             ├── ui_common.py        # themes, ribbon, device tree, icons, navigation,
             │                       #   command palette, quality levels (shared)
             ├── fsutil.py           # file writes that keep the user as owner
+            ├── contracts/          # interfaces shared by both devices (schema, simapi, authdb, routes)
+            ├── simapi/             # simulator as a library: registry, JSON-RPC server, client
+            ├── runtime/            # what the API does to the running network
             └── miniedit            # custom_edit.py compiled (Nuitka)
 ```
 
