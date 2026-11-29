@@ -30,9 +30,17 @@ $APT install -y python3-tk python3-pil python3-pil.imagetk xterm \
     iperf3 tcpdump hostapd wpasupplicant freeradius dnsmasq-base \
     busybox-static python3-sklearn python3-joblib
 
-# The demos start their own FreeRADIUS inside the simulation; the system
-# service is not needed and would hold UDP 1812 on the host.
-sudo systemctl disable --now freeradius 2>/dev/null || true
+# DHCP servers a topology can choose (pre-simulation DHCP; Mininet cannot use
+# a router's built-in DHCP): dnsmasq (default, dnsmasq-base above), BusyBox
+# udhcpd (busybox-static above), Kea and ISC dhcpd.
+$APT install -y kea-dhcp4-server isc-dhcp-server
+
+# The demos start their own FreeRADIUS and DHCP servers inside the
+# simulation; the system services are not needed and would hold UDP 1812 / 67
+# on the host.
+for svc in freeradius kea-dhcp4-server isc-dhcp-server; do
+    sudo systemctl disable --now "$svc" 2>/dev/null || true
+done
 
 # Mininet's Controller class runs a program called "controller".
 if [ ! -e /usr/bin/controller ]; then
