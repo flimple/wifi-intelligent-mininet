@@ -21,7 +21,7 @@ outside modules list simulations and control them (routines, positions, clock,
 refresh, force connect, IP lists, stats, every measurement, heatmaps, channel
 and band). Everything the editor (D2) writes in the new topology sections is
 applied at run time: VLANs, firewalls, four DHCP servers, WPA2/WPA3 personal
-and enterprise with run-time auth-database decisions, 802.11k/v/r, preplanned
+and enterprise with run-time auth-database decisions, preplanned
 commands, routines, the day/night clock. The repository has the clean
 `manual-test` structure with data kept local.
 
@@ -46,7 +46,7 @@ finished when its acceptance passes and it is committed and pushed.
 | 4 | Measurements: `get_measures` for every kind in `MEASURE_KINDS`, exact dict formats of the contract | `python3 -m unittest tests.test_runtime_measures` → OK; live: every kind returns its format for one device of each type | todo |
 | 5 | Routines + clock: playback engine (`start`, `after`, `loop`, `clock`, `manual`), `stop_routine(None)` stops all, `take_control`, `create_routine` (uses `routes.plan_path`; straight-line stub until D2's module lands), day/night clock (viewer display, `get_clock`, `set_clock` stops traffic + routines, clock-bound routines restart); viewer: clicking a station draws its planned path | `python3 -m unittest tests.test_runtime_routines` → OK; live: a looped routine moves a station and stop_routine stops it | todo |
 | 6 | Network config at run time: VLANs (named, SSID → VLAN, per-SSID radios, trunk/access ports), firewalls (rules, default policy, banned/allowed), DHCP (dnsmasq, udhcpd, kea, isc-dhcpd inside the router/host namespace), preplanned commands | `python3 -m unittest tests.test_runtime_config` → OK; live: a two-VLAN topology gets leases from each of the four servers | todo |
-| 7 | Security + roaming: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials; 802.11k/v/r per SSID, DHCP lease kept across roams | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused; FT roam keeps the IP | todo |
+| 7 | Security: WPA2-PSK, WPA3-SAE, WPA2/WPA3-Enterprise via hostapd internal EAP (default) or FreeRADIUS; `authdb.py` (contract) with run-time `decide()` → allow + VLAN; station credentials | `python3 -m unittest tests.test_authdb` → OK; live: a level-3 account lands in VLAN staff, a level-1 one is refused | todo |
 | 8 | Heatmaps: `heatmap_load` (dict, JSON, CSV, path), 2D gradient cloud and 3D spheres in the viewer as a static layer, `heatmap_enable` toggle (hidden = not drawn) | `python3 -m unittest tests.test_viewer` → OK; screenshot of a loaded heatmap | todo |
 | 9 | Live verification of tasks 1-8 on Mininet-WiFi, rebuild `mininet-launcher`, docs for the API (`docs/` request to merger = self) | `sudo python3 tests/live_network_smoke.py` → PASS; API demo script runs end to end | todo |
 
