@@ -4493,12 +4493,14 @@ class Editor(object):
             if nid and self.link_kind.get() == 'wired' and \
                     self.ed_ask_ports():
                 n = self.nodes[nid]
+                self.longpress.cancel()     # the release goes to the dialog
                 pa = pick_port(self, nid, 'Cable from %s: which port?'
                                % n['name'])
                 if pa is None:
                     return
                 self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y),
                              'sticky': True, 'port': pa}
+                self.follow_cable()
                 self.msg = ('%s %s: now click the device at the other end '
                             '(Esc cancels).' % (n['name'], port_label(
                                 n['name'], *pa)))
@@ -4767,6 +4769,26 @@ class Editor(object):
             if self.inspector:
                 self.inspector.refresh()
         self.redraw()
+
+    def follow_cable(self):
+        """While a cable waits for its second end, draw it to the pointer.
+        Read the pointer itself: after the port dialog (which held the
+        mouse) some X11 / XWayland setups send the map no motion events
+        until it is clicked, and the cable stayed behind."""
+        d = self.drag
+        if not (d and d.get('sticky')):
+            return
+        try:
+            px, py = self.canvas.winfo_pointerxy()
+            x = px - self.canvas.winfo_rootx()
+            y = py - self.canvas.winfo_rooty()
+            if (x, y) != tuple(d['to']):
+                d['to'] = (x, y)
+                self.hover = self.node_at(x, y)
+                self.redraw()
+        except Exception:
+            pass
+        self.root.after(33, self.follow_cable)
 
     def ed_ask_ports(self):
         return bool(getattr(self, 'v_ask_ports', None) and
