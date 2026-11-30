@@ -595,6 +595,14 @@ def parse_pos(pos):
     return vals[:3]
 
 
+def node_icon(n):
+    """Icon of an editor node: a host with the Internet role is a cloud."""
+    if n['kind'] == 'host' and ((n['p'].get('_x') or {}).get('role')
+                                == 'cloud'):
+        return 'cloud'
+    return n['kind']
+
+
 def band_of_channel(ch):
     try:
         return '2.4' if int(ch) <= 14 else '5'
@@ -1644,6 +1652,10 @@ def build_network(nd, validate=None):
                              'Creating devices: %s (%d of %d)'
                              % (name, i + 1, len(specs)))
             nodes[name] = getattr(net, ADD_CALL[kind])(name, **params)
+        for e in nd.get('hosts') or []:          # the Internet: cloud icon
+            if (e.get('x') or {}).get('role') == 'cloud' and \
+                    e['name'] in nodes:
+                nodes[e['name']].wim_icon = 'cloud'
         prop = dict(nw.get('propagation') or {})
         if prop.get('model'):
             net.setPropagationModel(**prop)
@@ -2938,11 +2950,37 @@ class Editor(object):
                       command=lambda: self.save_node_preset(n))
         m.add_command(label='Duplicate', command=lambda: self.duplicate_node(
             n))
+        if n['kind'] == 'host':
+            cloud = node_icon(n) == 'cloud'
+            m.add_command(label='Show as a normal host' if cloud else
+                          'Make it the Internet (cloud)',
+                          command=lambda: self.set_cloud(n, not cloud))
         m.add_command(label='Unlock' if n.get('locked') else 'Lock',
                       command=lambda: (self.select(('node', nid)),
                                        self.toggle_lock()))
         m.add_command(label='Delete', command=lambda: (
             self.select(('node', nid)), self.delete_selection()))
+
+    def set_cloud(self, n, on):
+        """A host as the Internet: cloud icon in the editor and the viewer,
+        the outside of NAT / PAT (Network settings > NAT). Give it a
+        public-looking address (documentation ranges such as 203.0.113.10/24
+        never reach the real Internet)."""
+        self.push_undo()
+        x = n['p'].setdefault('_x', {})
+        if on:
+            x['role'] = 'cloud'
+            if not n['p'].get('ip'):
+                n['p']['ip'] = '203.0.113.10/24'
+        else:
+            x.pop('role', None)
+            if not x:
+                n['p'].pop('_x', None)
+        self.changed()
+        self.redraw()
+        self.say('%s %s.' % (n['name'], 'is the Internet now (cloud, fake '
+                             'public address %s)' % n['p'].get('ip')
+                             if on else 'is a normal host again'))
 
     def remove_link(self, lid):
         if lid in self.links:
@@ -5513,7 +5551,8 @@ class Editor(object):
         if selected:
             cv.create_oval(x - 19, y - 19, x + 19, y + 19, fill='',
                            outline=C['select'], dash=(2, 3))
-        draw_icon(cv, n['kind'], x, y, ow=C['select'] if hl else C['outline'])
+        draw_icon(cv, node_icon(n), x, y,
+                  ow=C['select'] if hl else C['outline'])
         if n['kind'] == 'ap' and self.v_clients.get():
             cnt = len(getattr(self, '_assoc', {}).get(nid, []))
             bx, by = x + 15, y - 13
@@ -8226,6 +8265,9 @@ VLAN_FIELDS = [
     UF('dhcp', 'DHCP server (name)', 'str', '', hint='blank = static'),
     UF('ssids', 'SSIDs', 'list', []),
     UF('isolated', 'Isolate clients', 'bool', False),
+    UF('dmz', 'DMZ (public servers)', 'bool', False,
+       hint='servers here may not open connections to the other VLANs; the '
+            'Internet reaches them only through NAT port forwards'),
 ]
 DHCP_FIELDS = [
     UF('name', 'Name', 'str', 'dhcp1'),
@@ -8287,6 +8329,10 @@ CRED_FIELDS = [
     UF('auto', 'Auto-connect to what is in range', 'bool', True,
        hint='when not connected: the strongest SSID in range whose '
             'security the credentials fit, or an open one'),
+    UF('manual', 'Connect only when told', 'bool', False,
+       hint='on: the station never joins, roams or reconnects by itself; '
+            'it joins when you use Connect / Associate with in the 3D '
+            'viewer or force_connect() in the simulator API'),
 ]
 CMD_FIELDS = [
     UF('when', 'When', 'choice', 'start', ('start', 'after_build')),
@@ -8335,7 +8381,36 @@ RULE_FIELDS = [
     UF('allow', 'Allow', 'bool', True),
 ]
 
-SECTION_FIELDS = {'vlans': VLAN_FIELDS, 'dhcp': DHCP_FIELDS,
+NAT_FORWARD_FIELDS = [
+    UF('proto', 'Protocol', 'choice', 'tcp', ('tcp', 'udp')),
+    UF('port', 'Public port(s)', 'str', '80', hint='80, or 8000-8010'),
+    UF('to', 'Inside server (node or IP)', 'str', '',
+       hint='usually a server in a DMZ VLAN'),
+    UF('to_port', 'Inside port', 'str', '', hint='blank = the same port'),
+    UF('comment', 'Comment', 'str', ''),
+]
+NAT_FIELDS = [
+    UF('name', 'Name', 'str', 'nat1'),
+    UF('router', 'Router (host)', 'str', '',
+       hint='the host with the link to the Internet (cloud)'),
+    UF('mode', 'Mode', 'choice', 'pat', ('pat', 'static', 'dynamic'),
+       hint='pat: everyone shares one public address (overload); static: '
+            '1 inside = 1 public; dynamic: inside takes a free address '
+            'from the pool'),
+    UF('inside', 'Inside networks', 'list', [],
+       hint='CIDRs, vlan:<name> or node names; blank = every VLAN the '
+            'router routes'),
+    UF('outside', 'Outside interface', 'str', '',
+       hint='blank = the router link to the Internet (cloud) host'),
+    UF('public_ip', 'Public address (pat)', 'str', '',
+       hint='blank = the outside interface address'),
+    UF('pool', 'Public pool (dynamic)', 'list', [],
+       hint='addresses or ranges: 198.51.100.10-198.51.100.20'),
+    UF('static', 'Static map (inside = public)', 'map', {}),
+    UF('forwards', 'Port forwards (PAT / DMZ)', 'table', [],
+       sub=NAT_FORWARD_FIELDS),
+]
+SECTION_FIELDS = {'vlans': VLAN_FIELDS, 'dhcp': DHCP_FIELDS, 'nat': NAT_FIELDS,
                   'firewalls': FIREWALL_FIELDS, 'auth': AUTH_FIELDS,
                   'routines': ROUTINE_FIELDS}
 
@@ -8574,7 +8649,8 @@ def _check(v, typ, where, out):
 NODE_X_TYPES = {'ssids': typing.List[Ssid],
                 'credentials': StationCredentials,
                 'commands': DeviceCommands,
-                'firewall': Firewall}
+                'firewall': Firewall,
+                'role': typing.Literal['cloud']}
 
 
 def _all_nodes(nd):
@@ -8984,6 +9060,31 @@ def _dhcp_record_problems(r):
     return out
 
 
+def _nat_record_problems(r):
+    out = []
+    if not r.get('router'):
+        out.append('Router: the host with the link to the Internet.')
+    mode = r.get('mode') or 'pat'
+    if mode == 'dynamic' and not r.get('pool'):
+        out.append('Public pool: needed in dynamic mode.')
+    if mode == 'static' and not r.get('static'):
+        out.append('Static map: needed in static mode (inside = public).')
+    for ip in [r.get('public_ip')] + list((r.get('static') or {}).values()):
+        if ip:
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                out.append('%s is not an IP address.' % ip)
+    for f in r.get('forwards') or []:
+        if not f.get('to'):
+            out.append('Port forward %s/%s: set the inside server.'
+                       % (f.get('proto', 'tcp'), f.get('port', '')))
+        for p in (f.get('port'), f.get('to_port')):
+            if p and not re.fullmatch(r'\d{1,5}(-\d{1,5})?', str(p)):
+                out.append('Port %s: a number or a range (8000-8010).' % p)
+    return out
+
+
 def _account_record_problems(r):
     out = []
     if not (r.get('identity') or '').strip():
@@ -9008,6 +9109,7 @@ def record_problems(fields, rec):
     for fl, fn in ((SSID_FIELDS, _ssid_record_problems),
                    (VLAN_FIELDS, _vlan_record_problems),
                    (DHCP_FIELDS, _dhcp_record_problems),
+                   (NAT_FIELDS, _nat_record_problems),
                    (CRED_FIELDS, _cred_record_problems),
                    (ACCOUNT_FIELDS, _account_record_problems)):
         if fields is fl:
@@ -9258,6 +9360,8 @@ class NetworkSettings(object):
              ['node', 'default', 'rules', 'banned'])
         page('Auth services', 'auth', AUTH_FIELDS,
              ['name', 'kind', 'node', 'database'])
+        page('NAT / PAT', 'nat', NAT_FIELDS,
+             ['name', 'router', 'mode', 'inside', 'forwards'])
         self.routines = page(
             'Routines', 'routines', ROUTINE_FIELDS,
             ['name', 'station', 'play', 'waypoints'],
