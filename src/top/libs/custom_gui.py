@@ -8840,7 +8840,16 @@ def _gear(cv, x, y, r, col, teeth=8):
 # ------------------------------------------- what a host is used for ----
 SERVICE_NAMES = {'router': 'router', 'nat': 'NAT / PAT', 'firewall':
                  'firewall', 'dhcp': 'DHCP server', 'radius':
-                 'RADIUS server', 'dmz': 'DMZ server', 'cloud': 'Internet'}
+                 'RADIUS server', 'dmz': 'DMZ server', 'server': 'server',
+                 'cloud': 'Internet'}
+# mini badges under the mixed-services icon: letter, colour
+SERVICE_DOTS = {'router': ('R', '#0ea5e9'), 'firewall': ('F', '#dc2626'),
+                'dhcp': ('D', '#16a34a'), 'nat': ('N', '#7c3aed'),
+                'dmz': ('Z', '#ea580c'), 'radius': ('A', '#ca8a04'),
+                'server': ('S', '#64748b')}
+_PRIVATE = [ipaddress.ip_network(n) for n in
+            ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
+             '127.0.0.0/8', '169.254.0.0/16', '100.64.0.0/10')]
 
 
 def host_services(nd):
@@ -8854,9 +8863,21 @@ def host_services(nd):
     def add(name, svc):
         if name in out and svc not in out[name]:
             out[name].append(svc)
+    routers = set(v.get('router') for v in nd.get('vlans') or []) | set(
+        n.get('router') for n in nd.get('nat') or [])
     for h in hosts.values():
         if (h.get('x') or {}).get('role') == 'cloud':
             add(h['name'], 'cloud')
+            continue
+        # a host with a public-looking address that is no router: the
+        # Internet side (a WAN host such as 192.0.2.2)
+        ip = str((h.get('params') or {}).get('ip') or '').split('/')[0]
+        try:
+            if ip and h['name'] not in routers and not any(
+                    ipaddress.ip_address(ip) in n for n in _PRIVATE):
+                add(h['name'], 'cloud')
+        except ValueError:
+            pass
         if (h.get('x') or {}).get('firewall'):
             add(h['name'], 'firewall')
     for v in nd.get('vlans') or []:
@@ -8867,6 +8888,9 @@ def host_services(nd):
             add(f.get('to'), 'dmz')
     for f in nd.get('firewalls') or []:
         add(f.get('node'), 'firewall')
+        for r in f.get('rules') or []:          # allowed to: a server
+            if (r.get('action') or 'accept') == 'accept':
+                add(r.get('dst'), 'server')
     for d in nd.get('dhcp') or []:
         add(d.get('node'), 'dhcp')
     for a in nd.get('auth') or []:
@@ -8894,9 +8918,11 @@ def service_icon(services):
     its icon, several -> mixed, none -> None (the plain host)."""
     if 'cloud' in services:
         return 'cloud'
+    if len(services) > 1 and 'server' in services:
+        services = [s for s in services if s != 'server']   # it serves
     if len(services) == 1:
         return 'svc_' + services[0]
-    return 'svc_mixed' if services else None
+    return 'svc_mixed:' + ','.join(services) if services else None
 
 
 def service_icons(nd):
@@ -8992,7 +9018,7 @@ def draw_service_icon(cv, kind, x, y, ow, k, lw):
         cv.create_line(x + 8 * k, y + 2 * k, x - 8 * k, y + 2 * k,
                        fill='#ffffff', width=max(1.2, 1.5 * k), arrow='last',
                        arrowshape=a)
-    elif kind == 'svc_mixed':                            # rack, many lights
+    elif kind.startswith('svc_mixed'):                   # rack, many lights
         col = '#475569'
         cv.create_rectangle(x - 10 * k, y - 13 * k, x + 10 * k, y + 7 * k,
                             fill=col, outline=ow, width=lw)
@@ -9003,10 +9029,22 @@ def draw_service_icon(cv, kind, x, y, ow, k, lw):
                                 fill=_shade(col, -0.3), outline='')
             cv.create_oval(x + 4.5 * k, yy + 0.7 * k, x + 6.5 * k,
                            yy + 2.7 * k, fill=led, outline='')
+        svcs = [s for s in kind.partition(':')[2].split(',') if s]
+        r = 4.2 * k                                     # one dot each
+        x0 = x - (len(svcs) - 1) * (r * 2.3) / 2
+        for i, s in enumerate(svcs):
+            letter, c = SERVICE_DOTS.get(s, ('?', '#64748b'))
+            cx, cy = x0 + i * r * 2.3, y + 11 * k
+            cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=c,
+                           outline='#ffffff', width=max(1.0, 0.8 * k))
+            cv.create_text(cx, cy, text=letter, fill='#ffffff',
+                           font=('TkDefaultFont', max(5, int(4.6 * k)),
+                                 'bold'))
     else:                                                # server + emblem
         col, emb = {'svc_dhcp': ('#16a34a', '#15803d'),
                     'svc_radius': ('#ca8a04', '#a16207'),
-                    'svc_dmz': ('#ea580c', '#c2410c')}.get(
+                    'svc_dmz': ('#ea580c', '#c2410c'),
+                    'svc_server': ('#64748b', '#334155')}.get(
                         kind, ('#64748b', '#475569'))
         ex, ey = _server(cv, x, y, k, col, ow, lw)
         _emblem(cv, ex, ey, k, emb)
@@ -9022,6 +9060,10 @@ def draw_service_icon(cv, kind, x, y, ow, k, lw):
                            ey - 0.5 * k, fill=w, width=max(1.0, k))
             cv.create_line(ex + 3 * k, ey - 0.5 * k, ex + 3 * k, ey + 2 * k,
                            fill=w, width=max(1.0, k))
+        elif kind == 'svc_server':                       # stacked lines
+            for dy in (-2.5, 0, 2.5):
+                cv.create_line(ex - 3 * k, ey + dy * k, ex + 3 * k,
+                               ey + dy * k, fill=w, width=max(1.0, k))
         elif kind == 'svc_dmz':                          # shield
             cv.create_polygon(ex - 3.5 * k, ey - 3.5 * k, ex + 3.5 * k,
                               ey - 3.5 * k, ex + 3.5 * k, ey, ex,
