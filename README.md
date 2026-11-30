@@ -282,6 +282,25 @@ The status line shows the simulation's **id and key** for the simulator API.
   sim.devices(); sim.set_position(station='sta1', x=20, y=15)
   ```
 
+* **Connected add-ons** (a script with its own panel in the simulation):
+
+  ```bash
+  python3 src/wifi/intelligent_wifi.py [<id> <key>]   # asks for them if left out
+  ```
+
+  The viewer asks you to **Allow** or **Deny** the add-on. Allowed, it gets a panel with a button per function (its own colours and icons), an activity log and **Disconnect**; closing the panel or Ctrl+C in the script ends it. While connected it may read and change every device. *Intelligent Wi-Fi* optimizes connections (signal and load, with hysteresis), balances load, reconnects lost stations, fixes overlapping channels, runs as an auto-pilot and reports the network. Write your own with `custom_gui.Addon`:
+
+  ```python
+  addon = Addon(sim_id, key, 'My add-on', 'What it does', icon='wifi')
+
+  @addon.function('Do it', color='#16a34a', icon='bolt')   # or {'path': ...} / {'data': base64}
+  def do_it(sim, addon):
+      addon.log('working...')
+      return 'done'                                          # shown on the panel
+
+  addon.run()
+  ```
+
 * **AI**:
   * `python3 src/ai/planner.py report <topology.json>`: signal model, heatmaps, a better AP layout, a channel plan.
   * `python3 src/ai/main.py src/top/data/results/<measurements>.csv`: trains the poor-service classifier on measured data.
