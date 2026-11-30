@@ -734,6 +734,27 @@ LINK_X_KEYS = ('vlan',)
 # "device", "kind", "time" (sim clock), "wall_time" (epoch) and "values".
 
 REGISTRY_DIR = '/tmp/wifi-intelligent-mininet/simulations'   # world-readable dir, files 0644
+# start-up stage of the simulation being built: the launcher's progress bar
+# reads it, whether the simulation runs hidden or in a terminal
+STARTUP_FILE = '/tmp/wifi-intelligent-mininet/startup.json'
+
+
+def startup_progress(fraction, text, state='starting'):
+    """Record how far the start-up is (0..1) and what it is doing; state is
+    starting, ready or failed. Never fails the simulation."""
+    try:
+        d = os.path.dirname(STARTUP_FILE)
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o755)
+        tmp = '%s.%d' % (STARTUP_FILE, os.getpid())
+        with open(tmp, 'w') as fh:
+            json.dump({'pid': os.getpid(), 'time': time.time(),
+                       'fraction': max(0.0, min(1.0, float(fraction))),
+                       'text': text, 'state': state}, fh)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STARTUP_FILE)
+    except (OSError, TypeError, ValueError):
+        pass
 DEFAULT_PORT_RANGE = (47800, 47899)
 
 # JSON-RPC error codes
@@ -1334,7 +1355,11 @@ class Validator:
         except Exception:                  # a network without APs (tests)
             all_aps = set()
         start = time.monotonic()
+        total = len(waiting)
         while waiting and time.monotonic() - start < limit:
+            startup_progress(0.84 + 0.1 * (total - len(waiting)) / max(total, 1),
+                             'Waiting for Wi-Fi and DHCP: %d of %d stations '
+                             'ready' % (total - len(waiting), total))
             try:
                 enforce_range(self.net)
             except Exception:
@@ -1436,9 +1461,18 @@ class Validator:
         ap_by_bssid = {}
         for ap in self.data.get('accessPoints', []):
             name = ap['name']
-            for radio in getattr(nodes.get(name), 'wintfs', {}).values():
+            radios = list(getattr(nodes.get(name), 'wintfs', {}).values())
+            for radio in radios:
                 mac = getattr(radio, 'mac', None)
                 if isinstance(mac, str):
+                    ap_by_bssid[mac.lower()] = name
+            # the AP's 2nd, 3rd... SSID answers from its own BSSID
+            base = getattr(radios[0], 'mac', None) if radios else None
+            for k, s in enumerate(((ap.get('x') or {}).get('ssids') or [])[1:],
+                                  1):
+                mac = s.get('bssid') or (bss_mac(base, k)
+                                         if isinstance(base, str) else None)
+                if mac:
                     ap_by_bssid[mac.lower()] = name
         disconnected = set()
         links = self.data.get('links', [])
@@ -1555,6 +1589,7 @@ class Validator:
 
 
 def validate_network(net, data, enabled=None, emit=print):
+    startup_progress(0.84, 'Checking the network (startup validation)')
     options = parse_options(data, enabled)
     if not options['enabled']:
         emit('[SKIP] connectivity: startup validation disabled')
@@ -2267,8 +2302,9 @@ class NetOps(object):
         self.check_idle([sta, apn])
         self.forced_off.discard(sta.name)
         if self._wpa_socket(intf):
-            self._pexec(sta, ['wpa_cli', '-i', intf.name, 'reconnect'])
-        if self._assoc_intf(intf) is not ap_intf:
+            # wpa_supplicant joins (an iw connect cannot do WPA / EAP)
+            wpa_rejoin(sta, intf, target=apn)
+        elif self._assoc_intf(intf) is not ap_intf:
             sta.setAssociation(apn, intf=intf.name)
         mac = str(getattr(ap_intf, 'mac', '') or '').lower()
         ok = False
@@ -4290,6 +4326,72 @@ def bss_mac(base, i):
     return ':'.join('%02x' % x for x in b)
 
 
+_EXTRA_BSS = {}           # AP name -> [bssid override or None] per extra SSID
+
+
+def install_wmediumd_bss(nd):
+    """Give wmediumd every AP's extra SSIDs when it starts.
+
+    wmediumd forwards frames only between the addresses in its start-up
+    configuration: the radios Mininet-WiFi created. The 2nd, 3rd... SSID of
+    an AP sends from its own BSSID (bss_mac), so its beacons were dropped
+    and only the first SSID of each AP could be heard. Adding them at run
+    time (w_server.send_add) crashed wmediumd. Instead Mininet-WiFi's call
+    that starts wmediumd is wrapped once: each AP's extra BSSIDs are added
+    with the AP's position and power, and to the AP's wmIfaces so they
+    follow the AP when it moves (Node.set_pos_wmediumd)."""
+    _EXTRA_BSS.clear()
+    for e in nd.get('accessPoints') or []:
+        ssids = (e.get('x') or {}).get('ssids') or []
+        if len(ssids) > 1:
+            _EXTRA_BSS[e['name']] = [s.get('bssid') for s in ssids[1:]]
+    try:
+        import mn_wifi.link as mlink
+        from mn_wifi.wmediumdConnector import (
+            WmediumdIntfRef, w_pos, w_txpower)
+    except ImportError:
+        return                        # no Mininet-WiFi (tests, editor only)
+    original = mlink.WStarter
+    if getattr(original, 'wim_bss', False):
+        return
+
+    def WStarter(**kw):
+        refs = kw.get('intfrefs') or []
+        pos = kw.get('pos') or []
+        txp = kw.get('txpowers') or []
+        aps = kw.get('isnodeaps') or []
+        aligned = len(pos) == len(refs) == len(txp)   # interference mode
+        seen = set()
+        for i, ref in enumerate(list(refs)):
+            name = ref.get_station_name()
+            if name not in _EXTRA_BSS or name in seen:
+                continue
+            seen.add(name)                # the AP's first radio only
+            node = getattr(ref, '_DynamicIntfRef__sta', None)
+            base, intf = ref.get_mac(), ref.get_intf_name()
+            if not base:
+                continue
+            for k, override in enumerate(_EXTRA_BSS[name], 1):
+                new = WmediumdIntfRef(name, '%s-%d' % (intf, k),
+                                      override or bss_mac(base, k))
+                if node is not None:              # for enforce_range
+                    node.wim_extra_bss = getattr(node, 'wim_extra_bss',
+                                                 []) + [new.get_mac()]
+                refs.append(new)
+                aps.append(1)
+                wm = getattr(node, 'wmIfaces', None)
+                if wm is not None:
+                    wm.append(new)
+                n = wm.index(new) if wm is not None else k
+                if aligned:
+                    x, y, z = pos[i].sta_pos
+                    pos.append(w_pos(new, [float(x) + n, y, z]))
+                    txp.append(w_txpower(new, txp[i].sta_txpower))
+        return original(**kw)
+    WStarter.wim_bss = True
+    mlink.WStarter = WStarter
+
+
 def hostapd_conf(base_lines, intf, ssids, sec_of, base_mac=None):
     """The AP's hostapd file with its SSIDs. base_lines: Mininet-WiFi's
     file (radio settings kept, SSID and security lines replaced)."""
@@ -4895,7 +4997,15 @@ class NetConfig(object):
         steps = (self.apply_security, self.apply_ports, self.apply_routers,
                  self.apply_dhcp, self.apply_firewalls, self.apply_stations,
                  self.apply_commands)
-        for step in steps:
+        what = {'apply_security': 'Wi-Fi security and SSIDs (hostapd)',
+                'apply_ports': 'switch ports and VLANs',
+                'apply_routers': 'routers', 'apply_dhcp': 'DHCP servers',
+                'apply_firewalls': 'firewalls',
+                'apply_stations': 'stations joining Wi-Fi',
+                'apply_commands': 'preplanned commands'}
+        for i, step in enumerate(steps):
+            startup_progress(0.62 + 0.2 * i / len(steps), 'Network settings: '
+                             + what.get(step.__name__, step.__name__))
             try:
                 step()
             except Exception as e:     # one broken section never kills the sim
@@ -4996,10 +5106,6 @@ class NetConfig(object):
             self.hostapd[e['name']] = (conf, ssids, intf.name)
             self._restart_hostapd(ap, conf, intf.name,
                                   bss_names(intf.name, ssids)[1:])
-            self._wmediumd_bss(ap, intf, [
-                (name, rec.get('bssid') or bss_mac(mac, i))
-                for i, (name, rec) in enumerate(zip(
-                    bss_names(intf.name, ssids), ssids)) if i and mac])
             intf.ssid = ssids[0]['ssid']
             for name, rec in zip(bss_names(intf.name, ssids), ssids):
                 v = vlans.get(rec.get('vlan'))
@@ -5012,43 +5118,6 @@ class NetConfig(object):
             self.say('%s: %s' % (e['name'], ', '.join(
                 '%s (%s)' % (s['ssid'], s.get('security', 'open'))
                 for s in ssids)))
-
-    def _wmediumd_bss(self, ap, intf, bsses):
-        """wmediumd forwards frames only between the addresses it knows:
-        the radios Mininet-WiFi created. An AP's extra SSIDs send from their
-        own BSSIDs, so without this their beacons were dropped and only the
-        first SSID of each AP could be seen. Register each BSSID at the
-        AP's position, power and gain (no-op without wmediumd)."""
-        if not bsses:
-            return
-        try:
-            from mn_wifi.wmediumdConnector import (
-                w_server, w_pos, w_txpower, w_gain, WmediumdIntfRef)
-        except ImportError:
-            return
-        if not w_server.connected:
-            return
-        done = getattr(self, '_wm_bss', set())
-        self._wm_bss = done
-        pos = [float(c) for c in (getattr(ap, 'position', None) or
-                                  (0, 0, 0))][:3]
-        for name, bssid in bsses:
-            ref = WmediumdIntfRef(ap.name, name, bssid)
-            try:
-                if bssid not in done:
-                    code = w_server.send_add(bssid)[0]
-                    if code not in (0, 2):        # success, already known
-                        raise RuntimeError('wmediumd code %s' % code)
-                    done.add(bssid)
-                w_server.update_pos(w_pos(ref, pos))
-                w_server.update_txpower(w_txpower(
-                    ref, int(getattr(intf, 'txpower', 14) or 14)))
-                w_server.update_gain(w_gain(
-                    ref, int(getattr(intf, 'antennaGain', 5) or 5)))
-            except Exception as err:
-                self.problem('%s: wmediumd does not know SSID interface %s '
-                             '(%s): stations will not see that SSID'
-                             % (ap.name, name, err))
 
     def _hostapd_pids(self, conf, intf=None):
         """hostapd processes on this file, and (intf given) leftovers of
@@ -5689,6 +5758,10 @@ class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps):
         """Move a device now. A wireless node walking into a wall stops just
         before it; returns where it actually is."""
         node, kind = self.node(station)
+        if any(e.get('name') == node.name and e.get('locked')
+               for key in _KIND_OF_LIST for e in self.data.get(key) or []):
+            raise ValueError('%s is locked in the editor: unlock it there '
+                             'to move it' % node.name)
         goal = (float(x), float(y), float(z))
         wireless = bool(getattr(node, 'wintfs', None))
         if wireless:
@@ -6237,6 +6310,7 @@ def serve(net, gui=None, data=None, topology='', name=None, directory=None,
           quiet=False):
     """Start the API of a running simulation; returns the SimServer.
     The id and key are printed and shown in the viewer (gui)."""
+    startup_progress(0.96, 'Opening the simulator API and the 3D viewer')
     runtime = Runtime(net, gui=gui, data=data)
     if not name:
         base = os.path.splitext(os.path.basename(str(topology or '')))[0]
@@ -10351,6 +10425,33 @@ def _wpa_cli(node, intf, *args, timeout=2):
                         intf] + list(args), timeout, node)
 
 
+def ap_bssids(ap):
+    """Every BSSID an AP answers from: its radios and its extra SSIDs."""
+    out = [str(i.mac).lower() for i in getattr(ap, 'wintfs', {}).values()
+           if isinstance(getattr(i, 'mac', None), str)]
+    return out + [m.lower() for m in getattr(ap, 'wim_extra_bss', [])]
+
+
+def wpa_rejoin(sta, intf, target=None, timeout=2):
+    """Make wpa_supplicant try again now. After failed attempts it waits
+    longer and longer between scans and can switch a network off for a
+    while, so a station brought back into range sat there disconnected.
+    target: an AP to allow again (its BSSIDs leave the ignore list)."""
+    if target is not None:
+        keep = set(getattr(intf, 'wim_ignored', None) or ()) - set(
+            ap_bssids(target))
+        out = _wpa_cli(sta, intf.name, 'bssid_ignore', 'clear')
+        cmd = 'blacklist' if 'UNKNOWN' in out.upper() else 'bssid_ignore'
+        if cmd == 'blacklist':
+            _wpa_cli(sta, intf.name, cmd, 'clear')
+        for mac in sorted(keep):
+            _wpa_cli(sta, intf.name, cmd, mac)
+        intf.wim_ignored = keep
+    _wpa_cli(sta, intf.name, 'enable_network', 'all')
+    _wpa_cli(sta, intf.name, 'reconnect')
+    _wpa_cli(sta, intf.name, 'scan')
+
+
 def enforce_range(net, timeout=2):
     """No connection beyond the drawn range. With small ranges even the
     lowest transmit power (1 dBm) carries further in the simulated air than
@@ -10362,14 +10463,19 @@ def enforce_range(net, timeout=2):
     aps = []
     for ap in getattr(net, 'aps', None) or []:
         pos = getattr(ap, 'position', None)
+        rng0 = 0
         for i in getattr(ap, 'wintfs', {}).values():
             mac = getattr(i, 'mac', None)
             try:
                 rng = float(getattr(i, 'range', 0) or 0)
             except (TypeError, ValueError):
                 rng = 0
+            rng0 = rng0 or rng
             if isinstance(mac, str) and pos and rng:
                 aps.append((mac.lower(), pos, rng))
+        for mac in getattr(ap, 'wim_extra_bss', []):   # its other SSIDs
+            if pos and rng0:
+                aps.append((mac.lower(), pos, rng0))
     changed = 0
     for sta in list(getattr(net, 'stations', None) or []) + list(
             getattr(net, 'cars', None) or []):
@@ -10388,9 +10494,11 @@ def enforce_range(net, timeout=2):
                     ['iw', 'dev', intf.name, 'link'], timeout, sta))
             except Exception:
                 bssid = None
-            if far == getattr(intf, 'wim_ignored', None) and \
-                    bssid not in far:
+            before = getattr(intf, 'wim_ignored', None)
+            if far == before and bssid not in far:
                 continue
+            # an AP came back in range of a station that is not connected
+            back = before is not None and bool(before - far) and not bssid
             try:
                 out = _wpa_cli(sta, intf.name, 'bssid_ignore', 'clear')
                 cmd = 'bssid_ignore'
@@ -10402,6 +10510,9 @@ def enforce_range(net, timeout=2):
                 if bssid in far:                    # connected out of range
                     _wpa_cli(sta, intf.name, 'disconnect')
                     _wpa_cli(sta, intf.name, 'reconnect')
+                intf.wim_ignored = far
+                if back:
+                    wpa_rejoin(sta, intf, timeout=timeout)
             except Exception:
                 continue
             intf.wim_ignored = far
@@ -10936,6 +11047,7 @@ class WifiGUI(object):
         self._proc.start()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+        startup_progress(1, 'Ready', state='ready')
         return self
 
     def _data(self):
@@ -11047,6 +11159,33 @@ class WifiGUI(object):
             intf = list(node.wintfs.values())[0]
         except Exception:
             return self._notice('%s has no wireless interface' % sta)
+        if os.path.exists('/var/run/wpa_supplicant/%s' % intf.name):
+            # wpa_supplicant joins (an iw connect cannot do WPA / EAP);
+            # say what really happened once it has had time
+            try:
+                wpa_rejoin(node, intf, target=apn)
+            except Exception as e:
+                return self._notice('could not ask %s to join %s (%s)'
+                                    % (sta, ap, e))
+            self._notice('%s: joining %s...' % (sta, ap))
+            want = set(ap_bssids(apn))
+
+            def check(left=16):
+                try:
+                    got = connected_bssid(run_command(
+                        ['iw', 'dev', intf.name, 'link'], 2, node))
+                except Exception:
+                    got = None
+                if got in want:
+                    self._synced = 0                # badges, link line
+                    return self._notice('%s associated with %s' % (sta, ap))
+                if left:
+                    return threading.Timer(0.5, check, (left - 1,)).start()
+                self._notice('%s did not join %s%s' % (
+                    sta, ap, ' (it joined another AP)' if got else
+                    ' (out of range, or login refused: see the RADIUS log)'))
+            threading.Timer(0.5, check).start()
+            return
         try:
             node.setAssociation(apn, intf=intf.name)
             self._notice('%s associated with %s' % (sta, ap))
@@ -11611,6 +11750,7 @@ class _Window(object):
         self.v_pkts, self.v_rates = V(value=True), V(value=False)
         self.v_locks = V(value=False)
         self.v_links = V(value=True)
+        self.v_wall_names = V(value=True)       # name, material, dB
         self.cli_win, self.live_wins = None, {}
         self.view_applied = False
         self.v_dark = V(value=theme == 'dark')
@@ -11622,6 +11762,7 @@ class _Window(object):
             ('ranges', self.v_ranges), ('outline', self.v_outline),
             ('sphere', self.v_sphere), ('animation', self.v_anim),
             ('labels', self.v_labels), ('walls', self.v_walls),
+            ('wall_names', self.v_wall_names),
             ('pictures', self.v_pics), ('badges', self.v_badges),
             ('links', self.v_links), ('packets', self.v_pkts),
             ('rates', self.v_rates), ('respect_locks', self.v_locks),
@@ -11769,6 +11910,7 @@ class _Window(object):
         labels_row = r1                  # label-mode box added below
         self._check(r1, 'Links', self.v_links)
         self._check(r1, 'Walls', self.v_walls)
+        self._check(r2, 'Wall names', self.v_wall_names)
         self._check(r2, 'Pictures', self.v_pics)
         self._check(r2, 'Animation', self.v_anim)
         g = rb.group(st, 'ACCESS POINTS')
@@ -12431,7 +12573,8 @@ class _Window(object):
         for label, var in (
                 ('ranges', self.v_ranges), ('sphere', self.v_sphere),
                 ('labels', self.v_labels), ('links', self.v_links),
-                ('walls', self.v_walls), ('pictures', self.v_pics),
+                ('walls', self.v_walls), ('wall names', self.v_wall_names),
+                ('pictures', self.v_pics),
                 ('animation', self.v_anim), ('packets', self.v_pkts),
                 ('rates on links', self.v_rates),
                 ('connected devices badge', self.v_badges),
@@ -13286,7 +13429,7 @@ class _Window(object):
         return items
 
     def wall_label(self, w, x, y, col):
-        if self.lod < 3:
+        if self.lod < 3 or not self.v_wall_names.get():
             return
         self.decl.add(
             5, x, y, '%s · %s %s dB%s' % (

@@ -43,6 +43,43 @@ PROFILE = os.path.join(HERE, 'profile')
 INI = os.path.join(PROFILE, 'launcher.ini')
 LOGS = os.path.join(HERE, 'data', 'logs')      # local, never committed
 LOG = os.path.join(LOGS, 'simulation.log')
+# written by the simulation (custom_gui.startup_progress / main.py)
+STARTUP_FILE = '/tmp/wifi-intelligent-mininet/startup.json'
+SIM_PROGRAM = os.path.join(HERE, 'main.py')
+
+
+def other_simulation_running(exclude=()):
+    """True while a simulation of this project runs: a process whose command
+    line runs main.py (started from here, another launcher or a terminal).
+    exclude: process ids to skip."""
+    me = os.getpid()
+    try:
+        pids = [int(p) for p in os.listdir('/proc') if p.isdigit()]
+    except OSError:
+        return False
+    for pid in pids:
+        if pid == me or pid in exclude:
+            continue
+        try:
+            with open('/proc/%d/cmdline' % pid, 'rb') as fh:
+                argv = fh.read().split(b'\0')
+        except OSError:
+            continue
+        # the program itself, not sudo / a terminal that started it
+        if len(argv) > 1 and b'python' in os.path.basename(argv[0]) and \
+                any(os.path.realpath(a.decode(errors='replace')) == SIM_PROGRAM
+                    for a in argv[1:3]):
+            return True
+    return False
+
+
+def read_startup():
+    import json
+    try:
+        with open(STARTUP_FILE) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 # ------------------------------------------------- Ubuntu and Arch ----
 def distro():
@@ -429,6 +466,8 @@ class Launcher(object):
         self.tk = tk
         self.settings = Settings()
         self.sim = None              # hidden simulation (Popen)
+        self.older_sims = []         # earlier ones (several allowed)
+        self.progress = None         # (start time, fraction, text) while starting
         self.child = None            # program started in a terminal
         self.out_win = None
         self.closing = False
@@ -448,6 +487,8 @@ class Launcher(object):
         self.v_hide = tk.BooleanVar(value=self.settings.hide_terminal())
         self.v_pause_nm = tk.BooleanVar(value=self.settings.flag('pause_nm'))
         self.v_clean = tk.BooleanVar(value=self.settings.flag('clean_first'))
+        self.v_multi = tk.BooleanVar(
+            value=self.settings.flag('allow_multiple'))
         root.protocol('WM_DELETE_WINDOW', self.quit)
         root.bind('<Escape>', lambda e: self.quit())
         root.bind('<Key-s>', lambda e: self.simulate())
@@ -508,6 +549,11 @@ class Launcher(object):
                           variable=self.v_clean,
                           command=lambda: self.settings.set(
                               'clean_first', self.v_clean.get()))
+        m.add_checkbutton(label='Allow several simulations at once '
+                                '(device names must differ)',
+                          variable=self.v_multi,
+                          command=lambda: self.settings.set(
+                              'allow_multiple', self.v_multi.get()))
         m.add_separator()
         m.add_command(label='Simulation output...', command=self.show_output)
         m.add_command(label='Stop the simulation', command=self.stop_sim)
@@ -540,6 +586,11 @@ class Launcher(object):
                                justify='left', padx=20, pady=8, wraplength=520,
                                bg=C['bar'], fg=C['text'])
         self.status.pack(fill='x')
+        self.bar = tk.Canvas(self.root, height=6, bg=C['bar'],
+                             highlightthickness=0)
+        if self.progress is not None:
+            self.bar.pack(fill='x')
+            self.draw_progress()
         self.fit_window(center=status is None)
 
     def fit_window(self, center=False):
@@ -732,10 +783,11 @@ class Launcher(object):
         if not os.path.exists(path):
             return self.say('%s not found. Edit the paths at the top of '
                             'launcher.py.' % name, warn=True)
-        if need_root and self.sim_running():
-            return self.say('The simulation is already running. Close its '
-                            'viewer window (or Options > Stop the '
-                            'simulation) first.', warn=True)
+        if need_root and self.running_block():
+            return
+        if need_root and self.sim_running():          # several allowed
+            self.older_sims.append(self.sim)
+            self.sim = None
         cmd, how = plan(path, title, need_root, hidden)
         if cmd is None:
             return self.say(how, warn=True)
@@ -750,6 +802,7 @@ class Launcher(object):
         if need_root:
             self.child = proc
             self.root.after(1000, self.watch_term)
+            self.start_progress()
         note = ''
         if need_root and hidden and not is_root():
             note = '  (in a terminal: start the launcher with sudo to hide it)'
@@ -780,6 +833,7 @@ class Launcher(object):
             return self.say('Could not start %s: %s' % (name, e), warn=True)
         log.close()
         self.sim_name = name
+        self.start_progress()
         self.say('%s is running (hidden terminal). Close the viewer window, '
                  'or type exit in its CLI terminal, to stop it. Output: '
                  'Options > Simulation output.' % name)
@@ -793,6 +847,13 @@ class Launcher(object):
             self.root.after(1000, self.watch_sim)
             return
         self.sim = None
+        if self.progress is not None:          # died while starting
+            self.progress = None
+            try:
+                self.bar.pack_forget()
+                self.fit_window()
+            except Exception:
+                pass
         if code == 0:
             self.say('%s finished.' % self.sim_name)
         else:
@@ -847,6 +908,12 @@ class Launcher(object):
                     'Stop it and close the launcher?', parent=self.root):
                 return
             self.closing = True
+            for old in self.older_sims:
+                try:
+                    old.stdin.write(b'exit\n')
+                    old.stdin.flush()
+                except (OSError, ValueError, AttributeError):
+                    pass
             self.send_cli('exit')
             try:
                 self.sim.wait(15)
@@ -882,13 +949,90 @@ class Launcher(object):
         self.say('%s finished (exit code %d)' % (name, result['code']))
         self.restore_nm()
 
+    def running_block(self):
+        """Say why a new simulation may not start; True if it may not."""
+        if self.v_multi.get():
+            return False
+        mine = self.sim_running() or (self.child is not None and
+                                      self.child.poll() is None)
+        if mine or other_simulation_running():
+            self.say('A simulation is already running%s. Stop it first '
+                     '(Options > Stop the simulation, or exit in its CLI), '
+                     'or turn on Options > Allow several simulations at '
+                     'once.' % ('' if mine else ' (started elsewhere)'),
+                     warn=True)
+            return True
+        return False
+
+    # -------------------------------------------------------- progress ----
+    def start_progress(self):
+        import time
+        self.progress = (time.time() - 1, 0.0, 'Starting the simulation...')
+        try:
+            self.bar.pack(fill='x')
+        except Exception:
+            pass
+        self.draw_progress()
+        self.fit_window()
+        self.root.after(300, self.poll_progress)
+
+    def draw_progress(self):
+        if self.progress is None:
+            return
+        _, frac, _ = self.progress
+        cv = self.bar
+        cv.delete('all')
+        w = max(cv.winfo_width(), self.root.winfo_width(), 100)
+        cv.create_rectangle(0, 0, w, 6, fill=self.C['btn'], width=0)
+        cv.create_rectangle(0, 0, int(w * frac), 6, fill=self.C['ap'],
+                            width=0)
+
+    def end_progress(self, text, warn=False):
+        self.progress = None
+        try:
+            self.bar.pack_forget()
+            self.fit_window()
+        except Exception:
+            pass
+        self.say(text, warn=warn)
+
+    def poll_progress(self):
+        import time
+        if self.progress is None:
+            return
+        t0 = self.progress[0]
+        info = read_startup()
+        if info and info.get('time', 0) >= t0:
+            frac = float(info.get('fraction') or 0)
+            text = str(info.get('text') or '')
+            state = info.get('state')
+            if state == 'failed':
+                return self.end_progress('The simulation did not start: %s'
+                                         % text, warn=True)
+            if state == 'ready':
+                self.progress = (t0, 1.0, text)
+                self.draw_progress()
+                self.root.after(1200, lambda: self.end_progress(
+                    'The simulation is ready: the 3D viewer is open and the '
+                    'Mininet CLI accepts commands.'))
+                return
+            self.progress = (t0, frac, text)
+            self.draw_progress()
+            self.say('Starting the simulation (%d%%): %s'
+                     % (round(frac * 100), text))
+        gone = self.sim is not None and self.sim.poll() is not None
+        if gone or time.time() - t0 > 600:
+            return self.end_progress('The simulation stopped while starting. '
+                                     'Options > Simulation output shows why.'
+                                     if gone else 'No news from the '
+                                     'simulation for 10 minutes.', warn=True)
+        self.root.after(300, self.poll_progress)
+
     def simulate(self):
         if self.busy:
             return
-        if self.sim_running():
-            return self.say('The simulation is already running. Close its '
-                            'viewer window (or Options > Stop the '
-                            'simulation) first.', warn=True)
+        if self.running_block():
+            return
         steps = []
         if is_root() and self.v_pause_nm.get():
             steps.append('systemctl stop NetworkManager wpa_supplicant')

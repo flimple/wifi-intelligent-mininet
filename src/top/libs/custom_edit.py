@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, set_app_icon, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, set_app_icon, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, set_app_icon, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, set_app_icon, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -1621,6 +1621,7 @@ def build_network(nd, validate=None):
     # never leak into this one.
     apply_walls(nd.get('walls') or [])
     install_wifi_fixes()
+    install_wmediumd_bss(nd)          # extra SSIDs audible (custom_gui)
     if nd.get('walls') and nw.get('wmediumd') and nw.get('interference'):
         from mininet.log import info
         info('*** Note: wmediumd interference mode computes signals '
@@ -1628,6 +1629,7 @@ def build_network(nd, validate=None):
     # leftovers of an earlier run (a hostapd holding a radio, interfaces)
     # break this one: clear them first (root only, never beside another
     # running simulation)
+    startup_progress(0.03, 'Cleaning up after earlier simulations')
     cleanup_leftovers()
     kw = dict(nw.get('mininet_wifi') or {})
     if nw.get('wmediumd'):
@@ -1637,12 +1639,18 @@ def build_network(nd, validate=None):
     net = Mininet_wifi(**kw)
     try:
         nodes = {}
-        for kind, name, params in specs:
+        for i, (kind, name, params) in enumerate(specs):
+            startup_progress(0.08 + 0.22 * i / max(len(specs), 1),
+                             'Creating devices: %s (%d of %d)'
+                             % (name, i + 1, len(specs)))
             nodes[name] = getattr(net, ADD_CALL[kind])(name, **params)
         prop = dict(nw.get('propagation') or {})
         if prop.get('model'):
             net.setPropagationModel(**prop)
+        startup_progress(0.32, 'Starting the radios%s' % (
+            ' and wmediumd' if nw.get('wmediumd') else ''))
         (getattr(net, 'configureNodes', None) or net.configureWifiNodes)()
+        startup_progress(0.42, 'Connecting cables and Wi-Fi links')
         for l in nd.get('links') or []:
             params = dict(l.get('params') or {})
             if l.get('type') == 'wifi':            # station -> AP association
@@ -1655,7 +1663,9 @@ def build_network(nd, validate=None):
                 for n in l['nodes']:
                     net.addLink(nodes[n], cls=wl[l['type']],
                                 intf=l['intf'][n], **params)
+        startup_progress(0.5, 'Building the network')
         net.build()
+        startup_progress(0.56, 'Starting switches and access points')
         for c in net.controllers:
             c.start()
         wait_for_controllers(net.controllers)
@@ -1672,7 +1682,8 @@ def build_network(nd, validate=None):
         # VLANs, SSIDs / security, DHCP, firewalls, commands (schema.py);
         # net.stop() then also stops what this started
         apply_sections(net, nd)
-    except BaseException:
+    except BaseException as exc:
+        startup_progress(1, 'Failed: %s' % exc, state='failed')
         # A half-built network keeps radios, bridges and processes alive
         # until "mn -c". Tear it down before passing the error on.
         try:
@@ -2002,6 +2013,7 @@ class Editor(object):
         self.v_clients = tk.BooleanVar(value=True)
         self.v_outline = tk.BooleanVar(value=False)
         self.v_walls = tk.BooleanVar(value=True)
+        self.v_wall_names = tk.BooleanVar(value=True)   # name, material, dB
         self.wall_mode_label = tk.StringVar(value=WALL_MODES[1][1])
         self.v_dark = tk.BooleanVar(
             value=self.props.get('ui', 'theme', 'light') == 'dark')
@@ -2021,6 +2033,7 @@ class Editor(object):
             ('ranges', self.v_ranges), ('outline', self.v_outline),
             ('sphere', self.v_sphere), ('labels', self.v_labels),
             ('clients', self.v_clients), ('walls', self.v_walls),
+            ('wall_names', self.v_wall_names),
             ('links', self.v_links), ('snap', self.v_snap),
             ('wall_mode', self.wall_mode_label),
             ('link_kind', self.link_kind),
@@ -2393,6 +2406,7 @@ class Editor(object):
                         ('Links', self.v_links),
                         ('AP clients', self.v_clients),
                         ('Walls', self.v_walls),
+                        ('Wall names', self.v_wall_names),
                         ('Snap %g m' % self.SNAP, self.v_snap))
         self.build_menu()
         self.tool_widgets = {}
@@ -2560,6 +2574,9 @@ class Editor(object):
         g = rb.group(wt, 'DISPLAY')
         r1, r2 = rows(g)
         check(r1, 'Show walls', self.v_walls)
+        check(r1, 'Names', self.v_wall_names,
+              hint='Wall names, material and loss on the walls (a selected '
+                   'wall always shows its own).')
         tk.Label(r2, text='camera:', bg=C['bar'], fg=C['muted'],
                  font=('TkDefaultFont', 8)).pack(side='left', padx=(2, 2))
         self.cb_wallmode = ttk.Combobox(
@@ -5283,7 +5300,8 @@ class Editor(object):
 
     def wall_label(self, w, x, y, col):
         sel = w.get('id') in set(self.sel_wall_ids())
-        if getattr(self, 'lod', 3) < 3 and not sel:
+        if (getattr(self, 'lod', 3) < 3 or not self.v_wall_names.get()) \
+                and not sel:
             return
         self.decl.add(
             0 if sel else 5, x, y, '%s · %s %s dB%s%s' % (
