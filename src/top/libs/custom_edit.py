@@ -2954,15 +2954,122 @@ class Editor(object):
         m.add_command(label='Duplicate', command=lambda: self.duplicate_node(
             n))
         if n['kind'] == 'host':
-            cloud = node_icon(n) == 'cloud'
-            m.add_command(label='Show as a normal host' if cloud else
-                          'Make it the Internet (cloud)',
-                          command=lambda: self.set_cloud(n, not cloud))
+            m.add_cascade(label='Set as', menu=self.set_as_menu(m, n))
         m.add_command(label='Unlock' if n.get('locked') else 'Lock',
                       command=lambda: (self.select(('node', nid)),
                                        self.toggle_lock()))
         m.add_command(label='Delete', command=lambda: (
             self.select(('node', nid)), self.delete_selection()))
+
+    # ------------------------------------------- right-click > Set as ----
+    def set_as_menu(self, parent, n):
+        """Attach a service to a host in one step: the same records as
+        Network settings, filled in for this host. A tick marks what it
+        already does; choosing it again offers to remove it."""
+        name = n['name']
+        top = self.meta.setdefault('top', {})
+        m = self._menu(parent)
+
+        def has(key, field):
+            return [r for r in top.get(key) or [] if r.get(field) == name]
+
+        def item(label, key, field, fields, title, extra=None):
+            mine = has(key, field)
+            if mine:
+                m.add_command(label='\u2713 %s  (remove)' % label,
+                              command=lambda: self.drop_service(
+                                  name, key, field, label))
+            else:
+                m.add_command(label=label + '...', command=lambda: self.add_service(
+                    name, key, field, fields, title, extra))
+        item('DHCP server', 'dhcp', 'node', DHCP_FIELDS, 'DHCP server',
+             {'name': 'dhcp-%s' % name})
+        item('Firewall', 'firewalls', 'node', FIREWALL_FIELDS, 'Firewall')
+        item('NAT / PAT router', 'nat', 'router', NAT_FIELDS, 'NAT / PAT',
+             {'name': 'nat-%s' % name})
+        item('RADIUS server', 'auth', 'node', AUTH_FIELDS,
+             'Auth service (FreeRADIUS)',
+             {'kind': 'freeradius', 'name': 'radius-%s' % name})
+        # router of VLANs: one tick per VLAN
+        vl = top.get('vlans') or []
+        if vl:
+            sub = self._menu(m)
+            for v in vl:
+                on = v.get('router') == name
+                sub.add_command(label='%s%s (VLAN %s)' % (
+                    '\u2713 ' if on else '', v.get('name'), v.get('id')),
+                    command=lambda v=v, on=on: self.route_vlan(v, name, on))
+            m.add_cascade(label='Router of VLAN', menu=sub)
+        else:
+            m.add_command(label='Router of VLAN (add VLANs first)',
+                          state='disabled')
+        # DMZ server: a port forward on a NAT entry
+        nats = top.get('nat') or []
+        if nats:
+            sub = self._menu(m)
+            for nt in nats:
+                sub.add_command(label='through %s (%s)...' % (
+                    nt.get('name'), nt.get('router')),
+                    command=lambda nt=nt: self.add_forward(nt, name))
+            m.add_cascade(label='DMZ server (port forward)', menu=sub)
+        else:
+            m.add_command(label='DMZ server (add a NAT / PAT first)',
+                          state='disabled')
+        m.add_separator()
+        cloud = node_icon(n) == 'cloud'
+        m.add_command(label='\u2713 Internet / WAN  (remove)' if cloud else
+                      'Internet / WAN (cloud)',
+                      command=lambda: self.set_cloud(n, not cloud))
+        m.add_separator()
+        m.add_command(label='All network settings...',
+                      command=lambda: NetworkSettings(self))
+        return m
+
+    def add_service(self, name, key, field, fields, title, extra=None):
+        rec = dict(new_record(fields), **(extra or {}))
+        rec[field] = name
+        dlg = RecordForm(self.root, '%s on %s' % (title, name), fields, rec)
+        if dlg.result is None:
+            return
+        self.push_undo()
+        section(self, key).append(dlg.result)
+        self.changed()
+        self.redraw()
+        self.say('%s is now a %s.' % (name, title.split(' (')[0]))
+
+    def drop_service(self, name, key, field, label):
+        from tkinter import messagebox
+        if not messagebox.askyesno('Remove', 'Remove the %s from %s?'
+                                   % (label, name), parent=self.root):
+            return
+        self.push_undo()
+        rows = section(self, key)
+        rows[:] = [r for r in rows if r.get(field) != name]
+        self.changed()
+        self.redraw()
+        self.say('%s is no longer a %s.' % (name, label))
+
+    def route_vlan(self, v, name, on):
+        self.push_undo()
+        v['router'] = '' if on else name
+        self.changed()
+        self.redraw()
+        self.say('%s %s VLAN %s.' % (name, 'no longer routes' if on else
+                                     'routes', v.get('name')))
+
+    def add_forward(self, nat, name):
+        rec = dict(new_record(NAT_FORWARD_FIELDS), to=name)
+        dlg = RecordForm(self.root, 'Port forward to %s' % name,
+                         NAT_FORWARD_FIELDS, rec)
+        if dlg.result is None:
+            return
+        self.push_undo()
+        nat.setdefault('forwards', []).append(dlg.result)
+        self.changed()
+        self.redraw()
+        self.say('%s/%s on %s now reaches %s.' % (
+            dlg.result.get('proto'), dlg.result.get('port'), nat.get('router'),
+            name))
 
     def set_cloud(self, n, on):
         """A host as the Internet: cloud icon in the editor and the viewer,
