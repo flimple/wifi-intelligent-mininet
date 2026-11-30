@@ -7374,7 +7374,22 @@ class DialogBar(object):
             tk.call('pack', bar, '-side', 'top', '-fill', 'x', '-before',
                     packed[0])
         else:
+            # mapped while still empty (update_idletasks before the content
+            # is built): content packed later would cover a placed bar, so
+            # attach again once it is there
             f.place(x=0, y=0, relwidth=1, height=self.H)
+            f.lift()
+            if not getattr(self, '_retried', False):
+                self._retried = True
+                top.after(1, self._reattach)   # not after_idle: that runs
+                # inside the same update_idletasks, still before the content
+
+    def _reattach(self):
+        try:
+            self.frame.place_forget()
+            self._attach()
+        except Exception:                # window already gone
+            pass
 
     def close(self):
         cmd = self.top.protocol('WM_DELETE_WINDOW')
