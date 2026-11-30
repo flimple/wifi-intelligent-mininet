@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, set_app_icon, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, set_app_icon, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -2025,7 +2025,8 @@ class Editor(object):
         self.v_clients = tk.BooleanVar(value=True)
         self.v_outline = tk.BooleanVar(value=False)
         self.v_walls = tk.BooleanVar(value=True)
-        self.v_wall_names = tk.BooleanVar(value=True)   # name, material, dB
+        self.v_wall_names = tk.BooleanVar(value=False)  # name, material, dB
+        self.v_vlan_tags = tk.BooleanVar(value=True)    # VLANs on cables
         self.wall_mode_label = tk.StringVar(value=WALL_MODES[1][1])
         self.v_dark = tk.BooleanVar(
             value=self.props.get('ui', 'theme', 'light') == 'dark')
@@ -2046,6 +2047,7 @@ class Editor(object):
             ('sphere', self.v_sphere), ('labels', self.v_labels),
             ('clients', self.v_clients), ('walls', self.v_walls),
             ('wall_names', self.v_wall_names),
+            ('vlan_tags', self.v_vlan_tags),
             ('links', self.v_links), ('snap', self.v_snap),
             ('wall_mode', self.wall_mode_label),
             ('link_kind', self.link_kind),
@@ -2419,6 +2421,7 @@ class Editor(object):
                         ('AP clients', self.v_clients),
                         ('Walls', self.v_walls),
                         ('Wall names', self.v_wall_names),
+                        ('VLAN labels on cables', self.v_vlan_tags),
                         ('Snap %g m' % self.SNAP, self.v_snap))
         self.build_menu()
         self.tool_widgets = {}
@@ -4967,11 +4970,24 @@ class Editor(object):
             self.perf.record(time.perf_counter() - t0)
         self.cam_saver.check()
 
+    def light_nd(self):
+        """The parts of the topology that say what each host is used for
+        (sections and host extras), without a full export."""
+        nd = dict(self.meta.get('top') or {})
+        nd['hosts'] = [{'name': n['name'], 'params': {'ip': n['p'].get('ip')},
+                        'x': n['p'].get('_x') or {}}
+                       for n in self.nodes.values() if n['kind'] == 'host']
+        return nd
+
     def redraw_now(self):
         if not hasattr(self, 'canvas'):
             return
         cv = self.canvas
         cv.delete('all')
+        try:                                # service icons of the hosts
+            self._svc_icons = service_icons(self.light_nd())
+        except Exception:
+            self._svc_icons = {}
         pos = self.positions()
         sel_node = self.sel[1] if self.sel and self.sel[0] == 'node' else None
         sel_link = self.sel[1] if self.sel and self.sel[0] == 'link' else None
@@ -5097,6 +5113,16 @@ class Editor(object):
                 continue
             if l['kind'] == 'wired':
                 cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                port = link_vlan(l)
+                if port and self.v_vlan_tags.get():
+                    tag = vlan_tag(port, (self.meta.get('top') or {}).get(
+                        'vlans'))
+                    if tag:
+                        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+                        self._wall_late.append(
+                            lambda mx=mx, my=my, tag=tag, port=port:
+                            draw_vlan_tag(cv, mx, my, tag,
+                                          port.get('mode') == 'trunk'))
                 txt = ' '.join(s for s in (
                     ('%s Mb/s' % fmt_num(l['p'].get('bw')))
                     if l['p'].get('bw') is not None else '',
@@ -5551,7 +5577,8 @@ class Editor(object):
         if selected:
             cv.create_oval(x - 19, y - 19, x + 19, y + 19, fill='',
                            outline=C['select'], dash=(2, 3))
-        draw_icon(cv, node_icon(n), x, y,
+        draw_icon(cv, getattr(self, '_svc_icons', {}).get(n['name'])
+                  or node_icon(n), x, y,
                   ow=C['select'] if hl else C['outline'])
         if n['kind'] == 'ap' and self.v_clients.get():
             cnt = len(getattr(self, '_assoc', {}).get(nid, []))

@@ -8837,6 +8837,198 @@ def _gear(cv, x, y, r, col, teeth=8):
                    fill=_shade(col, -0.45), outline='')
 
 
+# ------------------------------------------- what a host is used for ----
+SERVICE_NAMES = {'router': 'router', 'nat': 'NAT / PAT', 'firewall':
+                 'firewall', 'dhcp': 'DHCP server', 'radius':
+                 'RADIUS server', 'dmz': 'DMZ server', 'cloud': 'Internet'}
+
+
+def host_services(nd):
+    """{host: [service, ...]} from the topology: router (routes a VLAN),
+    nat, firewall, dhcp, radius (FreeRADIUS), dmz (address in a DMZ VLAN
+    or the target of a NAT port forward), cloud (the Internet)."""
+    hosts = dict((h['name'], h) for h in nd.get('hosts') or []
+                 if h.get('name'))
+    out = dict((n, []) for n in hosts)
+
+    def add(name, svc):
+        if name in out and svc not in out[name]:
+            out[name].append(svc)
+    for h in hosts.values():
+        if (h.get('x') or {}).get('role') == 'cloud':
+            add(h['name'], 'cloud')
+        if (h.get('x') or {}).get('firewall'):
+            add(h['name'], 'firewall')
+    for v in nd.get('vlans') or []:
+        add(v.get('router'), 'router')
+    for n in nd.get('nat') or []:
+        add(n.get('router'), 'nat')
+        for f in n.get('forwards') or []:
+            add(f.get('to'), 'dmz')
+    for f in nd.get('firewalls') or []:
+        add(f.get('node'), 'firewall')
+    for d in nd.get('dhcp') or []:
+        add(d.get('node'), 'dhcp')
+    for a in nd.get('auth') or []:
+        if a.get('kind') == 'freeradius':
+            add(a.get('node'), 'radius')
+    dmz = []
+    for v in nd.get('vlans') or []:
+        if v.get('dmz') and v.get('subnet'):
+            try:
+                dmz.append(ipaddress.ip_network(v['subnet'], strict=False))
+            except ValueError:
+                pass
+    for h in hosts.values():
+        ip = str((h.get('params') or {}).get('ip') or '').split('/')[0]
+        try:
+            if ip and any(ipaddress.ip_address(ip) in n for n in dmz):
+                add(h['name'], 'dmz')
+        except ValueError:
+            pass
+    return out
+
+
+def service_icon(services):
+    """Icon kind for a host's services: cloud first, one service ->
+    its icon, several -> mixed, none -> None (the plain host)."""
+    if 'cloud' in services:
+        return 'cloud'
+    if len(services) == 1:
+        return 'svc_' + services[0]
+    return 'svc_mixed' if services else None
+
+
+def service_icons(nd):
+    """{host: icon kind} for the hosts that have a service icon."""
+    return dict((h, ic) for h, ic in ((h, service_icon(s)) for h, s in
+                                      host_services(nd).items()) if ic)
+
+
+def vlan_tag(port, vlans):
+    """Text of a link's VLAN badge from its port settings (x.vlan):
+    "VLAN 20 · guest" (access) or "trunk · staff, guest" (trunk)."""
+    if not port:
+        return ''
+    names = dict((int(v['id']), v.get('name') or str(v['id']))
+                 for v in vlans or [] if v.get('id') is not None)
+    if port.get('mode') == 'trunk':
+        ids = port.get('trunks') or sorted(names)
+        return 'trunk · ' + ', '.join(names.get(int(i), str(i)) for i in ids)
+    vid = port.get('vlan')
+    if vid is None:
+        return ''
+    return 'VLAN %s · %s' % (vid, names.get(int(vid), '?'))
+
+
+def draw_vlan_tag(cv, x, y, text, trunk=False):
+    """A pill badge on a link: tag icon + the VLAN(s)."""
+    col = '#d97706' if trunk else '#0d9488'
+    w = 7 + 5.6 * len(text) + 12
+    cv.create_rectangle(x - w / 2, y - 8, x + w / 2, y + 8, fill=col,
+                        outline=C['outline'])
+    tx = x - w / 2 + 8                                    # tag icon
+    cv.create_polygon(tx - 4, y - 3, tx + 1, y - 3, tx + 4, y, tx + 1, y + 3,
+                      tx - 4, y + 3, fill='#ffffff', outline='')
+    cv.create_oval(tx - 3, y - 1, tx - 1, y + 1, fill=col, outline='')
+    cv.create_text(tx + 7, y, text=text, anchor='w', fill='#ffffff',
+                   font=('TkDefaultFont', 8, 'bold'))
+
+
+def _server(cv, x, y, k, col, ow, lw):
+    """Server tower used by the service icons; returns the emblem centre."""
+    cv.create_rectangle(x - 8 * k, y - 12 * k, x + 8 * k, y + 7 * k,
+                        fill=col, outline=ow, width=lw)
+    for i in range(3):                                   # drive bays
+        yy = y + (-9 + i * 4) * k
+        cv.create_line(x - 6 * k, yy, x + 6 * k, yy,
+                       fill=_shade(col, -0.35), width=max(1.0, k))
+    cv.create_oval(x + 4 * k, y + 2.5 * k, x + 6 * k, y + 4.5 * k,
+                   fill='#4ade80', outline='')
+    return x + 8 * k, y - 11 * k
+
+
+def _emblem(cv, x, y, k, col):
+    cv.create_oval(x - 6 * k, y - 6 * k, x + 6 * k, y + 6 * k, fill=col,
+                   outline='#ffffff', width=max(1.0, k))
+
+
+def draw_service_icon(cv, kind, x, y, ow, k, lw):
+    """Icons of hosts used for a service (host_services)."""
+    if kind == 'svc_router':                             # puck + 4 arrows
+        col = '#0ea5e9'
+        cv.create_oval(x - 13 * k, y - 7 * k, x + 13 * k, y + 7 * k,
+                       fill=col, outline=ow, width=lw)
+        cv.create_oval(x - 13 * k, y - 9 * k, x + 13 * k, y + 3 * k,
+                       fill=_shade(col, 0.25), outline=ow, width=lw)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            cv.create_line(x + dx * 2 * k, y - 3 * k + dy * 1 * k,
+                           x + dx * 8 * k, y - 3 * k + dy * 3.5 * k,
+                           fill='#ffffff', width=max(1.2, 1.4 * k),
+                           arrow='last', arrowshape=(3 * k, 3 * k, 1.5 * k))
+    elif kind == 'svc_firewall':                         # bricks + flame
+        col = '#dc2626'
+        cv.create_rectangle(x - 13 * k, y - 8 * k, x + 13 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        for row in range(3):
+            yy = y + (-8 + row * 5) * k
+            cv.create_line(x - 13 * k, yy, x + 13 * k, yy, fill='#fecaca')
+            off = 0 if row % 2 else 4.3
+            for c in range(4):
+                xx = x + (-13 + off + c * 8.6) * k
+                if x - 13 * k < xx < x + 13 * k:
+                    cv.create_line(xx, yy, xx, yy + 5 * k, fill='#fecaca')
+        cv.create_polygon(x, y - 17 * k, x + 4 * k, y - 10 * k,
+                          x + 2 * k, y - 7 * k, x - 2 * k, y - 7 * k,
+                          x - 4 * k, y - 10 * k, fill='#f59e0b', outline='')
+    elif kind == 'svc_nat':                              # box + swap arrows
+        col = '#7c3aed'
+        cv.create_rectangle(x - 13 * k, y - 9 * k, x + 13 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        a = (3 * k, 3 * k, 1.5 * k)
+        cv.create_line(x - 8 * k, y - 4 * k, x + 8 * k, y - 4 * k,
+                       fill='#ffffff', width=max(1.2, 1.5 * k), arrow='last',
+                       arrowshape=a)
+        cv.create_line(x + 8 * k, y + 2 * k, x - 8 * k, y + 2 * k,
+                       fill='#ffffff', width=max(1.2, 1.5 * k), arrow='last',
+                       arrowshape=a)
+    elif kind == 'svc_mixed':                            # rack, many lights
+        col = '#475569'
+        cv.create_rectangle(x - 10 * k, y - 13 * k, x + 10 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        for i, led in enumerate(('#0ea5e9', '#dc2626', '#16a34a',
+                                 '#7c3aed')):
+            yy = y + (-11 + i * 4.5) * k
+            cv.create_rectangle(x - 8 * k, yy, x + 8 * k, yy + 3.5 * k,
+                                fill=_shade(col, -0.3), outline='')
+            cv.create_oval(x + 4.5 * k, yy + 0.7 * k, x + 6.5 * k,
+                           yy + 2.7 * k, fill=led, outline='')
+    else:                                                # server + emblem
+        col, emb = {'svc_dhcp': ('#16a34a', '#15803d'),
+                    'svc_radius': ('#ca8a04', '#a16207'),
+                    'svc_dmz': ('#ea580c', '#c2410c')}.get(
+                        kind, ('#64748b', '#475569'))
+        ex, ey = _server(cv, x, y, k, col, ow, lw)
+        _emblem(cv, ex, ey, k, emb)
+        w = '#ffffff'
+        if kind == 'svc_dhcp':                           # "IP"
+            cv.create_text(ex, ey, text='IP', fill=w,
+                           font=('TkDefaultFont', max(5, int(5.5 * k)),
+                                 'bold'))
+        elif kind == 'svc_radius':                       # key
+            cv.create_oval(ex - 3.5 * k, ey - 2 * k, ex - 0.5 * k,
+                           ey + 1 * k, outline=w, width=max(1.0, k))
+            cv.create_line(ex - 0.5 * k, ey - 0.5 * k, ex + 4 * k,
+                           ey - 0.5 * k, fill=w, width=max(1.0, k))
+            cv.create_line(ex + 3 * k, ey - 0.5 * k, ex + 3 * k, ey + 2 * k,
+                           fill=w, width=max(1.0, k))
+        elif kind == 'svc_dmz':                          # shield
+            cv.create_polygon(ex - 3.5 * k, ey - 3.5 * k, ex + 3.5 * k,
+                              ey - 3.5 * k, ex + 3.5 * k, ey, ex,
+                              ey + 4 * k, ex - 3.5 * k, ey, fill=w,
+                              outline='')
+
+
 def draw_icon(cv, kind, x, y, ow='white', s=1.0):
     """Device icons shared by the editor and the viewer: small drawings of
     the real thing (router with antennas, laptop, car, desktop, rack
@@ -8949,6 +9141,8 @@ def draw_icon(cv, kind, x, y, ow='white', s=1.0):
             cv.create_rectangle(px + 0.4 * k, y + 2.6 * k, px + 1.4 * k,
                                 y + 3.6 * k, fill='#4ade80' if i % 3 != 2
                                 else '#facc15', outline='')
+    elif kind.startswith('svc_'):               # a host used for a service
+        draw_service_icon(cv, kind, x, y, ow, k, lw)
     elif kind == 'cloud':                       # the Internet (a host)
         col = '#60a5fa'
         for cx, cy, r in ((-7, 1, 6.5), (0, -4, 8.5), (8, 0, 6.5),
@@ -10641,10 +10835,22 @@ def read_layout(path):
                     (e.get('params') or {}).get('position')))
                 if e.get('locked'):
                     locked.append(e['name'])
+    icons, tags = {}, {}
+    if d.get('schema') != 'custom':
+        try:                             # hosts used for a service
+            icons = service_icons(d)
+        except Exception:
+            icons = {}
+        for l in d.get('links') or []:   # VLANs on cables
+            port = ((l.get('params') or {}).get('x') or {}).get('vlan')
+            tag = vlan_tag(port, d.get('vlans')) if port else ''
+            if tag and l.get('node1') and l.get('node2'):
+                tags['%s|%s' % (l['node1'], l['node2'])] = (
+                    tag, port.get('mode') == 'trunk')
     return {'walls': [_norm_wall(w) for w in walls],
             'pictures': [_norm_pic(p, base) for p in pics],
             'devices': devices, 'locked_devices': locked,
-            'view': d.get('view') or {},
+            'view': d.get('view') or {}, 'icons': icons, 'vlan_tags': tags,
             'source': os.path.abspath(path)}
 
 
@@ -12204,8 +12410,10 @@ class _Window(object):
         self.v_pkts, self.v_rates = V(value=True), V(value=False)
         self.v_locks = V(value=False)
         self.v_links = V(value=True)
-        self.v_wall_names = V(value=True)       # name, material, dB
+        self.v_wall_names = V(value=False)      # name, material, dB
         self.v_activity = V(value=True)         # station activity badges
+        self.v_sta_text = V(value=False)        # their status text
+        self.v_vlan_tags = V(value=True)        # VLANs on cables
         self.cli_win, self.live_wins = None, {}
         self.view_applied = False
         self.v_dark = V(value=theme == 'dark')
@@ -12218,7 +12426,8 @@ class _Window(object):
             ('sphere', self.v_sphere), ('animation', self.v_anim),
             ('labels', self.v_labels), ('walls', self.v_walls),
             ('wall_names', self.v_wall_names),
-            ('activity', self.v_activity),
+            ('activity', self.v_activity), ('status_text', self.v_sta_text),
+            ('vlan_tags', self.v_vlan_tags),
             ('pictures', self.v_pics), ('badges', self.v_badges),
             ('links', self.v_links), ('packets', self.v_pkts),
             ('rates', self.v_rates), ('respect_locks', self.v_locks),
@@ -12372,6 +12581,8 @@ class _Window(object):
         g = rb.group(st, 'ACCESS POINTS')
         self._check(g, 'Connected devices badge', self.v_badges)
         self._check(g, 'Station activity badges', self.v_activity)
+        self._check(g, 'Station status text', self.v_sta_text)
+        self._check(g, 'VLAN labels on cables', self.v_vlan_tags)
 
         pt = rb.tab('Packets')
         g = rb.group(pt, 'LIVE TRAFFIC  (K)')
@@ -13036,6 +13247,8 @@ class _Window(object):
                 ('rates on links', self.v_rates),
                 ('connected devices badge', self.v_badges),
                 ('station activity badges', self.v_activity),
+                ('station status text', self.v_sta_text),
+                ('VLAN labels on cables', self.v_vlan_tags),
                 ('on-screen camera buttons', self.v_navpad),
                 ('frame time', self.v_fps)):
             acts.append(('Show: %s on / off' % label, lambda v=var: (
@@ -13532,6 +13745,13 @@ class _Window(object):
                     continue                     # culled: off screen
                 if kind == 'wired':
                     cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                    tags = self.layout.get('vlan_tags') or {}
+                    tag = tags.get('%s|%s' % (a, b)) or tags.get(
+                        '%s|%s' % (b, a))
+                    if tag and self.v_vlan_tags.get():
+                        self._wall_late.append(
+                            lambda mx=(x1 + x2) / 2, my=(y1 + y2) / 2, t=tag:
+                            draw_vlan_tag(cv, mx, my, t[0], t[1]))
                 elif kind in ('adhoc', 'mesh'):
                     cv.create_line(x1, y1, x2, y2, fill=C['peer'], width=2.5,
                                    dash=(6, 4))
@@ -14122,8 +14342,8 @@ class _Window(object):
         if name == self.selected:
             cv.create_oval(x - 19, y - 19, x + 19, y + 19, fill='',
                            outline=C['select'], dash=(2, 3))
-        draw_icon(cv, n.get('icon') or kind, x, y,
-                  ow=C['select'] if hl else C['outline'])
+        draw_icon(cv, n.get('icon') or (self.layout.get('icons') or {}).get(
+            name) or kind, x, y, ow=C['select'] if hl else C['outline'])
         if kind == 'ap' and self.v_badges.get():
             cnt = len(self.clients_of(name))
             bx, by = x + 15, y - 13
@@ -14210,7 +14430,8 @@ class _Window(object):
             # -- what it is doing (always while busy; when idle only up
             # close, hovered or selected)
             must = name == self.selected or self.hover == name
-            if state != 'idle' or must or self.lod >= 3:
+            if (self.v_sta_text.get() and (state != 'idle' or
+                                            self.lod >= 3)) or must:
                 text = rec.get('text', '')
                 if state == 'searching':
                     left = max(0, float(rec.get('until', 0)) - time.time())
