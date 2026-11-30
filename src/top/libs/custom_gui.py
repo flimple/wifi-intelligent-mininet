@@ -8888,9 +8888,6 @@ def host_services(nd):
             add(f.get('to'), 'dmz')
     for f in nd.get('firewalls') or []:
         add(f.get('node'), 'firewall')
-        for r in f.get('rules') or []:          # allowed to: a server
-            if (r.get('action') or 'accept') == 'accept':
-                add(r.get('dst'), 'server')
     for d in nd.get('dhcp') or []:
         add(d.get('node'), 'dhcp')
     for a in nd.get('auth') or []:
