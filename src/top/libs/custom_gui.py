@@ -14480,7 +14480,8 @@ class _Window(object):
                     tags = self.layout.get('vlan_tags') or {}
                     tag = tags.get('%s|%s' % (a, b)) or tags.get(
                         '%s|%s' % (b, a))
-                    if tag and self.v_vlan_tags.get():
+                    if tag and self.v_vlan_tags.get() and (
+                            self.lod >= 2 or self.selected in (a, b)):
                         deg = {}
                         for lk in self.data['links']:
                             if lk[2] == 'wired':

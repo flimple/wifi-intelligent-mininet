@@ -5543,7 +5543,9 @@ class Editor(object):
                             py=sy + (oy - sy) * f, txt=txt:
                             draw_port_label(cv, px, py, txt))
                 port = link_vlan(l)
-                if port and self.v_vlan_tags.get():
+                # like the other labels: shown up close or when selected
+                if port and self.v_vlan_tags.get() and (
+                        getattr(self, 'lod', 3) >= 2 or lid == sel_link):
                     tag = vlan_tag(port, (self.meta.get('top') or {}).get(
                         'vlans'))
                     if tag:
@@ -10170,7 +10172,7 @@ class DeviceSettings(object):
         if n['kind'] != 'ctrl':           # Ethernet ports (cables only)
             fr = ttk.Frame(nb, padding=8)
             nb.add(fr, text='Ports')
-            self.ports = [dict(p) for p in device_ports(n)]
+            self.ports = ports_of(ed, nid)
             Table(fr, PORT_FIELDS, self.ports,
                   columns=['label', 'speed', 'enabled'],
                   on_change=self.set_ports,
@@ -10286,6 +10288,19 @@ def device_ports(n):
             for _ in range(DEFAULT_PORTS)]
 
 
+def ports_of(ed, nid):
+    """The device's ports, extended with default ones up to the highest
+    port a cable uses: files from before ports (0.7.2) can have more
+    cables on a switch than the 5 default ports."""
+    n = ed.nodes[nid]
+    ports = [dict(p) for p in device_ports(n)]
+    users = port_users(ed, nid)
+    top = max(users) - port_base(n) + 1 if users else 0
+    while len(ports) < top:
+        ports.append({'label': '', 'speed': '1000', 'enabled': True})
+    return ports
+
+
 def link_ports(l):
     """(port on a, name on a, port on b, name on b); None = automatic."""
     ex = l['p'].get('extra') or {}
@@ -10326,7 +10341,7 @@ def free_port(ed, nid, skip=None):
     n = ed.nodes[nid]
     used = used_ports(ed, nid, skip)
     b = port_base(n)
-    ports = device_ports(n)
+    ports = ports_of(ed, nid)
     for want_enabled in (True, False):
         for i, pc in enumerate(ports):
             if b + i not in used and (bool(pc.get('enabled', True)) or
@@ -10397,7 +10412,8 @@ def pick_port(ed, nid, title, skip=None, current=None):
             nm = '%s-wlan%d' % (n['name'], w + (1 if n['kind'] == 'ap'
                                                 else 0))
             rows.append(('radio', None, nm, 'Wi-Fi radio: no cable'))
-    for i, pc in enumerate(device_ports(n)):
+    ports = ports_of(ed, nid)
+    for i, pc in enumerate(ports):
         num = b + i
         lab = pc.get('label') or ''
         speed = '%s Mb/s' % pc.get('speed', '1000')
@@ -10454,7 +10470,7 @@ def pick_port(ed, nid, title, skip=None, current=None):
     def ok(e=None):
         if box['sel'] is None:
             return
-        pc = device_ports(n)[box['sel'] - b]
+        pc = ports[box['sel'] - b]
         lab = (pc.get('label') or '').strip()
         name = None
         if lab and re.fullmatch(r'[A-Za-z0-9_.]+', lab):
