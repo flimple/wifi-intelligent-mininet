@@ -8841,7 +8841,7 @@ def _gear(cv, x, y, r, col, teeth=8):
 SERVICE_NAMES = {'router': 'router', 'nat': 'NAT / PAT', 'firewall':
                  'firewall', 'dhcp': 'DHCP server', 'radius':
                  'RADIUS server', 'dmz': 'DMZ server', 'server': 'server',
-                 'cloud': 'Internet'}
+                 'cloud': 'WAN / Internet'}
 # mini badges under the mixed-services icon: letter, colour
 SERVICE_DOTS = {'router': ('R', '#0ea5e9'), 'firewall': ('F', '#dc2626'),
                 'dhcp': ('D', '#16a34a'), 'nat': ('N', '#7c3aed'),
@@ -8863,6 +8863,24 @@ def host_services(nd):
     for h in hosts.values():             # marked as the Internet
         if (h.get('x') or {}).get('role') == 'cloud':
             add(h['name'], 'cloud')
+    # the WAN side of a router: its cable leaves the router on a WAN port
+    # (intfName "<router>-wan...") or on a NAT entry's outside interface
+    routers = set(v.get('router') for v in nd.get('vlans') or []) | set(
+        n.get('router') for n in nd.get('nat') or [])
+    outside = set((n.get('router'), n.get('outside'))
+                  for n in nd.get('nat') or [] if n.get('outside'))
+    for l in nd.get('links') or []:
+        if l.get('type') != 'wired':
+            continue
+        p = l.get('params') or {}
+        for me, other, port in ((l.get('node1'), l.get('node2'),
+                                 p.get('intfName1')),
+                                (l.get('node2'), l.get('node1'),
+                                 p.get('intfName2'))):
+            if me in routers and port and (
+                    str(port).split('-')[-1].startswith('wan') or
+                    (me, port) in outside):
+                add(other, 'cloud')
         if (h.get('x') or {}).get('firewall'):
             add(h['name'], 'firewall')
     for v in nd.get('vlans') or []:

@@ -4977,6 +4977,14 @@ class Editor(object):
         nd['hosts'] = [{'name': n['name'], 'params': {'ip': n['p'].get('ip')},
                         'x': n['p'].get('_x') or {}}
                        for n in self.nodes.values() if n['kind'] == 'host']
+        nd['links'] = []                    # cables: the router's WAN port
+        for l in self.links.values():
+            a, b = self.nodes.get(l['a']), self.nodes.get(l['b'])
+            if l['kind'] == 'wired' and a and b:
+                p = dict(l['p'].get('extra') or {}, **{
+                    k: v for k, v in l['p'].items() if k != 'extra'})
+                nd['links'].append({'type': 'wired', 'node1': a['name'],
+                                    'node2': b['name'], 'params': p})
         return nd
 
     def redraw_now(self):
