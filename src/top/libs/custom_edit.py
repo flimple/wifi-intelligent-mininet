@@ -2646,6 +2646,17 @@ class Editor(object):
         check(r2, 'Links', self.v_links)
         check(r2, 'AP clients', self.v_clients)
         check(r2, 'Snap %g m' % self.SNAP, self.v_snap)
+        g = rb.group(vt, 'TEXT & BADGES')
+        r1, r2 = rows(g)
+        check(r1, 'VLAN labels', self.v_vlan_tags,
+              hint='VLAN badges on cables: "VLAN 20 · guest" (access) or '
+                   '"trunk · staff, guest".')
+        check(r1, 'Wall names', self.v_wall_names,
+              hint='Name, material and loss on each wall (a selected wall '
+                   'always shows its own).')
+        check(r2, 'AP client count', self.v_clients,
+              hint='The number badge on access points and the lines to '
+                   'their clients.')
         g = rb.group(vt, 'THEME')
         check(g, 'Dark mode', self.v_dark, self.toggle_theme)
 
@@ -4634,6 +4645,8 @@ class Editor(object):
                 m.add_command(label='Device settings (SSIDs, credentials, '
                               'commands)...',
                               command=lambda: DeviceSettings(self, nid))
+            if n['kind'] == 'host':          # attach services in one step
+                m.add_cascade(label='Set as', menu=self.set_as_menu(m, n))
             m.add_command(label='Duplicate', command=self.duplicate_selection)
             m.add_command(label='Unlock' if n.get('locked') else 'Lock',
                           command=self.toggle_lock)
