@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -5243,7 +5243,14 @@ class Editor(object):
                     tag = vlan_tag(port, (self.meta.get('top') or {}).get(
                         'vlans'))
                     if tag:
-                        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+                        deg = {}
+                        for lk in self.links.values():
+                            if lk['kind'] == 'wired':
+                                for nid in (lk['a'], lk['b']):
+                                    deg[nid] = deg.get(nid, 0) + 1
+                        mx, my = tag_point((x1, y1), (x2, y2),
+                                           deg.get(l['a'], 0),
+                                           deg.get(l['b'], 0))
                         self._wall_late.append(
                             lambda mx=mx, my=my, tag=tag, port=port:
                             draw_vlan_tag(cv, mx, my, tag,

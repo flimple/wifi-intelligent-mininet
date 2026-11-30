@@ -8946,13 +8946,20 @@ def vlan_tag(port, vlans):
         return ''
     names = dict((int(v['id']), v.get('name') or str(v['id']))
                  for v in vlans or [] if v.get('id') is not None)
-    if port.get('mode') == 'trunk':
+    if port.get('mode') == 'trunk':           # ids keep it short
         ids = port.get('trunks') or sorted(names)
-        return 'trunk · ' + ', '.join(names.get(int(i), str(i)) for i in ids)
+        return 'trunk ' + '·'.join(str(i) for i in ids)
     vid = port.get('vlan')
     if vid is None:
         return ''
     return 'VLAN %s · %s' % (vid, names.get(int(vid), '?'))
+
+
+def tag_point(p1, p2, deg1, deg2):
+    """Where a cable's VLAN badge goes: towards the end with fewer cables
+    (an AP, not the switch every trunk meets), so badges do not pile up."""
+    t = 0.5 if deg1 == deg2 else (0.72 if deg1 > deg2 else 0.28)
+    return p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t
 
 
 def draw_vlan_tag(cv, x, y, text, trunk=False):
@@ -13832,8 +13839,15 @@ class _Window(object):
                     tag = tags.get('%s|%s' % (a, b)) or tags.get(
                         '%s|%s' % (b, a))
                     if tag and self.v_vlan_tags.get():
+                        deg = {}
+                        for lk in self.data['links']:
+                            if lk[2] == 'wired':
+                                for nm in lk[:2]:
+                                    deg[nm] = deg.get(nm, 0) + 1
+                        mx, my = tag_point((x1, y1), (x2, y2),
+                                           deg.get(a, 0), deg.get(b, 0))
                         self._wall_late.append(
-                            lambda mx=(x1 + x2) / 2, my=(y1 + y2) / 2, t=tag:
+                            lambda mx=mx, my=my, t=tag:
                             draw_vlan_tag(cv, mx, my, t[0], t[1]))
                 elif kind in ('adhoc', 'mesh'):
                     cv.create_line(x1, y1, x2, y2, fill=C['peer'], width=2.5,
