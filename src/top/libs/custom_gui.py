@@ -8847,9 +8847,6 @@ SERVICE_DOTS = {'router': ('R', '#0ea5e9'), 'firewall': ('F', '#dc2626'),
                 'dhcp': ('D', '#16a34a'), 'nat': ('N', '#7c3aed'),
                 'dmz': ('Z', '#ea580c'), 'radius': ('A', '#ca8a04'),
                 'server': ('S', '#64748b')}
-_PRIVATE = [ipaddress.ip_network(n) for n in
-            ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
-             '127.0.0.0/8', '169.254.0.0/16', '100.64.0.0/10')]
 
 
 def host_services(nd):
@@ -8863,21 +8860,9 @@ def host_services(nd):
     def add(name, svc):
         if name in out and svc not in out[name]:
             out[name].append(svc)
-    routers = set(v.get('router') for v in nd.get('vlans') or []) | set(
-        n.get('router') for n in nd.get('nat') or [])
-    for h in hosts.values():
+    for h in hosts.values():             # marked as the Internet
         if (h.get('x') or {}).get('role') == 'cloud':
             add(h['name'], 'cloud')
-            continue
-        # a host with a public-looking address that is no router: the
-        # Internet side (a WAN host such as 192.0.2.2)
-        ip = str((h.get('params') or {}).get('ip') or '').split('/')[0]
-        try:
-            if ip and h['name'] not in routers and not any(
-                    ipaddress.ip_address(ip) in n for n in _PRIVATE):
-                add(h['name'], 'cloud')
-        except ValueError:
-            pass
         if (h.get('x') or {}).get('firewall'):
             add(h['name'], 'firewall')
     for v in nd.get('vlans') or []:
