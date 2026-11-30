@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, APP_VERSION, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, APP_VERSION, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -202,6 +202,9 @@ except ImportError:                     # libs/ on sys.path
 FORMAT = 'mininet-wifi-topology'
 VERSION = 2          # contracts.schema.FORMAT_VERSION: knows vlans, x keys...
 GENERATOR = 'custom_edit.py'
+# APP_VERSION (custom_gui) is written silently into every file the editor
+# saves. Files without it, or older, come from before cable ports (0.7.2)
+# and are fixed up when read (migrate_normalized).
 
 KINDS = ('ap', 'sta', 'car', 'host', 'switch', 'ctrl')
 WIRELESS_KINDS = ('ap', 'sta', 'car')
@@ -782,6 +785,7 @@ def doc_to_normalized(doc):
             if net.get(k) is not None:
                 prop[k] = num(net[k])
     out = {'format': FORMAT, 'schema': 'normalized', 'version': VERSION,
+           'editor_version': APP_VERSION,
            'generator': GENERATOR,
            'created': meta.get('created') or _now(),
            'network': {'mininet_wifi': mw,
@@ -939,6 +943,7 @@ def doc_to_custom(doc):
     """Editor document -> custom file (grouped, typed, every field)."""
     norm = doc_to_normalized(doc)          # for start lists / dpids
     out = {'format': FORMAT, 'schema': 'custom', 'version': VERSION,
+           'editor_version': APP_VERSION,
            'generator': GENERATOR,
            'created': (doc.get('meta') or {}).get('created') or _now(),
            'units': {'position': 'm', 'range': 'm', 'txpower': 'dBm',
@@ -1061,16 +1066,30 @@ def custom_to_doc(d):
                                 for w in d.get('walls') or []])}
 
 
-def read_doc(path):
+def read_doc(path, progress=None, notes=None):
+    """Read a project file for the editor. A file from an older version is
+    fixed up first (migrate_normalized; progress(fraction, text) follows
+    it, notes collects what changed); a file that cannot be fixed raises
+    CorruptFile."""
     with open(path) as fh:
         d = json.load(fh)
-    if d.get('format') not in (None, FORMAT):
-        raise ValueError('not a %s file' % FORMAT)
+    if not isinstance(d, dict) or d.get('format') not in (None, FORMAT):
+        raise CorruptFile('not a %s file' % FORMAT)
     schema = d.get('schema', 'normalized')
-    if schema == 'custom':
-        doc, fmt = custom_to_doc(d), 'custom'
+    fmt = 'custom' if schema == 'custom' else 'normalized'
+    if needs_migration(d) or _ver(file_version(d)) > _ver(APP_VERSION):
+        if fmt == 'custom':
+            tag = d.get('editor_version')
+            d = doc_to_normalized(custom_to_doc(d))
+            d['editor_version'] = tag
+        d, done = migrate_normalized(d, progress)
+        if notes is not None:
+            notes.extend(done or ['version tag added'])
+        doc = normalized_to_doc(d)
+    elif fmt == 'custom':
+        doc = custom_to_doc(d)
     else:
-        doc, fmt = normalized_to_doc(d), 'normalized'
+        doc = normalized_to_doc(d)
     base = os.path.dirname(os.path.abspath(path))
     for pc in doc['pictures']:                 # paths are stored relative
         if pc['path'] and not os.path.isabs(pc['path']):
@@ -1102,12 +1121,108 @@ def write_doc(doc, path, fmt):
     atomic_write(path, json.dumps(data, indent=2) + '\n')
 
 
+class CorruptFile(ValueError):
+    """A project file that cannot be fixed automatically."""
+
+
+def _ver(text):
+    try:
+        return tuple(int(x) for x in str(text).split('.'))
+    except ValueError:
+        return (0,)
+
+
+def file_version(d):
+    """App version of a project file ('0' when it has no tag: older than
+    0.7.2, the first version that writes one)."""
+    return str(d.get('editor_version') or '0')
+
+
+def needs_migration(d):
+    return _ver(file_version(d)) < _ver(APP_VERSION)
+
+
+def migrate_normalized(d, progress=None):
+    """Bring a normalized project file from an older version up to
+    APP_VERSION, filling in defaults. Returns (data, notes). Raises
+    CorruptFile when it cannot be fixed. progress(fraction, text).
+
+    Before 0.7.2 cables had no ports: Mininet numbered them itself in cable
+    order. They get exactly those numbers, so old networks keep behaving
+    the same (radios first on APs and stations, hosts from eth0, switches
+    from eth1)."""
+    say = progress or (lambda f, t: None)
+    if not isinstance(d, dict):
+        raise CorruptFile('the file is not a topology (no JSON object)')
+    if d.get('format') not in (None, FORMAT):
+        raise CorruptFile('not a %s file' % FORMAT)
+    if _ver(file_version(d)) > _ver(APP_VERSION):
+        raise CorruptFile('made by a newer version (%s) than this one (%s)'
+                          % (file_version(d), APP_VERSION))
+    d = copy.deepcopy(d)
+    notes = []
+    say(0.1, 'Reading devices')
+    kinds = {}
+    for key, kind in (('hosts', 'host'), ('switches', 'switch'),
+                      ('accessPoints', 'ap'), ('stations', 'sta'),
+                      ('cars', 'car'), ('controllers', 'ctrl')):
+        items = d.get(key) or []
+        if not isinstance(items, list):
+            raise CorruptFile('"%s" is not a list' % key)
+        for e in items:
+            if not isinstance(e, dict) or not e.get('name'):
+                raise CorruptFile('a device in "%s" has no name' % key)
+            kinds[e['name']] = (kind, e)
+    links = d.get('links') or []
+    if not isinstance(links, list):
+        raise CorruptFile('"links" is not a list')
+    say(0.3, 'Checking cables and links')
+    kept = []
+    for l in links:
+        ends = l.get('nodes') or [l.get('node1'), l.get('node2')]
+        missing = [n for n in ends if n not in kinds]
+        if missing:
+            notes.append('removed a link to a missing device (%s)'
+                         % ', '.join(map(str, missing)))
+            continue
+        kept.append(l)
+    d['links'] = kept
+    say(0.55, 'Giving cables the ports they used')
+    used = {}                       # device -> port numbers taken
+    count = 0
+    for l in kept:
+        if l.get('type') != 'wired':
+            continue                # Wi-Fi, ad-hoc, mesh: no port
+        p = l.setdefault('params', {})
+        for end, key in (('node1', 'port1'), ('node2', 'port2')):
+            name = l[end]
+            taken = used.setdefault(name, [])
+            if p.get(key) is None:
+                kind, e = kinds[name]
+                n = {'kind': kind, 'p': dict(e.get('params') or {})}
+                p[key] = max(taken) + 1 if taken else port_base(n)
+                count += 1
+            taken.append(int(p[key]))
+    if count:
+        notes.append('%d cable end%s got the port Mininet gave them'
+                     % (count, '' if count == 1 else 's'))
+    say(0.85, 'Adding the version tag')
+    d['editor_version'] = APP_VERSION
+    say(1.0, 'Done')
+    return d, notes
+
+
 def load_normalized(path):
-    """Any file saved by the editor -> normalized dict."""
+    """Any file saved by the editor -> normalized dict, fixed up when it
+    comes from an older version."""
     with open(path) as fh:
         d = json.load(fh)
     if d.get('schema') == 'custom':
-        return doc_to_normalized(custom_to_doc(d))
+        tag = d.get('editor_version')
+        d = doc_to_normalized(custom_to_doc(d))
+        d['editor_version'] = tag
+    if needs_migration(d):
+        d = migrate_normalized(d)[0]
     return d
 
 
@@ -2401,6 +2516,11 @@ class Editor(object):
             '\n\nTypical attenuation per wall at 2.4 GHz (5 GHz is usually '
             'a few dB worse). Choose "custom" to type your own value.',
             parent=self.root))
+        hm.add_separator()
+        hm.add_command(label='About...', command=lambda: self.mb.showinfo(
+            'About', 'MiniEdit-WiFi topology editor\nVersion %s\n\nFiles '
+            'are saved with this version; files from older versions are '
+            'fixed up when opened.' % APP_VERSION, parent=self.root))
         m.add_cascade(label='Help', menu=hm)
         if getattr(self, 'titlebar', None):
             self.titlebar.attach_menu(m)          # menus in the title bar
@@ -6908,12 +7028,31 @@ class Editor(object):
             self.open_path(path)
 
     def open_path(self, path):
+        notes, bar = [], None
         try:
-            doc, fmt = read_doc(path)
+            with open(path) as fh:
+                old = needs_migration(json.load(fh))
+        except Exception:
+            old = False
+        if old:                          # older file: show the fix-up
+            bar = FixupProgress(self.root)
+        try:
+            doc, fmt = read_doc(path, bar.step if bar else None, notes)
+        except CorruptFile as e:
+            if bar:
+                bar.close()
+            self.mb.showerror('Open', '%s is corrupted and cannot be fixed '
+                              'automatically:\n\n%s' % (path, e),
+                              parent=self.root)
+            return
         except Exception as e:
+            if bar:
+                bar.close()
             self.mb.showerror('Open', 'Could not read %s\n\n%s' % (path, e),
                               parent=self.root)
             return
+        if bar:
+            bar.close()
         self.cam_saver.flush()                  # old file keeps its camera
         self.from_doc(doc)
         self.path, self.fmt = path, fmt
@@ -6921,7 +7060,10 @@ class Editor(object):
         self.msg = 'Opened %s (%s).' % (os.path.basename(path), fmt)
         self.user_view = False
         self.changed()
-        self.dirty = False
+        self.dirty = bool(notes)            # fixed up: save to keep it
+        if notes:
+            self.msg = ('Updated from an older version (%s). Save to keep '
+                        'the update.' % '; '.join(notes))
         self.update_title()
         self.root.update_idletasks()
         cam = self._view_last or self.view_saved
@@ -7319,7 +7461,10 @@ class StartPage(object):
                  font=('TkDefaultFont', 14, 'bold')).pack(anchor='w',
                                                          pady=(6, 0))
         tk.Label(left, text='topology editor', bg=C['bar'], fg=C['muted']
-                 ).pack(anchor='w', pady=(0, 18))
+                 ).pack(anchor='w')
+        tk.Label(left, text='version %s' % APP_VERSION, bg=C['bar'],
+                 fg=C['muted'], font=('TkDefaultFont', 7)).pack(
+            anchor='w', pady=(0, 18))
         def template(key):
             top.destroy()
             ed.dirty = False                     # nothing to lose yet
@@ -9898,6 +10043,42 @@ class NetworkSettings(object):
         ed.say('Click the ground to add points to %s\'s path (walls are '
                'avoided). Esc or right-click ends.' % n['name'])
         self.top.lower()
+
+
+class FixupProgress(object):
+    """Loading bar shown while an older project file is fixed up."""
+
+    def __init__(self, parent):
+        tk, ttk, _, _ = _tk()
+        top = self.top = tk.Toplevel(parent)
+        top.title('Opening an older project')
+        top.transient(parent)
+        top.resizable(False, False)
+        fr = ttk.Frame(top, padding=16)
+        fr.pack(fill='both', expand=True)
+        ttk.Label(fr, text='Fixing up old markups and data in the project '
+                  'file...', font=FONT_BOLD).pack(anchor='w')
+        self.bar = ttk.Progressbar(fr, length=360, mode='determinate',
+                                   maximum=100)
+        self.bar.pack(fill='x', pady=8)
+        self.text = ttk.Label(fr, text='', foreground='gray')
+        self.text.pack(anchor='w')
+        top.update()
+
+    def step(self, fraction, text):
+        try:
+            self.bar['value'] = 100 * fraction
+            self.text.config(text=text)
+            self.top.update()
+            time.sleep(0.12)                 # readable, not a flash
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.top.destroy()
+        except Exception:
+            pass
 
 
 class DeviceSettings(object):

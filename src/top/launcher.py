@@ -529,6 +529,9 @@ class Launcher(object):
                  font=('TkDefaultFont', 15, 'bold')).pack(anchor='w')
         tk.Label(left, text='simulate a network, or design one in the editor',
                  bg=C['bar'], fg=C['muted']).pack(anchor='w')
+        tk.Label(left, text='version %s' % getattr(ui_kit, 'APP_VERSION', '?'),
+                 bg=C['bar'], fg=C['muted'], font=('TkDefaultFont', 7)
+                 ).pack(anchor='w')
         mb = tk.Menubutton(head, text='Options', bg=C['btn'], fg=C['text'],
                            activebackground=C['hover'],
                            activeforeground=C['text'], relief='flat',
@@ -1028,10 +1031,81 @@ class Launcher(object):
                                      'simulation for 10 minutes.', warn=True)
         self.root.after(300, self.poll_progress)
 
+    def topology_path(self):
+        """The file main.py will run (same order as main.py)."""
+        for path in (self.settings.topology(),
+                     os.path.join(HERE, 'data', 'topology.json'),
+                     os.path.join(HERE, 'resources', 'topology.json')):
+            if path and os.path.isfile(path):
+                return path
+        return None
+
+    def check_topology(self):
+        """Fix a topology saved by an older version (before cable ports)
+        so the simulation reads it right; keep a backup. False when it is
+        corrupted and the simulation must not start."""
+        import json
+        import shutil
+        path = self.topology_path()
+        if not path:
+            return True
+        try:
+            import custom_edit as ce
+        except Exception:
+            return True                  # editor code missing: main.py copes
+        try:
+            with open(path) as fh:
+                d = json.load(fh)
+        except (OSError, ValueError) as e:
+            self.say('%s is corrupted (%s). Open it in the editor to update '
+                     'it.' % (os.path.basename(path), e), warn=True)
+            return False
+        if not isinstance(d, dict) or not (
+                ce.needs_migration(d) or ce._ver(ce.file_version(d)) >
+                ce._ver(ce.APP_VERSION)):
+            return True
+        try:
+            custom = d.get('schema') == 'custom'
+            if custom:
+                tag = d.get('editor_version')
+                d = ce.doc_to_normalized(ce.custom_to_doc(d))
+                d['editor_version'] = tag
+            old = ce.file_version(d)
+            fixed, notes = ce.migrate_normalized(d)
+        except ce.CorruptFile as e:
+            self.say('%s is corrupted and cannot be fixed automatically (%s). '
+                     'Open it in the editor to update it.'
+                     % (os.path.basename(path), e), warn=True)
+            return False
+        backup = '%s.%s.bak' % (path, 'v' + old if old != '0' else 'old')
+        try:
+            shutil.copy2(path, backup)
+            match_owner(backup)
+            if custom:
+                ce.write_doc(ce.normalized_to_doc(fixed), path, 'custom')
+            else:
+                with open(path, 'w') as fh:
+                    json.dump(fixed, fh, indent=2)
+                    fh.write('\n')
+            match_owner(path)
+        except OSError as e:
+            self.say('Could not update %s (%s): the simulation uses the '
+                     'fixed copy in memory.' % (os.path.basename(path), e),
+                     warn=True)
+            return True
+        self.say('Updated %s from %s to %s (%s). Backup: %s'
+                 % (os.path.basename(path), 'version %s' % old if old != '0'
+                    else 'a version before 0.7.2', ce.APP_VERSION,
+                    '; '.join(notes) or 'version tag added',
+                    os.path.basename(backup)))
+        return True
+
     def simulate(self):
         if self.busy:
             return
         if self.running_block():
+            return
+        if not self.check_topology():
             return
         steps = []
         if is_root() and self.v_pause_nm.get():

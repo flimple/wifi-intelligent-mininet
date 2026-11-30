@@ -7196,6 +7196,7 @@ _TINTED = []                 # (widget, name, size, colour key)
 
 
 APP_CLASS = 'Mininet-wifi'        # WM_CLASS: taskbar name and grouping
+APP_VERSION = '0.7.2'             # app version, also tagged into saved files
 
 
 def app_icon_path():
