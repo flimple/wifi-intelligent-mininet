@@ -11669,6 +11669,9 @@ class WifiGUI(object):
                        'view': layout.get('view') or {},
                        'locked_devices': list(layout.get('locked_devices')
                                               or []),
+                       # service icons of hosts, VLAN badges on cables
+                       'icons': dict(layout.get('icons') or {}),
+                       'vlan_tags': dict(layout.get('vlan_tags') or {}),
                        'source': layout.get('source', '')}
         if self._to_win is not None:
             self._to_win.put(self.layout)
