@@ -435,8 +435,11 @@ class Launcher(object):
         self.nm_paused = False
         self.busy = False
         self.sim_name = ''
-        root = self.root = tk.Tk()
+        root = self.root = tk.Tk(className=getattr(
+            ui_kit, 'APP_CLASS', 'Mininet-wifi'))
         root.title('Mininet-WiFi')
+        if ui_kit is not None:
+            ui_kit.set_app_icon(root)
         root.resizable(False, False)
         self.titlebar = None
         if ui_kit is not None:

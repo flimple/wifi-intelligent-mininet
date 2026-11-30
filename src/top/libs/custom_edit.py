@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, set_app_icon, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, set_app_icon, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -600,6 +600,49 @@ def band_of_channel(ch):
         return '2.4' if int(ch) <= 14 else '5'
     except (TypeError, ValueError):
         return '2.4'
+
+
+# The editor shows n / ax on every band; Mininet-WiFi derives the band from
+# the mode name (frequency.py): n2 / ax2 = 2.4 GHz, n / ac / ax5 = 5 GHz,
+# ax / be = 6 GHz. A 2.4 GHz "ax" AP became a 6 GHz radio on channel 1.
+_MW_MODE = {('2.4', 'n'): 'n2', ('2.4', 'ax'): 'ax2', ('5', 'ax'): 'ax5'}
+
+
+def mw_mode(band, mode):
+    """Mininet-WiFi mode name for an editor (band, mode)."""
+    return _MW_MODE.get((band or '2.4', mode), mode)
+
+
+def mw_ap_params(entry):
+    """params of a saved AP entry with the mode Mininet-WiFi expects."""
+    params = dict(entry.get('params') or {})
+    if params.get('mode'):
+        band = entry.get('band') or band_of_channel(params.get('channel'))
+        params['mode'] = mw_mode(band, params['mode'])
+    return params
+
+
+def ap_problems(nd):
+    """[(level, text, device name)]: AP channels that do not exist on the
+    AP's band (hostapd then stops at once: no Wi-Fi from that AP)."""
+    out = []
+    for e in nd.get('accessPoints') or []:
+        p = e.get('params') or {}
+        band = e.get('band') or band_of_channel(p.get('channel'))
+        ch = str(p.get('channel') or '')
+        if ch and ch not in CHANNELS.get(band, []):
+            out.append(('bad', '%s: channel %s does not exist on %s GHz '
+                        '(use %s): the AP will not start.' % (
+                            e['name'], ch, band,
+                            ', '.join(CHANNELS.get(band, [])[:4]) + '...'),
+                        e['name']))
+        mode = p.get('mode')
+        if mode and mode not in MODES.get(band, ALL_MODES) and \
+                mode not in _MW_MODE.values():
+            out.append(('bad', '%s: mode %s is not a %s GHz mode (use %s).'
+                        % (e['name'], mode, band,
+                           ', '.join(MODES.get(band, []))), e['name']))
+    return out
 
 
 def coerce(f, v):
@@ -1259,7 +1302,8 @@ def script_from_normalized(nd):
     w(I + "info('*** Creating nodes\\n')")
     for kind in KINDS:
         for e in nd.get(LIST_KEY[kind]) or []:
-            parts = [repr(e['name'])] + _kwargs(e.get('params') or {})
+            parts = [repr(e['name'])] + _kwargs(
+                mw_ap_params(e) if kind == 'ap' else e.get('params') or {})
             w(I + '%s = net.%s(%s)' % (_pyvar(e['name']), ADD_CALL[kind],
                                       ', '.join(parts)))
     prop = nw.get('propagation') or {}
@@ -1543,7 +1587,8 @@ def build_network(nd, validate=None):
     dhcp_names = dhcp_station_names(nd)
     for kind in KINDS:
         for e in nd.get(LIST_KEY[kind]) or []:
-            params = dict(e.get('params') or {})
+            params = mw_ap_params(e) if kind == 'ap' else \
+                dict(e.get('params') or {})
             if e.get('name') in dhcp_names:
                 params['ip'] = None
             for ck in ('cls', 'controller'):
@@ -1901,7 +1946,8 @@ class Editor(object):
         self.target = (50.0, 50.0, 0.0)
 
         self.props = Properties('editor')
-        root = self.root = tk.Tk()
+        root = self.root = tk.Tk(className=APP_CLASS)
+        set_app_icon(root)
         apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.geometry(self.props.get('window', 'geometry', '1300x840'))
         root.minsize(640, 480)
@@ -6092,7 +6138,7 @@ class Editor(object):
             ids = dict((n['name'], n['id']) for n in nodes)
             for text in schema_problems(nd):
                 issues.append(('bad', text, None))
-            for level, text, name in station_problems(nd):
+            for level, text, name in ap_problems(nd) + station_problems(nd):
                 issues.append((level, text, ids.get(name)))
         if not issues:
             issues.append(('ok', 'No problems found. The network should '
@@ -9273,8 +9319,12 @@ class NetworkSettings(object):
                            'DATA_DIR', '.')
         fr = ttk.Frame(nb, padding=8)
         nb.add(fr, text='Accounts')
+        # the database the network's auth service uses (Auth services tab),
+        # not always the default auth/auth.json
+        rel = next((a.get('database') for a in section(self.ed, 'auth')
+                    if a.get('database')), 'auth/auth.json')
         try:
-            self.db = db = open_auth_db(data_dir)
+            self.db = db = open_auth_db(data_dir, rel)
         except OSError as e:             # e.g. left root-owned by a run
             self.db = None
             ttk.Label(fr, text='The accounts file cannot be read:\n%s\n\n'

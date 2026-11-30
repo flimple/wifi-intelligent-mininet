@@ -4695,6 +4695,9 @@ def dhcp_setup(d, vlan, intf, work):
                 '--port=0', '--bind-interfaces', '--interface=%s' % intf,
                 '--except-interface=lo', '--dhcp-authoritative',
                 '--dhcp-leasefile=%s.leases' % base, '--log-facility=-',
+                # own pid file: the default /var/run/dnsmasq.pid is shared by
+                # every server (and a system dnsmasq), so all but one died
+                '--pid-file=%s.pid' % base,
                 '--dhcp-range=%s,%s,%s,%ds' % (rng[0], rng[1], net.netmask,
                                                lease),
                 '--dhcp-option=option:router,%s' % gw,
@@ -4991,7 +4994,12 @@ class NetConfig(object):
             lines = hostapd_conf(base, intf.name, ssids, sec_of, mac)
             self.write(conf, '\n'.join(lines) + '\n')
             self.hostapd[e['name']] = (conf, ssids, intf.name)
-            self._restart_hostapd(ap, conf, intf.name)
+            self._restart_hostapd(ap, conf, intf.name,
+                                  bss_names(intf.name, ssids)[1:])
+            self._wmediumd_bss(ap, intf, [
+                (name, rec.get('bssid') or bss_mac(mac, i))
+                for i, (name, rec) in enumerate(zip(
+                    bss_names(intf.name, ssids), ssids)) if i and mac])
             intf.ssid = ssids[0]['ssid']
             for name, rec in zip(bss_names(intf.name, ssids), ssids):
                 v = vlans.get(rec.get('vlan'))
@@ -5004,6 +5012,43 @@ class NetConfig(object):
             self.say('%s: %s' % (e['name'], ', '.join(
                 '%s (%s)' % (s['ssid'], s.get('security', 'open'))
                 for s in ssids)))
+
+    def _wmediumd_bss(self, ap, intf, bsses):
+        """wmediumd forwards frames only between the addresses it knows:
+        the radios Mininet-WiFi created. An AP's extra SSIDs send from their
+        own BSSIDs, so without this their beacons were dropped and only the
+        first SSID of each AP could be seen. Register each BSSID at the
+        AP's position, power and gain (no-op without wmediumd)."""
+        if not bsses:
+            return
+        try:
+            from mn_wifi.wmediumdConnector import (
+                w_server, w_pos, w_txpower, w_gain, WmediumdIntfRef)
+        except ImportError:
+            return
+        if not w_server.connected:
+            return
+        done = getattr(self, '_wm_bss', set())
+        self._wm_bss = done
+        pos = [float(c) for c in (getattr(ap, 'position', None) or
+                                  (0, 0, 0))][:3]
+        for name, bssid in bsses:
+            ref = WmediumdIntfRef(ap.name, name, bssid)
+            try:
+                if bssid not in done:
+                    code = w_server.send_add(bssid)[0]
+                    if code not in (0, 2):        # success, already known
+                        raise RuntimeError('wmediumd code %s' % code)
+                    done.add(bssid)
+                w_server.update_pos(w_pos(ref, pos))
+                w_server.update_txpower(w_txpower(
+                    ref, int(getattr(intf, 'txpower', 14) or 14)))
+                w_server.update_gain(w_gain(
+                    ref, int(getattr(intf, 'antennaGain', 5) or 5)))
+            except Exception as err:
+                self.problem('%s: wmediumd does not know SSID interface %s '
+                             '(%s): stations will not see that SSID'
+                             % (ap.name, name, err))
 
     def _hostapd_pids(self, conf, intf=None):
         """hostapd processes on this file, and (intf given) leftovers of
@@ -5018,13 +5063,22 @@ class NetConfig(object):
                     (tail and os.path.basename(a).endswith(tail))
                     for a in argv[1:])]
 
-    def _restart_hostapd(self, ap, conf, intf):
-        for pid in self._hostapd_pids(conf, intf):
+    def _restart_hostapd(self, ap, conf, intf, extra=()):
+        """extra: the interfaces of the AP's other SSIDs (intf-1, intf-2...).
+        The old hostapd removes them as it exits; a new one started before
+        that fails with "Could not connect to kernel driver" on one of them
+        (seen on a random AP each run)."""
+        pids = self._hostapd_pids(conf, intf)
+        for pid in pids:
             self.rt._kill(pid)
         for _ in range(25):
-            if not os.path.exists('/var/run/hostapd/%s' % intf):
+            if not os.path.exists('/var/run/hostapd/%s' % intf) and \
+                    not any(os.path.exists('/proc/%d' % p) for p in pids):
                 break
             self.rt._sleep(0.2)
+        for name in extra:                   # left behind: remove it
+            if os.path.exists('/sys/class/net/%s' % name):
+                self.rt._run(['iw', 'dev', name, 'del'])
         self.run(ap, ['hostapd', '-B', conf], timeout=20)
 
     def start_radius(self, auth):
@@ -5211,8 +5265,32 @@ class NetConfig(object):
                 mode = 'trunk'
             for argv in router_plan(self.nd, name, intf, mode):
                 self.run(node, argv)
+            if mode == 'trunk':
+                self._move_trunk_ip(node, intf)
             self.router_intf = getattr(self, 'router_intf', {})
             self.router_intf[name] = (intf, mode)
+
+    def _move_trunk_ip(self, node, intf):
+        """A trunk carries tagged frames only: the router's own address
+        (params.ip, on the untagged port) shares a VLAN subnet with the
+        VLAN interface, so replies left untagged and the switch dropped
+        them (h1 -> r1 failed). Move it onto that VLAN's interface."""
+        try:
+            ip, plen = node.intf(intf).IP(), node.intf(intf).prefixLen
+        except Exception:
+            return
+        if not ip:
+            return
+        for v in self.entries('vlans'):
+            if not v.get('subnet') or v.get('id') is None:
+                continue
+            if ipaddress.ip_address(ip) in ipaddress.ip_network(
+                    v['subnet'], strict=False):
+                self.run(node, ['ip', 'addr', 'del', '%s/%s' % (ip, plen),
+                                'dev', intf])
+                self.run(node, ['ip', 'addr', 'add', '%s/%s' % (ip, plen),
+                                'dev', vlan_intf(intf, v)])
+                return
 
     def _dhcp_intf(self, node, vlan):
         ri = getattr(self, 'router_intf', {}).get(node.name)
@@ -6768,6 +6846,37 @@ def clear_icon_cache():
 
 
 _TINTED = []                 # (widget, name, size, colour key)
+
+
+APP_CLASS = 'Mininet-wifi'        # WM_CLASS: taskbar name and grouping
+
+
+def app_icon_path():
+    """resources/ico.png next to the sources, or next to a compiled tool."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for base in (os.path.dirname(here), here,
+                 os.path.dirname(os.path.realpath(sys.argv[0]))):
+        p = os.path.join(base, 'resources', 'ico.png')
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def set_app_icon(root):
+    """The app's icon on every window of this Tk (taskbar, Alt+Tab),
+    instead of the generic Python / Tk one. Tk 8.6 reads PNG itself."""
+    p = app_icon_path()
+    if not p:
+        return
+    try:
+        import tkinter
+        img = tkinter.PhotoImage(master=root, file=p)
+        big = img.subsample(max(1, img.width() // 128))
+        small = img.subsample(max(1, img.width() // 32))
+        root.iconphoto(True, big, small)
+        root._wim_icon = (img, big, small)        # keep them alive
+    except Exception:                    # never block a window over an icon
+        pass
 
 
 def bind_icon(w, name, size, key):
@@ -11458,7 +11567,8 @@ class _Window(object):
         self.scale, self.pan = 1.0, [0.0, 0.0]
         self.target = (0.0, 0.0, 0.0)
 
-        root = self.root = tk.Tk()
+        root = self.root = tk.Tk(className=APP_CLASS)
+        set_app_icon(root)
         apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.title(cfg['title'])
         root.configure(bg=C['bar'])
