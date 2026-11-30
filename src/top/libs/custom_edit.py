@@ -4483,11 +4483,16 @@ class Editor(object):
             sticky = self.drag if self.drag and self.drag.get('sticky') \
                 else None
             if sticky:                      # second click: the other end
-                self.drag = None
+                # a click that leaks out of the port dialog as it closes
+                # (some desktops pass it on to the map) must not count
+                if time.monotonic() - sticky.get('since', 0) < 0.5:
+                    return
                 if nid and nid != sticky['from']:
+                    self.drag = None
                     self.add_link(sticky['from'], nid, sticky['port'])
-                else:
-                    self.msg = 'Cable cancelled.'
+                else:                       # empty spot: keep the cable
+                    self.msg = ('Click the device to plug the other end '
+                                'into (Esc or right-click cancels).')
                     self.redraw()
                 return
             if nid and self.link_kind.get() == 'wired' and \
@@ -4499,7 +4504,8 @@ class Editor(object):
                 if pa is None:
                     return
                 self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y),
-                             'sticky': True, 'port': pa}
+                             'sticky': True, 'port': pa,
+                             'since': time.monotonic()}
                 self.follow_cable()
                 self.msg = ('%s %s: now click the device at the other end '
                             '(Esc cancels).' % (n['name'], port_label(
@@ -4864,6 +4870,10 @@ class Editor(object):
         right = 2 if self.root.tk.call('tk', 'windowingsystem') == 'aqua' \
             else 3                      # macOS numbers the right button 2
         if not getattr(self, 'pan_moved', True) and e.num == right:
+            if self.drag and self.drag.get('sticky'):   # cancel the cable
+                self.drag = None
+                self.msg = 'Cable cancelled.'
+                return self.redraw()
             self.context_menu(e.x, e.y, e.x_root, e.y_root)
 
     def zoom(self, e, direction):
