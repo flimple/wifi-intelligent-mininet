@@ -5927,14 +5927,221 @@ def stop_at_walls(walls, a, b, margin=WALL_MARGIN):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps):
+# ==========================================================================
+# simulator API: add-on connections
+# ==========================================================================
+# An outside script (an add-on) connects with the id and key, then asks for
+# an add-on connection: addon_register(name, description, functions=[...]).
+# The user confirms it in the 3D viewer; accepted, the add-on gets a panel
+# with a button per function. Buttons reach the script through
+# addon_wait() (long poll), the script answers with addon_result() and can
+# write to the panel with addon_log(). Either side closes it at any time
+# (addon_close(), or the panel's Disconnect / its window closed). While it
+# is connected the script uses the whole API: every device, every setting.
+#
+# A function: {"name": "optimize", "label": "Optimize now", "description":
+#   "...", "color": "#2563eb", "text_color": "#ffffff",
+#   "icon": "wifi" | {"builtin": "wifi"} | {"path": "/x/y.png"} |
+#           {"data": "<base64 PNG / GIF>"}}
+ADDON_TIMEOUT_S = 45.0      # no addon_wait for this long: the script is gone
+ADDON_MAX_FUNCTIONS = 24
+
+
+def _clean_icon(icon):
+    """Accepted icon specs (see above), anything else dropped."""
+    if isinstance(icon, str):
+        return {'builtin': icon} if icon in ICON_NAMES else None
+    if not isinstance(icon, dict):
+        return None
+    if icon.get('builtin') in ICON_NAMES:
+        return {'builtin': icon['builtin']}
+    if isinstance(icon.get('path'), str):
+        return {'path': icon['path']}
+    if isinstance(icon.get('data'), str) and len(icon['data']) < 400000:
+        return {'data': icon['data']}
+    return None
+
+
+def _clean_color(c, default):
+    return c if isinstance(c, str) and re.fullmatch(
+        r'#[0-9a-fA-F]{6}', c) else default
+
+
+class Addons(object):
+    """Add-on connections of the simulator API (mixed into Runtime)."""
+
+    ADDON_API = ('addon_register', 'addon_wait', 'addon_result', 'addon_log',
+                 'addon_close', 'addon_list')
+    ADDON_DIRECT = ADDON_API              # no node access: never queued
+
+    def _addons(self):
+        if not hasattr(self, '_addon_tab'):
+            self._addon_tab = {}
+            self._addon_lock = threading.Condition()
+            self._addon_ids = itertools.count(1)
+            threading.Thread(target=self._addon_sweep, daemon=True,
+                             name='simapi-addons').start()
+        return self._addon_tab
+
+    def _to_viewer(self, msg):
+        q = getattr(self.gui, '_to_win', None)
+        if q is None:
+            return False
+        try:
+            q.put(msg)
+            return True
+        except Exception:
+            return False
+
+    def addon_register(self, name, description='', functions=(),
+                       version='', author='', icon=None, color=None):
+        """Ask for an add-on connection; the user confirms it in the viewer.
+        Returns {"addon_id": ..., "state": "pending"}; addon_wait() then
+        reports "accepted" or "rejected"."""
+        tab = self._addons()
+        if getattr(self.gui, '_to_win', None) is None:
+            raise ApiError(E_FAILED, 'no 3D viewer to confirm the add-on in')
+        fns, seen = [], set()
+        for f in list(functions or [])[:ADDON_MAX_FUNCTIONS]:
+            if not isinstance(f, dict) or not f.get('name') or \
+                    f['name'] in seen:
+                continue
+            seen.add(f['name'])
+            fns.append({'name': str(f['name'])[:64],
+                        'label': str(f.get('label') or f['name'])[:48],
+                        'description': str(f.get('description') or '')[:400],
+                        'color': _clean_color(f.get('color'), '#2563eb'),
+                        'text_color': _clean_color(f.get('text_color'),
+                                                   '#ffffff'),
+                        'icon': _clean_icon(f.get('icon'))})
+        if not fns:
+            raise ApiError(-32602, 'an add-on needs at least one function')
+        with self._addon_lock:
+            aid = 'a%d' % next(self._addon_ids)
+            tab[aid] = {'id': aid, 'state': 'pending', 'events': [],
+                        'seen': time.time(),
+                        'info': {'name': str(name)[:60],
+                                 'description': str(description)[:1000],
+                                 'version': str(version)[:20],
+                                 'author': str(author)[:60],
+                                 'icon': _clean_icon(icon),
+                                 'color': _clean_color(color, '#2563eb')},
+                        'functions': fns, 'calls': itertools.count(1)}
+        self._to_viewer({'type': 'addon_request', 'id': aid,
+                         'info': tab[aid]['info'], 'functions': fns})
+        return {'addon_id': aid, 'state': 'pending'}
+
+    def _addon(self, addon_id):
+        a = self._addons().get(addon_id)
+        if a is None:
+            raise ApiError(-32602, 'no add-on %r' % addon_id)
+        return a
+
+    def _addon_push(self, a, event):
+        with self._addon_lock:
+            a['events'].append(event)
+            self._addon_lock.notify_all()
+
+    def addon_wait(self, addon_id, timeout_s=20.0):
+        """Next events for the add-on (waits up to timeout_s): accepted,
+        rejected, invoke {function, call_id}, closed {reason}."""
+        a = self._addon(addon_id)
+        end = time.time() + max(0.0, min(float(timeout_s), 30.0))
+        with self._addon_lock:
+            a['seen'] = time.time()
+            while not a['events'] and time.time() < end and \
+                    a['state'] != 'gone':
+                self._addon_lock.wait(min(1.0, end - time.time()))
+                a['seen'] = time.time()
+            out, a['events'] = a['events'], []
+        return out
+
+    def addon_result(self, addon_id, call_id, ok=True, message=''):
+        """The function the user pressed has finished: shown on its panel."""
+        a = self._addon(addon_id)
+        self._to_viewer({'type': 'addon_event', 'id': addon_id,
+                         'call_id': call_id, 'ok': bool(ok),
+                         'text': str(message)[:2000], 'done': True})
+        return True
+
+    def addon_log(self, addon_id, message, level='info'):
+        """A line in the add-on's panel log (level info / warn / error)."""
+        a = self._addon(addon_id)
+        if a['state'] != 'accepted':
+            return False
+        self._to_viewer({'type': 'addon_event', 'id': addon_id,
+                         'text': str(message)[:2000],
+                         'level': level if level in ('info', 'warn', 'error')
+                         else 'info'})
+        return True
+
+    def addon_close(self, addon_id, reason='closed by the add-on'):
+        a = self._addons().get(addon_id)
+        if a is None or a['state'] == 'gone':
+            return False
+        self._addon_end(a, reason, tell_script=False)
+        return True
+
+    def addon_list(self):
+        return [{'id': a['id'], 'name': a['info']['name'],
+                 'state': a['state']} for a in self._addons().values()
+                if a['state'] != 'gone']
+
+    # -- from the viewer (WifiGUI._handle)
+    def addon_decision(self, addon_id, accepted):
+        a = self._addons().get(addon_id)
+        if a is None or a['state'] != 'pending':
+            return
+        a['state'] = 'accepted' if accepted else 'gone'
+        self._addon_push(a, {'type': 'accepted' if accepted else 'rejected'})
+        if accepted:
+            self._to_viewer({'type': 'addon_panel', 'id': addon_id,
+                             'info': a['info'], 'functions': a['functions']})
+
+    def addon_invoke(self, addon_id, function):
+        a = self._addons().get(addon_id)
+        if a is None or a['state'] != 'accepted':
+            return
+        if function not in [f['name'] for f in a['functions']]:
+            return
+        call = next(a['calls'])
+        self._addon_push(a, {'type': 'invoke', 'function': function,
+                             'call_id': call})
+
+    def addon_user_close(self, addon_id):
+        a = self._addons().get(addon_id)
+        if a is not None and a['state'] != 'gone':
+            self._addon_end(a, 'closed in the simulation', tell_script=True)
+
+    def _addon_end(self, a, reason, tell_script):
+        a['state'] = 'gone'
+        if tell_script:
+            self._addon_push(a, {'type': 'closed', 'reason': reason})
+        else:
+            with self._addon_lock:
+                self._addon_lock.notify_all()
+        self._to_viewer({'type': 'addon_closed', 'id': a['id'],
+                         'reason': reason})
+
+    def _addon_sweep(self):
+        while True:
+            time.sleep(5)
+            now = time.time()
+            for a in list(self._addon_tab.values()):
+                if a['state'] != 'gone' and now - a['seen'] > ADDON_TIMEOUT_S:
+                    self._addon_end(a, 'the add-on stopped answering',
+                                    tell_script=True)
+
+
+class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps, Addons):
     """Live view and control of one Mininet-WiFi network."""
 
     API = ('devices', 'get_stats', 'get_position', 'set_position') + \
         NetOps.NETOPS_API + Measures.MEASURES_API + Routines.ROUTINES_API + \
-        Heatmaps.HEATMAP_API + ConfigAPI.CONFIG_API
+        Heatmaps.HEATMAP_API + ConfigAPI.CONFIG_API + Addons.ADDON_API
     DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT + \
-        Routines.ROUTINES_DIRECT + Heatmaps.HEATMAP_DIRECT
+        Routines.ROUTINES_DIRECT + Heatmaps.HEATMAP_DIRECT + \
+        Addons.ADDON_DIRECT
 
     def __init__(self, net, gui=None, data=None, walls=None):
         self.net = net
@@ -6546,6 +6753,149 @@ class SimulationClient(object):
             return self.call(name, **kwargs)
         method.__name__ = name
         return method
+
+
+class Addon(object):
+    """Write an add-on for a running simulation:
+
+        addon = Addon(sim_id, key, 'Intelligent Wi-Fi', 'What it does',
+                      version='1.0', author='me', icon='wifi')
+
+        @addon.function('Optimize now', color='#2563eb', icon='bolt',
+                        description='Move every station to its best AP')
+        def optimize(sim, addon):
+            ...                        # sim: the whole simulator API
+            return 'moved 3 stations'  # shown on the panel
+
+        addon.run()                    # asks the user, then serves buttons
+
+    icon: a built-in name (ICON_NAMES), {"path": "x.png"} or {"data":
+    base64 PNG / GIF bytes}. Functions run one at a time in a worker
+    thread; addon.log() writes to the panel while they run. run() returns
+    when the user disconnects, the simulation ends or Ctrl+C."""
+
+    def __init__(self, sim_id, key, name, description='', version='',
+                 author='', icon=None, color=None, directory=None):
+        self.sim_id, self.key, self.directory = sim_id, key, directory
+        self.info = dict(name=name, description=description, version=version,
+                         author=author, icon=icon, color=color)
+        self.functions, self._fns = [], {}
+        self.addon_id = None
+        self.sim = None                   # API for the functions
+        self._events = self._logc = None
+        self._lock = threading.Lock()
+        self._jobs = queue.Queue()
+        self.connected = threading.Event()
+        self.stopped = threading.Event()
+
+    def function(self, label=None, description='', color='#2563eb',
+                 text_color='#ffffff', icon=None, name=None):
+        """Decorator: fn(sim, addon) becomes a button on the panel."""
+        def wrap(fn):
+            n = name or fn.__name__
+            self.functions.append({'name': n, 'label': label or n,
+                                   'description': description,
+                                   'color': color, 'text_color': text_color,
+                                   'icon': icon})
+            self._fns[n] = fn
+            return fn
+        return wrap
+
+    def log(self, text, level='info'):
+        """A line on the add-on's panel (and in this terminal)."""
+        print('[%s] %s' % (level, text), flush=True)
+        if self.addon_id is None or self.stopped.is_set():
+            return
+        try:
+            with self._lock:
+                self._logc.addon_log(addon_id=self.addon_id,
+                                     message=str(text), level=level)
+        except Exception:
+            pass
+
+    def client(self):
+        """One more API connection (for a background thread of your own)."""
+        return connect(self.sim_id, self.key, directory=self.directory)
+
+    def _worker(self):
+        while not self.stopped.is_set():
+            job = self._jobs.get()
+            if job is None:
+                return
+            name, call = job
+            try:
+                res = self._fns[name](self.sim, self)
+                ok, msg = True, '' if res is None else str(res)
+            except Exception as e:                      # shown, not fatal
+                ok, msg = False, '%s: %s' % (type(e).__name__, e)
+            print('[%s] %s: %s' % ('ok' if ok else 'error', name, msg),
+                  flush=True)
+            try:
+                with self._lock:
+                    self._logc.addon_result(addon_id=self.addon_id,
+                                            call_id=call, ok=ok,
+                                            message=msg)
+            except Exception:
+                pass
+
+    def run(self):
+        """Ask for the connection, then serve the panel's buttons."""
+        self._events, self._logc, self.sim = (self.client(), self.client(),
+                                              self.client())
+        r = self._events.addon_register(functions=self.functions,
+                                        **self.info)
+        self.addon_id = r['addon_id']
+        print('*** waiting for the user to allow "%s" in the simulation '
+              '(3D viewer)...' % self.info['name'], flush=True)
+        worker = threading.Thread(target=self._worker, daemon=True)
+        worker.start()
+        reason = 'stopped'
+        try:
+            while not self.stopped.is_set():
+                # shorter than the client's 10 s socket timeout
+                for ev in self._events.addon_wait(addon_id=self.addon_id,
+                                                  timeout_s=8):
+                    t = ev.get('type')
+                    if t == 'accepted':
+                        self.connected.set()
+                        print('*** connected: the panel is open in the '
+                              'simulation', flush=True)
+                        self.on_connect()
+                    elif t == 'rejected':
+                        reason = 'refused by the user'
+                        self.stopped.set()
+                    elif t == 'closed':
+                        reason = ev.get('reason') or 'closed'
+                        self.stopped.set()
+                    elif t == 'invoke':
+                        self._jobs.put((ev['function'], ev['call_id']))
+        except KeyboardInterrupt:
+            reason = 'stopped with Ctrl+C'
+            try:
+                self._events.addon_close(addon_id=self.addon_id,
+                                         reason='the add-on stopped')
+            except Exception:
+                pass
+        except (OSError, ApiError) as e:
+            reason = 'connection lost (%s)' % e
+        finally:
+            self.stopped.set()
+            self._jobs.put(None)
+            self.on_disconnect(reason)
+            for c in (self._events, self._logc, self.sim):
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        print('*** disconnected: %s' % reason, flush=True)
+        return reason
+
+    # hooks for subclasses / scripts
+    def on_connect(self):
+        pass
+
+    def on_disconnect(self, reason):
+        pass
 
 
 def connect(sim_id, key, timeout_s=10.0, directory=None):
@@ -9860,6 +10210,164 @@ class _LongPress(object):
         self.win.context_menu(x, y, xr, yr)
 
 
+def addon_icon(spec, size=18, color='#ffffff'):
+    """PhotoImage for an add-on icon spec: built-in name, file path or
+    base64 image bytes (PNG / GIF). None when it cannot be read."""
+    if not spec:
+        return None
+    if spec.get('builtin'):
+        return icon(spec['builtin'], size, color)
+    import tkinter
+    try:
+        if spec.get('path'):
+            try:                                  # any format, scaled
+                from PIL import Image, ImageTk
+                img = Image.open(os.path.expanduser(spec['path']))
+                img.thumbnail((size, size))
+                return ImageTk.PhotoImage(img)
+            except ImportError:
+                ph = tkinter.PhotoImage(file=os.path.expanduser(spec['path']))
+        else:
+            try:
+                import base64
+                import io
+                from PIL import Image, ImageTk
+                img = Image.open(io.BytesIO(base64.b64decode(spec['data'])))
+                img.thumbnail((size, size))
+                return ImageTk.PhotoImage(img)
+            except ImportError:
+                ph = tkinter.PhotoImage(data=spec['data'])
+        k = max(1, ph.width() // size)
+        return ph.subsample(k) if k > 1 else ph
+    except Exception:
+        return None
+
+
+class AddonPanel(object):
+    """The window of a connected add-on: its information, a button per
+    function (the add-on's colours and icons), a log, Disconnect."""
+
+    def __init__(self, win, aid, info, functions):
+        tk = win.tk
+        self.win, self.aid, self.info = win, aid, info
+        self.busy = {}                           # function -> button
+        top = self.top = tk.Toplevel(win.root)
+        top.title('Add-on: %s' % info.get('name'))
+        top.configure(bg=C['bg'])
+        top.minsize(360, 300)
+        top.protocol('WM_DELETE_WINDOW', self.disconnect)
+        head = tk.Frame(top, bg=C['bar'], padx=14, pady=10)
+        head.pack(fill='x')
+        self._imgs = []
+        hi = addon_icon(info.get('icon'), 36, info.get('color') or C['ap']) \
+            or icon('auto', 36, info.get('color') or C['ap'])
+        if hi is not None:
+            self._imgs.append(hi)
+            tk.Label(head, image=hi, bg=C['bar']).pack(side='left',
+                                                       padx=(0, 10))
+        txt = tk.Frame(head, bg=C['bar'])
+        txt.pack(side='left', fill='x', expand=True)
+        tk.Label(txt, text=info.get('name') or 'Add-on', bg=C['bar'],
+                 fg=C['text'], font=(FONT[0], 13, 'bold')).pack(anchor='w')
+        meta = '  ·  '.join(x for x in (
+            ('version %s' % info['version']) if info.get('version') else '',
+            ('by %s' % info['author']) if info.get('author') else '') if x)
+        if meta:
+            tk.Label(txt, text=meta, bg=C['bar'], fg=C['muted'],
+                     font=FONT_SMALL).pack(anchor='w')
+        self.status = tk.Label(head, text='● connected', bg=C['bar'],
+                               fg='#16a34a', font=FONT_SMALL)
+        self.status.pack(side='right', anchor='n')
+        if info.get('description'):
+            tk.Label(top, text=info['description'], bg=C['bg'],
+                     fg=C['muted'], wraplength=420, justify='left',
+                     padx=14, pady=6).pack(anchor='w')
+        grid = tk.Frame(top, bg=C['bg'], padx=12, pady=4)
+        grid.pack(fill='x')
+        for i, f in enumerate(functions):
+            b = tk.Label(grid, text='  ' + f['label'], bg=f['color'],
+                         fg=f['text_color'], font=(FONT[0], 10, 'bold'),
+                         padx=12, pady=8, anchor='w', cursor='hand2',
+                         compound='left')
+            im = addon_icon(f.get('icon'), 18, f['text_color'])
+            if im is not None:
+                self._imgs.append(im)
+                b.configure(image=im)
+            b.grid(row=i // 2, column=i % 2, sticky='we', padx=4, pady=4)
+            grid.columnconfigure(i % 2, weight=1)
+            hoverable(b, f['color'], _shade(f['color'], 0.15),
+                      _shade(f['color'], -0.15))
+            b.bind('<ButtonRelease-1>', lambda e, f=f, b=b: self.invoke(f, b))
+            if f.get('description'):
+                _Hint(b, f['description'])
+            b._fn = f
+        tk.Label(top, text='ACTIVITY', bg=C['bg'], fg=C['muted'],
+                 font=(FONT[0], 7, 'bold'), padx=14).pack(anchor='w',
+                                                           pady=(8, 0))
+        lw = tk.Frame(top, bg=C['bg'], padx=12)
+        lw.pack(fill='both', expand=True)
+        self.log = tk.Text(lw, height=8, bg=C.get('surface2', C['bar']),
+                           fg=C['text'], relief='flat', wrap='word',
+                           font=('TkFixedFont', 9), padx=6, pady=4)
+        self.log.pack(fill='both', expand=True)
+        for tag, col in (('warn', C['warn']), ('error', '#dc2626'),
+                         ('ok', '#16a34a'), ('muted', C['muted'])):
+            self.log.tag_configure(tag, foreground=col)
+        self.log.configure(state='disabled')
+        bar = tk.Frame(top, bg=C['bg'], padx=12, pady=10)
+        bar.pack(fill='x')
+        d = tk.Label(bar, text='Disconnect', bg='#dc2626', fg='#ffffff',
+                     padx=12, pady=4, cursor='hand2')
+        d.pack(side='right')
+        d.bind('<ButtonRelease-1>', lambda e: self.disconnect())
+        hoverable(d, '#dc2626', '#b91c1c')
+        tk.Label(bar, text='While connected it may read and change every '
+                 'device.', bg=C['bg'], fg=C['muted'],
+                 font=FONT_SMALL).pack(side='left')
+        self.write('Connected. Choose an action.', 'muted')
+
+    def write(self, text, tag=None):
+        self.log.configure(state='normal')
+        self.log.insert('end', time.strftime('%H:%M:%S  ') + text + '\n', tag)
+        self.log.see('end')
+        self.log.configure(state='disabled')
+
+    def invoke(self, f, b):
+        if self.status.cget('text').endswith('disconnected'):
+            return
+        self.busy.setdefault(f['name'], []).append(b)
+        b.configure(text='  %s  …' % f['label'])
+        self.write('▶ %s' % f['label'], 'muted')
+        self.win.send(('addon_invoke', self.aid, f['name']))
+
+    def event(self, item):
+        text = item.get('text') or ''
+        if item.get('done'):
+            for name, bs in list(self.busy.items()):
+                if bs:
+                    b = bs.pop(0)
+                    b.configure(text='  ' + b._fn['label'])
+                    break
+            self.write(('✔ ' if item.get('ok') else '✖ ') +
+                       (text or 'done'), 'ok' if item.get('ok') else 'error')
+        elif text:
+            lvl = item.get('level')
+            self.write(text, lvl if lvl in ('warn', 'error') else None)
+
+    def closed(self, reason):
+        self.status.configure(text='● disconnected', fg=C['muted'])
+        self.write('Disconnected: %s' % reason, 'warn')
+
+    def disconnect(self):
+        if not self.status.cget('text').endswith('disconnected'):
+            self.win.send(('addon_close', self.aid))
+            self.closed('closed here')
+        try:
+            self.top.destroy()
+        except Exception:
+            pass
+
+
 class _Hint(object):
     """Hover help for a widget (shows after a short delay)."""
 
@@ -12258,6 +12766,12 @@ class WifiGUI(object):
             self._assoc(msg[1], msg[2])
         elif kind == 'disassoc':
             self._disassoc(msg[1])
+        elif kind == 'addon_decision' and self.runtime is not None:
+            self.runtime.addon_decision(msg[1], bool(msg[2]))
+        elif kind == 'addon_invoke' and self.runtime is not None:
+            self.runtime.addon_invoke(msg[1], msg[2])
+        elif kind == 'addon_close' and self.runtime is not None:
+            self.runtime.addon_user_close(msg[1])
         elif kind == 'autoconnect':
             node = self._node(msg[1])
             if node is None:
@@ -12859,6 +13373,10 @@ class _Window(object):
                 elif isinstance(item, dict) and item.get('type') == 'tool_out':
                     self.tool_out(item.get('key', ''), item.get('text', ''))
                     continue
+                elif isinstance(item, dict) and str(item.get('type', '')
+                                                    ).startswith('addon_'):
+                    self.addon_message(item)
+                    continue
                 elif isinstance(item, dict) and item.get('type') == 'notice':
                     self.notice = (item.get('text', ''), time.time() + 8)
                 else:
@@ -13236,6 +13754,120 @@ class _Window(object):
             self.outq.put(msg)
         except Exception:
             pass
+
+    # ------------------------------------------------------ add-ons ----
+    def addon_message(self, item):
+        panels = self.__dict__.setdefault('addon_panels', {})
+        kind, aid = item.get('type'), item.get('id')
+        if kind == 'addon_request':
+            self.addon_confirm(aid, item.get('info') or {},
+                               item.get('functions') or [])
+        elif kind == 'addon_panel':
+            panels[aid] = AddonPanel(self, aid, item.get('info') or {},
+                                     item.get('functions') or [])
+            self.notice = ('Add-on %s connected.' % (item.get('info') or {})
+                           .get('name'), time.time() + 6)
+        elif kind == 'addon_event' and aid in panels:
+            try:
+                panels[aid].event(item)
+            except Exception:
+                pass
+        elif kind == 'addon_closed':
+            p = panels.pop(aid, None)
+            if p is not None:
+                try:
+                    p.closed(item.get('reason') or 'closed')
+                except Exception:
+                    pass
+            dlg = self.__dict__.get('addon_dialogs', {}).pop(aid, None)
+            if dlg is not None:
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+            self.notice = ('Add-on disconnected: %s'
+                           % (item.get('reason') or ''), time.time() + 6)
+
+    def addon_confirm(self, aid, info, functions):
+        """Ask the user before an add-on may control the simulation."""
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        self.__dict__.setdefault('addon_dialogs', {})[aid] = top
+        top.title('Add-on connection request')
+        top.configure(bg=C['bg'])
+        top.transient(self.root)
+        fr = tk.Frame(top, bg=C['bg'], padx=16, pady=14)
+        fr.pack(fill='both', expand=True)
+        imgs = []
+        row = tk.Frame(fr, bg=C['bg'])
+        row.pack(fill='x')
+        hi = addon_icon(info.get('icon'), 40, info.get('color') or C['ap']) \
+            or icon('auto', 40, info.get('color') or C['ap'])
+        if hi is not None:
+            imgs.append(hi)
+            tk.Label(row, image=hi, bg=C['bg']).pack(side='left',
+                                                     padx=(0, 12))
+        col = tk.Frame(row, bg=C['bg'])
+        col.pack(side='left', fill='x', expand=True)
+        tk.Label(col, text='%s wants to connect' % (info.get('name') or
+                                                     'An add-on'),
+                 bg=C['bg'], fg=C['text'], font=(FONT[0], 12, 'bold')
+                 ).pack(anchor='w')
+        meta = '  ·  '.join(x for x in (
+            ('version %s' % info['version']) if info.get('version') else '',
+            ('by %s' % info['author']) if info.get('author') else '') if x)
+        if meta:
+            tk.Label(col, text=meta, bg=C['bg'], fg=C['muted'],
+                     font=FONT_SMALL).pack(anchor='w')
+        if info.get('description'):
+            tk.Label(fr, text=info['description'], bg=C['bg'], fg=C['text'],
+                     wraplength=420, justify='left').pack(anchor='w',
+                                                          pady=(10, 4))
+        tk.Label(fr, text='FUNCTIONS', bg=C['bg'], fg=C['muted'],
+                 font=(FONT[0], 7, 'bold')).pack(anchor='w', pady=(6, 2))
+        for f in functions:
+            r = tk.Frame(fr, bg=C['bg'])
+            r.pack(fill='x', pady=1)
+            sw = tk.Label(r, bg=f['color'], width=2)
+            im = addon_icon(f.get('icon'), 14, f['text_color'])
+            if im is not None:
+                imgs.append(im)
+                sw.configure(image=im, width=18)
+            sw.pack(side='left', padx=(0, 8))
+            tk.Label(r, text=f['label'], bg=C['bg'], fg=C['text'],
+                     font=(FONT[0], 9, 'bold')).pack(side='left')
+        tk.Label(fr, text='\u26a0 While connected it can read and change '
+                 'every device and setting of this simulation. You can '
+                 'disconnect it at any time.', bg=C['bg'], fg=C['warn'],
+                 wraplength=420, justify='left').pack(anchor='w', pady=(10, 6))
+        top._imgs = imgs
+        decided = []
+
+        def decide(ok):
+            if decided:
+                return
+            decided.append(ok)
+            self.__dict__.get('addon_dialogs', {}).pop(aid, None)
+            self.send(('addon_decision', aid, ok))
+            self.notice = ('%s add-on %s.' % ('Accepted' if ok else
+                                              'Refused', info.get('name')),
+                           time.time() + 6)
+            try:
+                top.destroy()
+            except Exception:
+                pass
+        bar = tk.Frame(fr, bg=C['bg'])
+        bar.pack(fill='x', pady=(6, 0))
+        for text, ok, bgc in (('Allow', True, '#16a34a'),
+                              ('Deny', False, C['btn'])):
+            b = tk.Label(bar, text=text, bg=bgc, padx=16, pady=5,
+                         fg='#ffffff' if ok else C['text'], cursor='hand2')
+            b.pack(side='right', padx=(6, 0))
+            b.bind('<ButtonRelease-1>', lambda e, ok=ok: decide(ok))
+            hoverable(b, bgc, _shade(bgc, 0.12))
+        top.protocol('WM_DELETE_WINDOW', lambda: decide(False))
+        top.bind('<Escape>', lambda e: decide(False))
+        top.lift()
 
     def send_move(self, name, xyz):
         self.send(('move', name) + tuple(round(v, 2) for v in xyz))
