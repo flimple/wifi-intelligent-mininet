@@ -163,7 +163,7 @@ try:                                    # imported as a package (libs.*)
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -185,7 +185,7 @@ except ImportError:                     # libs/ on sys.path
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
         random_routine, run_command, sample, save_prefs, scroll_event,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, APP_CLASS, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -4700,10 +4700,7 @@ class Editor(object):
             m.add_command(label='Check network', command=self.check_network)
             m.add_command(label='Search actions...  (Ctrl+K)',
                           command=self.open_palette)
-        try:
-            m.tk_popup(int(xr), int(yr))
-        finally:
-            m.grab_release()
+        popup_menu(m, int(xr), int(yr))
 
     def menu_for_selection(self):
         cv = self.canvas
@@ -7322,7 +7319,7 @@ class StartPage(object):
             self.ed.open_recent(f) and self.top.destroy()))
         m.add_command(label='Remove from the list', command=lambda: (
             self.ed.forget_recent(f), self.draw()))
-        m.tk_popup(e.x_root, e.y_root)
+        popup_menu(m, e.x_root, e.y_root)
 
     def open_other(self):
         before = self.ed.path
@@ -7680,7 +7677,7 @@ class Inspector(object):
         m.add_command(label='Manage presets...', command=ed.manage_presets)
         x = self.b_apply.winfo_rootx()
         y = self.b_apply.winfo_rooty() - 10
-        m.tk_popup(x, y)
+        popup_menu(m, x, y)
 
     def dyn_row(self, fn):
         """A read-only text block refreshed with every change."""
@@ -7862,7 +7859,9 @@ class Inspector(object):
         kind, oid = self.target
         if kind == 'node':
             n = self.ed.nodes[oid]
-            draw_icon(cv, n['kind'], *icon_center(n['kind'], 42, 38))
+            icon = getattr(self.ed, '_svc_icons', {}).get(n['name']) or \
+                node_icon(n)
+            draw_icon(cv, icon, *icon_center(n['kind'], 42, 38))
             self.title.config(text=n['name'])
             self.sub.config(text=KIND_LABEL[n['kind']])
         elif kind == 'link':

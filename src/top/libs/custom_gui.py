@@ -8665,10 +8665,7 @@ class _TreePanel(object):
         m = self.tk.Menu(self.top, tearoff=0, bg=C['btn'], fg=C['text'],
                          activebackground=C['ap'], activeforeground='white')
         self.p.tree_menu(m, r)
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
+        popup_menu(m, e.x_root, e.y_root)
 
     def refresh(self):
         if not self.alive or not self.top.winfo_exists():
@@ -9069,6 +9066,39 @@ def draw_service_icon(cv, kind, x, y, ow, k, lw):
                               ey - 3.5 * k, ex + 3.5 * k, ey, ex,
                               ey + 4 * k, ex - 3.5 * k, ey, fill=w,
                               outline='')
+
+
+def popup_menu(m, x, y):
+    """Show a right-click menu that closes again: on the next click
+    anywhere in the window or Escape. With
+    only tk_popup + grab_release the menu stayed open (X11 / XWayland)."""
+    top = m.winfo_toplevel()
+    root = m.nametowidget('.')
+    binds = []
+
+    def close(e=None):
+        try:
+            m.unpost()
+        except Exception:
+            pass
+        for w, seq, fid in binds:
+            try:
+                w.unbind(seq, fid)
+            except Exception:
+                pass
+        del binds[:]
+    try:
+        m.tk_popup(x, y)
+    finally:
+        try:
+            m.grab_release()
+        except Exception:
+            pass
+    for w in {root, top}:
+        for seq in ('<ButtonPress>', '<Escape>'):
+            # after the click that opened it
+            binds.append((w, seq, w.bind(seq, close, '+')))
+    m.bind('<Unmap>', lambda e: close(), '+')
 
 
 def draw_icon(cv, kind, x, y, ow='white', s=1.0):
@@ -13250,10 +13280,7 @@ class _Window(object):
                       command=self.open_palette)
         m.add_command(label='Controls & shortcuts   (F1)',
                       command=self.show_controls)
-        try:
-            m.tk_popup(xr, yr)
-        finally:
-            m.grab_release()
+        popup_menu(m, xr, yr)
 
     def menu_for_selection(self):
         """Menu key / Shift+F10: the context menu of the selected (or
