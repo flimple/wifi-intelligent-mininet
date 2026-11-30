@@ -4488,8 +4488,9 @@ class Editor(object):
                 if time.monotonic() - sticky.get('since', 0) < 0.5:
                     return
                 if nid and nid != sticky['from']:
-                    self.drag = None
-                    self.add_link(sticky['from'], nid, sticky['port'])
+                    # finish on the release: no dialog inside a mouse press
+                    self.drag = dict(sticky, mode='link_end', sticky=False,
+                                     target=nid)
                 else:                       # empty spot: keep the cable
                     self.msg = ('Click the device to plug the other end '
                                 'into (Esc or right-click cancels).')
@@ -4497,20 +4498,12 @@ class Editor(object):
                 return
             if nid and self.link_kind.get() == 'wired' and \
                     self.ed_ask_ports():
-                n = self.nodes[nid]
-                self.longpress.cancel()     # the release goes to the dialog
-                pa = pick_port(self, nid, 'Cable from %s: which port?'
-                               % n['name'])
-                if pa is None:
-                    return
-                self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y),
-                             'sticky': True, 'port': pa,
-                             'since': time.monotonic()}
-                self.follow_cable()
-                self.msg = ('%s %s: now click the device at the other end '
-                            '(Esc cancels).' % (n['name'], port_label(
-                                n['name'], *pa)))
-                return self.redraw()
+                # the port picker opens on the release: a dialog opened
+                # inside the press kept the mouse grabbed by the map on
+                # X11 / XWayland and the cable never followed
+                self.longpress.cancel()
+                self.drag = {'mode': 'link_wait', 'from': nid}
+                return
             if nid:
                 self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y)}
             else:
@@ -4800,9 +4793,38 @@ class Editor(object):
         return bool(getattr(self, 'v_ask_ports', None) and
                     self.v_ask_ports.get())
 
+    def start_cable(self, nid):
+        """First end of a cable: pick its port, then the cable follows the
+        pointer until the device at the other end is clicked."""
+        if nid not in self.nodes:
+            return
+        n = self.nodes[nid]
+        pa = pick_port(self, nid, 'Cable from %s: which port?' % n['name'])
+        if pa is None:
+            self.msg = 'No cable: no port chosen on %s.' % n['name']
+            return self.redraw()
+        x, y = self.mouse
+        self.drag = {'mode': 'link', 'from': nid, 'to': (x, y),
+                     'sticky': True, 'port': pa, 'since': time.monotonic()}
+        self.msg = ('%s %s: now click the device at the other end (Esc or '
+                    'right-click cancels).' % (n['name'], port_label(
+                        n['name'], *pa)))
+        self.follow_cable()
+        self.redraw()
+
     def on_release(self, e):
         self.longpress.cancel()
         self.navpad.release()
+        d = self.drag
+        if d and d.get('mode') == 'link_wait':      # first end: pick a port
+            self.drag = None
+            self.root.after(1, lambda: self.start_cable(d['from']))
+            return
+        if d and d.get('mode') == 'link_end':       # other end: finish
+            self.drag = None
+            self.root.after(1, lambda: self.add_link(d['from'], d['target'],
+                                                     d['port']))
+            return
         if self.drag and self.drag.get('sticky'):
             return                          # waits for the second click
         d, self.drag = self.drag, None
