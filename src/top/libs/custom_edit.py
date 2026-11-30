@@ -8445,6 +8445,15 @@ NAT_FIELDS = [
     UF('forwards', 'Port forwards (PAT / DMZ)', 'table', [],
        sub=NAT_FORWARD_FIELDS),
 ]
+# the icon a host gets for each item of a Network settings list
+SECTION_ICONS = {
+    'vlans': lambda r: 'svc_dmz' if r.get('dmz') else 'svc_router',
+    'dhcp': lambda r: 'svc_dhcp',
+    'firewalls': lambda r: 'svc_firewall',
+    'auth': lambda r: 'svc_radius' if r.get('kind') == 'freeradius'
+    else 'ap',
+    'nat': lambda r: 'svc_nat',
+}
 SECTION_FIELDS = {'vlans': VLAN_FIELDS, 'dhcp': DHCP_FIELDS, 'nat': NAT_FIELDS,
                   'firewalls': FIREWALL_FIELDS, 'auth': AUTH_FIELDS,
                   'routines': ROUTINE_FIELDS}
@@ -9263,15 +9272,30 @@ class Table(object):
     """List of records in a Treeview with Add / Edit / Delete / Up / Down."""
 
     def __init__(self, parent, fields, rows, on_change=None, columns=None,
-                 new=None, extra_buttons=()):
+                 new=None, extra_buttons=(), icon_for=None):
         tk, ttk, _, _ = _tk()
         self.fields, self.rows = fields, rows
         self.on_change, self.new = on_change, new
+        self.icon_for = icon_for          # row -> icon kind (draw_icon)
         self.frame = ttk.Frame(parent)
         cols = columns or [f['key'] for f in fields[:4]]
         self.cols = cols
+        self.icons = None
+        if icon_for:                      # the icon each item gives a host
+            self.icons = tk.Canvas(self.frame, width=42, bg=C['bg'],
+                                   highlightthickness=0)
+            self.icons.pack(side='left', fill='y')
+            ttk.Style().configure('Icons.Treeview', rowheight=26)
         self.tv = ttk.Treeview(self.frame, columns=cols, show='headings',
-                               height=8, selectmode='browse')
+                               height=8, selectmode='browse',
+                               style='Icons.Treeview' if icon_for
+                               else 'Treeview')
+        if icon_for:
+            def scrolled(*a):
+                self.frame.after_idle(self.draw_icons)
+            self.tv.configure(yscrollcommand=scrolled)
+            self.tv.bind('<Configure>', lambda e: self.frame.after_idle(
+                self.draw_icons))
         fm = dict((f['key'], f) for f in fields)
         for c in cols:
             self.tv.heading(c, text=fm[c]['label'])
@@ -9294,6 +9318,27 @@ class Table(object):
             self.tv.insert('', 'end', iid=str(i), values=[
                 str(to_text(fm[c], r.get(c))).replace('\n', '; ')
                 for c in self.cols])
+        if self.icons is not None:
+            self.frame.after_idle(self.draw_icons)
+
+    def draw_icons(self):
+        """Next to each row, the icon its host gets on the map."""
+        cv = self.icons
+        if cv is None or not cv.winfo_exists():
+            return
+        cv.delete('all')
+        dy = self.tv.winfo_y() - cv.winfo_y()
+        for i, r in enumerate(self.rows):
+            box = self.tv.bbox(str(i))
+            if not box:
+                continue                   # scrolled out of view
+            try:
+                kind = self.icon_for(r)
+            except Exception:
+                kind = None
+            if kind:
+                draw_icon(cv, kind, 21, dy + box[1] + box[3] / 2 + 1,
+                          ow=C['outline'], s=0.75)
 
     def index(self):
         s = self.tv.selection()
@@ -9380,7 +9425,8 @@ class NetworkSettings(object):
             nb.add(fr, text=title)
             rows = section(ed, key)
             t = Table(fr, fields, rows, columns=columns,
-                      on_change=lambda r, k=key: self.changed(k, r), **kw)
+                      on_change=lambda r, k=key: self.changed(k, r),
+                      icon_for=SECTION_ICONS.get(key), **kw)
             t.frame.pack(fill='both', expand=True)
             self.pages[key] = (fr, t)
             return t
