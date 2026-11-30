@@ -4849,15 +4849,19 @@ def vlan_intf(intf, v):
 
 
 # ========================================================== pure: DHCP ====
-def dhcp_setup(d, vlan, intf, work):
-    """(argv, {path: text}) to run one DhcpServer on interface intf."""
+def dhcp_setup(d, vlan, intf, work, own=None):
+    """(argv, {path: text}) to run one DhcpServer on interface intf.
+    own: the server's address with prefix ("192.168.30.10/24"): without a
+    VLAN or a range it serves its own network (DHCP without VLANs)."""
     net = ipaddress.ip_network(vlan['subnet'], strict=False) if vlan and \
         vlan.get('subnet') else None
+    if net is None and not d.get('range') and own:
+        net = ipaddress.ip_interface(own).network
     rng = d.get('range') or []
     if len(rng) != 2:
         if net is None:
-            raise ValueError('DHCP %s: needs a range or a VLAN subnet'
-                             % d.get('name'))
+            raise ValueError('DHCP %s: needs a range, a VLAN subnet or an '
+                             'address on its host' % d.get('name'))
         hosts = list(net.hosts())
         rng = [str(hosts[min(99, len(hosts) // 2)]), str(hosts[-2])]
     if net is None:
@@ -5563,7 +5567,14 @@ class NetConfig(object):
                 (v for v in vlans.values() if d.get('name') and
                  v.get('dhcp') == d.get('name')), None)
             intf = self._dhcp_intf(node, vlan)
-            argv, files = dhcp_setup(d, vlan, intf, self.work)
+            own = None
+            try:                          # the server's own network
+                i = node.intf(intf)
+                if i.IP():
+                    own = '%s/%s' % (i.IP(), i.prefixLen)
+            except Exception:
+                pass
+            argv, files = dhcp_setup(d, vlan, intf, self.work, own)
             for p, text in files.items():
                 self.write(p, text, 0o644)
             log = os.path.join(self.work, 'dhcp-%s.log' % d.get('name'))

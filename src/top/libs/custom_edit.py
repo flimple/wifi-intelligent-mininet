@@ -8428,7 +8428,9 @@ DHCP_FIELDS = [
     UF('software', 'Software', 'choice', 'dnsmasq', DHCP_SERVERS),
     UF('node', 'Runs on (host)', 'str', ''),
     UF('vlan', 'VLAN (name)', 'str', '', hint='blank = untagged network'),
-    UF('range', 'Range (first, last)', 'list', []),
+    UF('range', 'Range (first, last)', 'list', [],
+       hint='blank = from the VLAN subnet, or without VLAN from the '
+            'host\'s own network (from .100 up)'),
     UF('lease_s', 'Lease (s)', 'int', 3600),
     UF('gateway', 'Gateway', 'str', ''),
     UF('dns', 'DNS servers', 'list', []),
@@ -9218,8 +9220,6 @@ def _dhcp_record_problems(r):
             ipaddress.ip_address(ip)
         except ValueError:
             out.append('Range: %s is not an IP address.' % ip)
-    if not rng and not r.get('vlan'):
-        out.append('Range: needed when no VLAN (with a subnet) is set.')
     return out
 
 
