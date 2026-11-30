@@ -623,6 +623,14 @@ class AuthService(TypedDict, total=False):
     secret_env: str                 # environment variable holding the RADIUS secret
 
 
+class DevicePort(TypedDict, total=False):
+    """One Ethernet port of a device (x.ports, in port order)."""
+    label: str                      # what it is for; a simple word also
+                                    # names the interface (r1-wan)
+    speed: str                      # Mb/s: 10, 100, 1000, 2500, 10000
+    enabled: bool                   # False = shut down (link down)
+
+
 class StationCredentials(TypedDict, total=False):
     """Under a station entry's x["credentials"]."""
     identity: str                   # e-mail / user name
@@ -730,7 +738,8 @@ class TopologyExtras(TypedDict, total=False):
 
 TOP_LEVEL_KEYS = ('vlans', 'firewalls', 'dhcp', 'auth', 'routines',
                   'daynight', 'heatmaps', 'nat')
-NODE_X_KEYS = ('ssids', 'credentials', 'commands', 'firewall', 'role')
+NODE_X_KEYS = ('ssids', 'credentials', 'commands', 'firewall', 'role',
+               'ports')
 LINK_X_KEYS = ('vlan',)
 
 

@@ -154,7 +154,7 @@ try:                                    # imported as a package (libs.*)
         apply_ui_scale, apply_walls, atomic_write, bind_navigation, build_tree,
         C, cam_pan, cam_rotate, cam_zoom, camera_state, connected_bssid,
         Declutter, detail_level, DeviceCommands, DHCP_SERVERS, draw_icon,
-        editor_steps, fade_in, Firewall, flat_button, FONT, FONT_BOLD,
+        editor_steps, fade_in, Firewall, DevicePort, flat_button, FONT, FONT_BOLD,
         FONT_SMALL, Guide, key_of, KIND_RANK, LABEL_MODES, label_of, LANE_COL,
         load_prefs, makedirs_owned, match_owner, Motion, NAV_ACTIONS, NAV_HELP,
         nav_key, NAV_MODES, NAV_TIPS, on_screen, open_db, open_preview,
@@ -176,7 +176,7 @@ except ImportError:                     # libs/ on sys.path
         apply_ui_scale, apply_walls, atomic_write, bind_navigation, build_tree,
         C, cam_pan, cam_rotate, cam_zoom, camera_state, connected_bssid,
         Declutter, detail_level, DeviceCommands, DHCP_SERVERS, draw_icon,
-        editor_steps, fade_in, Firewall, flat_button, FONT, FONT_BOLD,
+        editor_steps, fade_in, Firewall, DevicePort, flat_button, FONT, FONT_BOLD,
         FONT_SMALL, Guide, key_of, KIND_RANK, LABEL_MODES, label_of, LANE_COL,
         load_prefs, makedirs_owned, match_owner, Motion, NAV_ACTIONS, NAV_HELP,
         nav_key, NAV_MODES, NAV_TIPS, on_screen, open_db, open_preview,
@@ -593,6 +593,14 @@ def parse_pos(pos):
     while len(vals) < 3:
         vals.append(0.0)
     return vals[:3]
+
+
+def draw_port_label(cv, x, y, text):
+    """A small port tag near a cable end (eth3, wan)."""
+    w = 6 * len(text) + 6
+    cv.create_rectangle(x - w / 2, y - 7, x + w / 2, y + 7, fill=C['bar'],
+                        outline=C['wired'])
+    cv.create_text(x, y, text=text, fill=C['text'], font=(FONT[0], 7, 'bold'))
 
 
 def node_icon(n):
@@ -1569,6 +1577,25 @@ def _record_wifi_association(radio, ap_radio):
         ap_radio.associatedStations.append(radio)
 
 
+def entry_port(nd, name, port):
+    """The settings of port number `port` of device `name` (x.ports), or
+    the default port (1000 Mb/s, enabled)."""
+    if port is None:
+        return {}
+    for key, kind in (('hosts', 'host'), ('switches', 'switch'),
+                      ('accessPoints', 'ap'), ('stations', 'sta'),
+                      ('cars', 'car')):
+        for e in nd.get(key) or []:
+            if e.get('name') != name:
+                continue
+            n = {'kind': kind, 'p': dict(e.get('params') or {},
+                                         _x=e.get('x') or {})}
+            ports = (e.get('x') or {}).get('ports') or []
+            i = int(port) - port_base(n)
+            return dict(ports[i]) if 0 <= i < len(ports) else {}
+    return {}
+
+
 def build_network(nd, validate=None):
     """Normalized dict -> built and started Mininet-WiFi network."""
     from mininet.node import (Controller, RemoteController, OVSController,
@@ -1663,20 +1690,36 @@ def build_network(nd, validate=None):
             ' and wmediumd' if nw.get('wmediumd') else ''))
         (getattr(net, 'configureNodes', None) or net.configureWifiNodes)()
         startup_progress(0.42, 'Connecting cables and Wi-Fi links')
+        down = []                                 # shut-down port ends
         for l in nd.get('links') or []:
             params = dict(l.get('params') or {})
             if l.get('type') == 'wifi':            # station -> AP association
                 net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
             elif l.get('type') == 'wired':
+                cfg = [entry_port(nd, l.get(k), params.get(p))
+                       for k, p in (('node1', 'port1'), ('node2', 'port2'))]
+                # a cable runs at the slower port (auto-negotiation);
+                # tc shapes up to 1000 Mb/s, faster runs unshaped
+                speed = min(int(c.get('speed') or 1000) for c in cfg)
+                if 'bw' not in params and speed < 1000:
+                    params['bw'] = speed
+                    l = dict(l, cls='TCLink')
                 if l.get('cls') == 'TCLink':
                     params['cls'] = TCLink
-                net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
+                link = net.addLink(nodes[l['node1']], nodes[l['node2']],
+                                   **params)
+                for c, intf in zip(cfg, (getattr(link, 'intf1', None),
+                                         getattr(link, 'intf2', None))):
+                    if c.get('enabled') is False and intf is not None:
+                        down.append(intf)
             else:
                 for n in l['nodes']:
                     net.addLink(nodes[n], cls=wl[l['type']],
                                 intf=l['intf'][n], **params)
         startup_progress(0.5, 'Building the network')
         net.build()
+        for intf in down:                         # shut down: link down
+            intf.node.cmd('ip link set dev %s down' % intf.name)
         startup_progress(0.56, 'Starting switches and access points')
         for c in net.controllers:
             c.start()
@@ -2027,6 +2070,8 @@ class Editor(object):
         self.v_walls = tk.BooleanVar(value=True)
         self.v_wall_names = tk.BooleanVar(value=False)  # name, material, dB
         self.v_vlan_tags = tk.BooleanVar(value=True)    # VLANs on cables
+        self.v_port_labels = tk.BooleanVar(value=True)  # eth3 at cable ends
+        self.v_ask_ports = tk.BooleanVar(value=True)    # pick ports on connect
         self.wall_mode_label = tk.StringVar(value=WALL_MODES[1][1])
         self.v_dark = tk.BooleanVar(
             value=self.props.get('ui', 'theme', 'light') == 'dark')
@@ -2048,6 +2093,8 @@ class Editor(object):
             ('clients', self.v_clients), ('walls', self.v_walls),
             ('wall_names', self.v_wall_names),
             ('vlan_tags', self.v_vlan_tags),
+            ('port_labels', self.v_port_labels),
+            ('ask_ports', self.v_ask_ports),
             ('links', self.v_links), ('snap', self.v_snap),
             ('wall_mode', self.wall_mode_label),
             ('link_kind', self.link_kind),
@@ -2422,6 +2469,8 @@ class Editor(object):
                         ('Walls', self.v_walls),
                         ('Wall names', self.v_wall_names),
                         ('VLAN labels on cables', self.v_vlan_tags),
+                        ('Port labels on cables', self.v_port_labels),
+                        ('Ask for ports when connecting', self.v_ask_ports),
                         ('Snap %g m' % self.SNAP, self.v_snap))
         self.build_menu()
         self.tool_widgets = {}
@@ -2654,6 +2703,8 @@ class Editor(object):
         check(r1, 'Wall names', self.v_wall_names,
               hint='Name, material and loss on each wall (a selected wall '
                    'always shows its own).')
+        check(r2, 'Port labels', self.v_port_labels,
+              hint='The port at each end of a cable (eth3, wan...).')
         check(r2, 'AP client count', self.v_clients,
               hint='The number badge on access points and the lines to '
                    'their clients.')
@@ -3204,7 +3255,8 @@ class Editor(object):
         self.select(('node', nid), quiet=True)
         self.changed()
 
-    def add_link(self, a, b):
+    def add_link(self, a, b, port_a=None):
+        """port_a: (port, name) already picked on a (link tool)."""
         kind = self.link_kind.get()
         na, nb = self.nodes[a], self.nodes[b]
         ks = (na['kind'], nb['kind'])
@@ -3236,6 +3288,30 @@ class Editor(object):
                 self.msg = '!  %s and %s already have a %s link.' % (
                     na['name'], nb['name'], kind)
                 return self.redraw()
+        ports = None
+        if kind == 'wired':                 # only cables use ports
+            fix_ports(self, a)              # old automatic ends get numbers
+            fix_ports(self, b)
+            if self.v_ask_ports.get():
+                pa = port_a or pick_port(self, a, 'Cable from %s: which '
+                                         'port?' % na['name'])
+                if pa is None:
+                    self.msg = 'No cable: no port chosen on %s.' % na['name']
+                    return self.redraw()
+                pb = pick_port(self, b, 'Cable to %s: which port?'
+                               % nb['name'])
+                if pb is None:
+                    self.msg = 'No cable: no port chosen on %s.' % nb['name']
+                    return self.redraw()
+            else:
+                fa, fb = free_port(self, a), free_port(self, b)
+                if fa is None or fb is None:
+                    self.msg = ('!  %s has no free port: add one in Device '
+                                'settings > Ports.' % (
+                                    na if fa is None else nb)['name'])
+                    return self.redraw()
+                pa, pb = (fa, None), (fb, None)
+            ports = (pa[0], pa[1], pb[0], pb[1])
         self.push_undo()
         lid = self.next_id
         self.next_id += 1
@@ -3245,6 +3321,10 @@ class Editor(object):
         self.select(('link', lid), quiet=True)
         self.changed()
         if kind == 'wired':
+            set_link_ports(self.links[lid], *ports)
+            self.msg = 'Cable %s %s - %s %s.' % (
+                na['name'], port_label(na['name'], ports[0], ports[1]),
+                nb['name'], port_label(nb['name'], ports[2], ports[3]))
             ask_port_vlan(self, lid)
 
     def delete_selection(self):
@@ -4280,6 +4360,29 @@ class Editor(object):
                 return
         nid = self.node_at(e.x, e.y, include_locked=self.tool == 'link')
         if self.tool == 'link':
+            sticky = self.drag if self.drag and self.drag.get('sticky') \
+                else None
+            if sticky:                      # second click: the other end
+                self.drag = None
+                if nid and nid != sticky['from']:
+                    self.add_link(sticky['from'], nid, sticky['port'])
+                else:
+                    self.msg = 'Cable cancelled.'
+                    self.redraw()
+                return
+            if nid and self.link_kind.get() == 'wired' and \
+                    self.ed_ask_ports():
+                n = self.nodes[nid]
+                pa = pick_port(self, nid, 'Cable from %s: which port?'
+                               % n['name'])
+                if pa is None:
+                    return
+                self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y),
+                             'sticky': True, 'port': pa}
+                self.msg = ('%s %s: now click the device at the other end '
+                            '(Esc cancels).' % (n['name'], port_label(
+                                n['name'], *pa)))
+                return self.redraw()
             if nid:
                 self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y)}
             else:
@@ -4545,9 +4648,15 @@ class Editor(object):
                 self.inspector.refresh()
         self.redraw()
 
+    def ed_ask_ports(self):
+        return bool(getattr(self, 'v_ask_ports', None) and
+                    self.v_ask_ports.get())
+
     def on_release(self, e):
         self.longpress.cancel()
         self.navpad.release()
+        if self.drag and self.drag.get('sticky'):
+            return                          # waits for the second click
         d, self.drag = self.drag, None
         if not d:
             return
@@ -4680,6 +4789,9 @@ class Editor(object):
         elif lid is not None:
             self.select(('link', lid))
             m.add_command(label='Link inspector', command=self.open_inspector)
+            if self.links[lid]['kind'] == 'wired':
+                m.add_command(label='Ports...', command=lambda: ask_ports(
+                    self, lid))
             m.add_separator()
             m.add_command(label='Delete link', command=self.delete_selection)
         else:
@@ -4720,6 +4832,10 @@ class Editor(object):
 
     def on_motion(self, e):
         self.mouse = (e.x, e.y)
+        if self.drag and self.drag.get('sticky'):   # cable follows the mouse
+            self.drag['to'] = (e.x, e.y)
+            self.hover = self.node_at(e.x, e.y)
+            return self.redraw()
         act = self.navpad.at(e.x, e.y) if self.v_navpad.get() else None
         self._nav_hover(act)
         if act:
@@ -5238,6 +5354,20 @@ class Editor(object):
                 continue
             if l['kind'] == 'wired':
                 cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                if self.v_port_labels.get():
+                    p1, n1, p2, n2 = link_ports(l)
+                    na_, nb_ = self.nodes[l['a']], self.nodes[l['b']]
+                    for (sx, sy), (ox, oy), txt in (
+                            ((x1, y1), (x2, y2),
+                             port_label(na_['name'], p1, n1)),
+                            ((x2, y2), (x1, y1),
+                             port_label(nb_['name'], p2, n2))):
+                        dist = math.hypot(ox - sx, oy - sy) or 1
+                        f = min(0.4, 30 / dist)
+                        self._wall_late.append(
+                            lambda px=sx + (ox - sx) * f,
+                            py=sy + (oy - sy) * f, txt=txt:
+                            draw_port_label(cv, px, py, txt))
                 port = link_vlan(l)
                 if port and self.v_vlan_tags.get():
                     tag = vlan_tag(port, (self.meta.get('top') or {}).get(
@@ -6354,7 +6484,8 @@ class Editor(object):
             ids = dict((n['name'], n['id']) for n in nodes)
             for text in schema_problems(nd):
                 issues.append(('bad', text, None))
-            for level, text, name in ap_problems(nd) + station_problems(nd):
+            for level, text, name in ap_problems(nd) + port_problems(nd) + \
+                    station_problems(nd):
                 issues.append((level, text, ids.get(name)))
         if not issues:
             issues.append(('ok', 'No problems found. The network should '
@@ -8822,7 +8953,8 @@ NODE_X_TYPES = {'ssids': typing.List[Ssid],
                 'credentials': StationCredentials,
                 'commands': DeviceCommands,
                 'firewall': Firewall,
-                'role': typing.Literal['cloud']}
+                'role': typing.Literal['cloud'],
+                'ports': typing.List[DevicePort]}
 
 
 def _all_nodes(nd):
@@ -9800,7 +9932,21 @@ class DeviceSettings(object):
                 anchor='w', pady=6)
             ttk.Button(fr, text='Routine...', command=lambda: (
                 NetworkSettings(ed, 'routines'))).pack(anchor='w')
-        if n['kind'] != 'ctrl':
+        if n['kind'] != 'ctrl':           # Ethernet ports (cables only)
+            fr = ttk.Frame(nb, padding=8)
+            nb.add(fr, text='Ports')
+            self.ports = [dict(p) for p in device_ports(n)]
+            Table(fr, PORT_FIELDS, self.ports,
+                  columns=['label', 'speed', 'enabled'],
+                  on_change=self.set_ports,
+                  new=lambda: {'label': '', 'speed': '1000',
+                               'enabled': True}).frame.pack(
+                fill='both', expand=True)
+            self.ports_note = ttk.Label(
+                fr, foreground='gray', text='Ports eth%d and up, in this '
+                'order. Wi-Fi uses the radio, never a port. A cable runs at '
+                'the slower of its two ports.' % port_base(n))
+            self.ports_note.pack(anchor='w')
             fr = ttk.Frame(nb, padding=8)
             nb.add(fr, text='Commands')
             cmds = node_x(n).get('commands')
@@ -9825,6 +9971,22 @@ class DeviceSettings(object):
             self.n['p']['ssid'] = rows[0].get('ssid', self.n['p'].get('ssid'))
         self.ed.changed()
 
+    def set_ports(self, rows):
+        """Ports changed. A port with a cable cannot disappear: unplug the
+        cable first, as on real hardware."""
+        n = self.n
+        top = max(used_ports(self.ed, n['id']) or [-1]) - port_base(n) + 1
+        if len(rows) < top:
+            self.mb.showwarning('Ports', 'Port eth%d still has a cable: '
+                                'remove or move the cable first.'
+                                % (port_base(n) + top - 1), parent=self.top)
+            rows.extend({'label': '', 'speed': '1000', 'enabled': True}
+                        for _ in range(top - len(rows)))
+        self._edit()
+        set_node_x(n, 'ports', copy.deepcopy(rows))
+        self.ed.changed()
+        self.ed.redraw()
+
     def set_cmds(self, rows):
         self._edit()
         set_node_x(self.n, 'commands', copy.deepcopy(rows[0]) if rows
@@ -9848,6 +10010,285 @@ class DeviceSettings(object):
             set_node_x(self.n, 'credentials', dlg.result)
             self.cred_label.config(text=self._cred_text())
             self.ed.changed()
+
+
+# ------------------------------------------------- ports of a cable ----
+# Only cables use ports: Wi-Fi, ad-hoc and mesh links never do. A device
+# has DEFAULT_PORTS identical Ethernet ports unless its settings list
+# more (x.ports: speed, enabled, label), like a real switch or NIC.
+DEFAULT_PORTS = 5
+PORT_SPEEDS = (10, 100, 1000, 2500, 10000)      # Mb/s, real Ethernet rates
+PORT_FIELDS = [
+    {'key': 'label', 'label': 'Label', 'type': 'str', 'default': '',
+     'opts': None, 'sub': None,
+     'hint': 'what it is for (uplink, wan...); blank = eth<n>'},
+    {'key': 'speed', 'label': 'Speed (Mb/s)', 'type': 'choice',
+     'default': '1000', 'opts': tuple(str(v) for v in PORT_SPEEDS),
+     'sub': None, 'hint': 'a cable runs at the slower of its two ports'},
+    {'key': 'enabled', 'label': 'Enabled', 'type': 'bool', 'default': True,
+     'opts': None, 'sub': None,
+     'hint': 'off = shut down: the cable stays, the link is down'},
+]
+
+
+def port_base(n):
+    """First Ethernet port number of a device, as Mininet / Mininet-WiFi
+    number them: hosts from 0, switches from 1, and the radios of APs and
+    stations come first (ap1-wlan1 is port 1, so its cables start at 2)."""
+    kind = n['kind']
+    wl = int(n['p'].get('wlans') or 1) if kind in ('ap', 'sta', 'car') \
+        else 0
+    return {'switch': 1, 'ap': 1 + wl, 'sta': wl, 'car': wl}.get(kind, 0)
+
+
+def device_ports(n):
+    """The device's ports: [{'label', 'speed', 'enabled'}], DEFAULT_PORTS
+    identical ones unless its settings say otherwise."""
+    ports = (n['p'].get('_x') or {}).get('ports')
+    if ports:
+        return ports
+    return [{'label': '', 'speed': '1000', 'enabled': True}
+            for _ in range(DEFAULT_PORTS)]
+
+
+def link_ports(l):
+    """(port on a, name on a, port on b, name on b); None = automatic."""
+    ex = l['p'].get('extra') or {}
+    return (ex.get('port1'), ex.get('intfName1'), ex.get('port2'),
+            ex.get('intfName2'))
+
+
+def set_link_ports(l, p1, n1, p2, n2):
+    ex = l['p'].setdefault('extra', {})
+    for k, v in (('port1', p1), ('intfName1', n1), ('port2', p2),
+                 ('intfName2', n2)):
+        if v is None or v == '':
+            ex.pop(k, None)
+        else:
+            ex[k] = v
+
+
+def port_users(ed, nid, skip=None):
+    """{port number: (link id, the device at the other end)}."""
+    out = {}
+    for l in ed.links.values():
+        if l['kind'] != 'wired' or l['id'] == skip:
+            continue
+        p1, _, p2, _ = link_ports(l)
+        if l['a'] == nid and p1 is not None:
+            out[int(p1)] = (l['id'], ed.nodes[l['b']]['name'])
+        if l['b'] == nid and p2 is not None:
+            out[int(p2)] = (l['id'], ed.nodes[l['a']]['name'])
+    return out
+
+
+def used_ports(ed, nid, skip=None):
+    return set(port_users(ed, nid, skip))
+
+
+def free_port(ed, nid, skip=None):
+    """The first free enabled port, else the first free one, else None."""
+    n = ed.nodes[nid]
+    used = used_ports(ed, nid, skip)
+    b = port_base(n)
+    ports = device_ports(n)
+    for want_enabled in (True, False):
+        for i, pc in enumerate(ports):
+            if b + i not in used and (bool(pc.get('enabled', True)) or
+                                      not want_enabled):
+                return b + i
+    return None
+
+
+def port_label(node_name, port, name):
+    """How a cable end is shown: its name ("wan") or eth<port>."""
+    if name:
+        n = str(name)
+        return n[len(node_name) + 1:] if n.startswith(node_name + '-') else n
+    return 'auto' if port is None else 'eth%d' % int(port)
+
+
+def fix_ports(ed, nid):
+    """Give the automatic cable ends of a device the numbers Mininet would
+    (in cable order), so chosen and automatic ports never collide."""
+    for l in sorted(ed.links.values(), key=lambda l: l['id']):
+        if l['kind'] != 'wired':
+            continue
+        p1, n1, p2, n2 = link_ports(l)
+        if l['a'] == nid and p1 is None:
+            set_link_ports(l, free_port(ed, nid) or port_base(ed.nodes[nid]),
+                           n1, p2, n2)
+        elif l['b'] == nid and p2 is None:
+            set_link_ports(l, p1, n1, free_port(ed, nid) or
+                           port_base(ed.nodes[nid]), n2)
+
+
+def draw_port_glyph(cv, x, y, state):
+    """RJ45 socket: free (green), used (grey), shut down (red),
+    radio (no cable: an antenna)."""
+    if state == 'radio':
+        cv.create_line(x, y + 7, x, y - 4, fill=C['muted'], width=2)
+        for r in (4, 7):
+            cv.create_arc(x - r, y - 4 - r, x + r, y - 4 + r, start=45,
+                          extent=90, style='arc', outline=C['muted'])
+        return
+    col = {'free': '#16a34a', 'used': '#64748b', 'down': '#dc2626'}[state]
+    cv.create_rectangle(x - 9, y - 7, x + 9, y + 7, fill=col,
+                        outline=C['outline'])
+    cv.create_rectangle(x - 6, y - 4, x + 6, y + 3, fill='#111418',
+                        outline='')
+    cv.create_rectangle(x - 3, y + 3, x + 3, y + 5, fill='#111418',
+                        outline='')
+    for i in range(4):                           # contacts
+        cv.create_line(x - 4.5 + i * 3, y - 4, x - 4.5 + i * 3, y - 1,
+                       fill='#facc15')
+    if state == 'down':
+        cv.create_line(x - 9, y + 7, x + 9, y - 7, fill='#ffffff', width=2)
+
+
+def pick_port(ed, nid, title, skip=None, current=None):
+    """Ask which port of a device a cable plugs into. Lists every port
+    with its icon, speed and what is connected; used ports cannot be
+    chosen (one cable per port), radios are shown but take no cable.
+    Returns (port number, interface name or None) or None (cancelled)."""
+    tk, ttk, mb, _ = _tk()
+    n = ed.nodes[nid]
+    fix_ports(ed, nid)
+    users = port_users(ed, nid, skip)
+    b = port_base(n)
+    rows = []
+    if n['kind'] in ('ap', 'sta', 'car'):
+        for w in range(int(n['p'].get('wlans') or 1)):
+            nm = '%s-wlan%d' % (n['name'], w + (1 if n['kind'] == 'ap'
+                                                else 0))
+            rows.append(('radio', None, nm, 'Wi-Fi radio: no cable'))
+    for i, pc in enumerate(device_ports(n)):
+        num = b + i
+        lab = pc.get('label') or ''
+        speed = '%s Mb/s' % pc.get('speed', '1000')
+        if num in users:
+            st, note = 'used', '%s, to %s' % (speed, users[num][1])
+        elif not pc.get('enabled', True):
+            st, note = 'down', '%s, shut down' % speed
+        else:
+            st, note = 'free', speed
+        rows.append((st, num, 'eth%d%s' % (num, '  (%s)' % lab if lab
+                                           else ''), note))
+    top = tk.Toplevel(ed.root)
+    top.title(title)
+    top.transient(ed.root)
+    fr = ttk.Frame(top, padding=10)
+    fr.pack(fill='both', expand=True)
+    ttk.Label(fr, text=title, font=FONT_BOLD).pack(anchor='w')
+    ttk.Label(fr, text='Click a free port. Device settings > Ports adds '
+              'ports or changes their speed.', foreground='gray').pack(
+                  anchor='w', pady=(0, 6))
+    RH = 30
+    cv = tk.Canvas(fr, width=380, height=RH * len(rows) + 4, bg=C['bg'],
+                   highlightthickness=0)
+    cv.pack(fill='both', expand=True)
+    box = {'sel': None, 'res': None}
+    default = current if current is not None else free_port(ed, nid, skip)
+
+    def draw():
+        cv.delete('all')
+        for i, (st, num, name, note) in enumerate(rows):
+            y = 2 + i * RH + RH / 2
+            if num is not None and num == box['sel']:
+                cv.create_rectangle(0, y - RH / 2 + 1, 380, y + RH / 2 - 1,
+                                    fill=C['halo'], outline=C['ap'])
+            draw_port_glyph(cv, 18, y, st)
+            muted = st in ('used', 'radio')
+            cv.create_text(40, y, text=name, anchor='w',
+                           fill=C['muted'] if muted else C['text'],
+                           font=(FONT[0], 10, 'bold'))
+            cv.create_text(370, y, text=note, anchor='e',
+                           fill=C['muted'] if muted else C['text'],
+                           font=(FONT[0], 9))
+
+    def at(e):
+        i = int((e.y - 2) // RH)
+        return rows[i] if 0 <= i < len(rows) else None
+
+    def click(e):
+        r = at(e)
+        if r and r[0] in ('free', 'down'):
+            box['sel'] = r[1]
+            draw()
+
+    def ok(e=None):
+        if box['sel'] is None:
+            return
+        pc = device_ports(n)[box['sel'] - b]
+        lab = (pc.get('label') or '').strip()
+        name = None
+        if lab and re.fullmatch(r'[A-Za-z0-9_.]+', lab):
+            name = ('%s-%s' % (n['name'], lab))[:15]   # e.g. r1-wan
+        box['res'] = (box['sel'], name)
+        top.destroy()
+    box['sel'] = default
+    draw()
+    cv.bind('<Button-1>', click)
+    cv.bind('<Double-Button-1>', lambda e: (click(e), ok()))
+    bar = ttk.Frame(fr)
+    bar.pack(fill='x', pady=(8, 0))
+    ttk.Button(bar, text='Use this port', command=ok).pack(side='right')
+    ttk.Button(bar, text='Cancel', command=top.destroy).pack(
+        side='right', padx=6)
+    if default is None:
+        ttk.Label(bar, text='No free port: add one in Device settings.',
+                  foreground='#dc2626').pack(side='left')
+    top.bind('<Return>', ok)
+    top.bind('<Escape>', lambda e: top.destroy())
+    top.grab_set()
+    top.wait_window()
+    return box['res']
+
+
+def ask_ports(ed, lid):
+    """Change the ports of an existing cable: one picker per end."""
+    l = ed.links[lid]
+    p1, n1, p2, n2 = link_ports(l)
+    a = pick_port(ed, l['a'], 'Port on %s' % ed.nodes[l['a']]['name'],
+                  skip=lid, current=p1)
+    if a is None:
+        return
+    b = pick_port(ed, l['b'], 'Port on %s' % ed.nodes[l['b']]['name'],
+                  skip=lid, current=p2)
+    if b is None:
+        return
+    ed.push_undo()
+    set_link_ports(l, a[0], a[1] or n1 if a[0] == p1 else a[1],
+                   b[0], b[1] or n2 if b[0] == p2 else b[1])
+    ed.msg = 'Cable %s %s - %s %s.' % (
+        ed.nodes[l['a']]['name'], port_label(ed.nodes[l['a']]['name'],
+                                             *link_ports(l)[:2]),
+        ed.nodes[l['b']]['name'], port_label(ed.nodes[l['b']]['name'],
+                                             *link_ports(l)[2:]))
+    ed.changed()
+    ed.redraw()
+
+
+def port_problems(nd):
+    """[(level, text, device)]: two cables on the same port of a device."""
+    out, seen = [], {}
+    for l in nd.get('links') or []:
+        if l.get('type') != 'wired':
+            continue
+        p = l.get('params') or {}
+        for node, port, name in ((l.get('node1'), p.get('port1'),
+                                  p.get('intfName1')),
+                                 (l.get('node2'), p.get('port2'),
+                                  p.get('intfName2'))):
+            for key in (('#', port) if port is not None else None,
+                        ('@', name) if name else None):
+                if key is None:
+                    continue
+                other = seen.setdefault((node, key), l)
+                if other is not l:
+                    out.append(('bad', '%s: two cables on port %s.' % (
+                        node, name or 'eth%s' % port), node))
+    return out
 
 
 def ask_port_vlan(ed, lid):
