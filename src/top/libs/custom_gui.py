@@ -1284,9 +1284,10 @@ open_db = authdb.open_db
 
 
 NODE_GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
-PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
+PING_WORKERS = 16  # parallel probes: each waits up to ~1.2 s when it fails
 CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
 WIFI_SETTLE = 20  # seconds stations may take to associate and get a DHCP lease
+WIFI_SETTLE_ENTERPRISE = 60  # the same with WPA2/3-Enterprise (RADIUS login)
 ASSOC_SYNC_S = 2  # how often the viewer reads associations from the radios
 LOCAL_HOLD_S = 10  # a dragged device keeps its place until the simulator reports it
 
@@ -1366,6 +1367,7 @@ class Validator:
     def __init__(self, net, data, options, emit=print):
         self.net, self.data, self.options, self.emit = net, data, options, emit
         self.results = []
+        self.unsettled = {}      # station -> 'association' / 'IPv4' (settle)
         self.deadline = time.monotonic() + options['timeout']
 
     def report(self, status, check, explanation):
@@ -1399,7 +1401,14 @@ class Validator:
                     node = None
                 if node is not None:
                     waiting[e['name']] = (node, e['name'] in dhcp)
-        limit = WIFI_SETTLE if limit is None else limit
+        if limit is None:
+            # WPA2/3-Enterprise logs in through RADIUS before DHCP can start:
+            # 20 s was too short for 8 such stations (all got leases later).
+            # The wait ends as soon as every station is ready.
+            enterprise = any(s.get('security') in ENTERPRISE
+                             for ap in self.data.get('accessPoints', [])
+                             for s in (ap.get('x') or {}).get('ssids') or [])
+            limit = WIFI_SETTLE_ENTERPRISE if enterprise else WIFI_SETTLE
         try:
             all_aps = set(i.mac.lower() for ap in getattr(
                 self.net, 'aps', None) or []
@@ -1409,6 +1418,7 @@ class Validator:
             all_aps = set()
         start = time.monotonic()
         total = len(waiting)
+        stage = dict((n, 'association') for n in waiting)  # what it waits for
         while waiting and time.monotonic() - start < limit:
             startup_progress(0.84 + 0.1 * (total - len(waiting)) / max(total, 1),
                              'Waiting for Wi-Fi and DHCP: %d of %d stations '
@@ -1428,6 +1438,7 @@ class Validator:
                     up = any(connected_bssid(run_command(
                         ['iw', 'dev', i.name, 'link'], 2, node))
                         for i in getattr(node, 'wintfs', {}).values())
+                    stage[name] = 'association' if not up else 'IPv4'
                     if up and dhcp:
                         up = any(a.get('family') == 'inet' and
                                  a.get('scope') != 'host'
@@ -1451,19 +1462,41 @@ class Validator:
         except Exception:
             pass
         took = time.monotonic() - start
+        self.unsettled = dict((n, stage.get(n, 'association'))
+                              for n in waiting)
         if took >= 1:
-            self.emit('*** waited %.0f s for Wi-Fi association and DHCP%s'
-                      % (took, ' (still waiting: %s)' % ', '.join(
-                          sorted(waiting)) if waiting else ''))
+            parts = []
+            for what, label in (('association', 'not associated'),
+                                ('IPv4', 'associated, no DHCP address')):
+                names = sorted(n for n, s in self.unsettled.items()
+                               if s == what)
+                if names:
+                    parts.append('%s: %s' % (label, ', '.join(names)))
+            self.emit('*** startup: waited %.0f s for Wi-Fi association and '
+                      'DHCP%s' % (took, ' (%s)' % '; '.join(parts)
+                                  if parts else ''))
         self.deadline = time.monotonic() + self.options['timeout']
 
     def run(self):
         self.settle()
+        dhcp = dhcp_station_names(self.data)
         entries = {e['name']: e for g in NODE_GROUPS for e in self.data.get(g, [])}
         nodes = {}
         graph = {name: set() for name in entries}
         addresses = {}
+        all_addresses = {}       # name -> [ip_interface] (routers have many)
         incomplete_graph = False
+
+        def target_address(dst, src):
+            """dst's address on src's subnet when it has one (a router's
+            gateway address for that VLAN, what one pings by hand; its WAN
+            address is often closed to ICMP), else its probe address."""
+            for mine in all_addresses.get(src, ()):
+                for theirs in all_addresses.get(dst, ()):
+                    if theirs.ip in mine.network:
+                        return str(theirs.ip)
+            return addresses[dst]
+
         for name, entry in entries.items():
             try:
                 node = nodes[name] = self.net.get(name)
@@ -1484,12 +1517,24 @@ class Validator:
                     self.report('PASS' if ok else 'FAIL', name + ' static IP',
                                 str(wanted) if ok else 'expected %s; check params.ip and interface configuration' % wanted)
                 if not actual and name in [e['name'] for g in ('hosts', 'stations', 'cars') for e in self.data.get(g, [])]:
-                    self.report('FAIL', name + ' IPv4', 'no endpoint IPv4 address; check params.ip')
+                    if configured:
+                        why = 'no endpoint IPv4 address; check params.ip'
+                    elif name in dhcp:
+                        why = ('no DHCP lease%s' % (
+                            ' (not associated: see the association check)'
+                            if self.unsettled.get(name) == 'association' else
+                            '; check the DHCP server, the SSID VLAN and the '
+                            'path to its interface'))
+                    else:
+                        why = 'no IPv4 address: set params.ip or a DHCP server'
+                    self.report('FAIL', name + ' IPv4', why)
                 if actual:
                     # Probe the configured address when it is present; a node
                     # can also carry VLAN or management addresses.
                     addresses[name] = str(wanted.ip) if configured and ok \
                         else actual[0]['local']
+                    all_addresses[name] = [ipaddress.ip_interface(
+                        '%s/%s' % (a['local'], a['prefixlen'])) for a in actual]
             except Exception as exc:
                 incomplete_graph = True
                 self.report('UNKNOWN', name + ' interfaces/IP', str(exc))
@@ -1527,7 +1572,45 @@ class Validator:
                                          if isinstance(base, str) else None)
                 if mac:
                     ap_by_bssid[mac.lower()] = name
+        # AP readiness before association: an AP whose hostapd failed (e.g.
+        # "Failed to set beacon parameters") still has its interfaces.
+        for ap in self.data.get('accessPoints', []):
+            name = ap['name']
+            radios = list(getattr(nodes.get(name), 'wintfs', {}).values())
+            if not radios:
+                continue
+            ssids = (ap.get('x') or {}).get('ssids') or []
+            names = bss_names(radios[0].name, ssids) if ssids else \
+                [r.name for r in radios]
+            try:
+                try:
+                    text = self.command(['hostapd_cli', '-i', names[0],
+                                         'status'], nodes[name])
+                except RuntimeError:
+                    text = ''           # no control socket: hostapd is down
+                states = hostapd_bss_states(text, names)
+                for bss, st in states.items():
+                    if st == 'ENABLED':     # e.g. NetworkManager took it over
+                        try:
+                            t = iw_type(self.command(['iw', 'dev', bss,
+                                                      'info'], nodes[name]))
+                        except RuntimeError:
+                            t = ''
+                        if t and t != 'AP':
+                            states[bss] = ('type %s (not an access point: '
+                                           'NetworkManager or another '
+                                           'program changed it)' % t)
+                bad = ['%s %s' % (b, s or 'not running in hostapd')
+                       for b, s in states.items() if s != 'ENABLED']
+                self.report('FAIL' if bad else 'PASS', name + ' AP readiness',
+                            'not serving: %s; check hostapd output for this '
+                            'AP (channel, mode, driver)' % ', '.join(bad)
+                            if bad else 'hostapd ENABLED on %s'
+                            % ', '.join(names))
+            except Exception as exc:
+                self.report('UNKNOWN', name + ' AP readiness', str(exc))
         disconnected = set()
+        unassociated = set()
         links = self.data.get('links', [])
         alternate_paths = set().union(*runtime_pairs)
         alternate_paths.update(name for link in links
@@ -1545,6 +1628,8 @@ class Validator:
                     outputs = [self.command(['iw', 'dev', intf.name, 'link'], nodes[name])
                                for intf in intfs]
                     bssids = {mac for output in outputs if (mac := connected_bssid(output))}
+                    if not bssids:
+                        unassociated.add(name)
                     peers = {ap_by_bssid[mac] for mac in bssids if mac in ap_by_bssid}
                     expected = {l['node2'] for l in links if l.get('type') == 'wifi' and l['node1'] == name}
                     if (expected and name not in alternate_paths and outputs
@@ -1561,6 +1646,60 @@ class Validator:
                 except Exception as exc:
                     incomplete_graph = True
                     self.report('UNKNOWN', name + ' association', str(exc))
+
+        # Gateway reachability, apart from association and IPv4: a station
+        # can show WPA COMPLETED and an address yet get no ARP reply.
+        def gateway(name):
+            check = name + ' gateway'
+            if name not in nodes or name not in addresses:
+                return ('UNKNOWN', check, 'skipped: no IPv4 address')
+            if name in unassociated:
+                return ('UNKNOWN', check, 'skipped: not associated')
+            try:
+                routes = json.loads(self.command(
+                    ['ip', '-4', '-j', 'route', 'show', 'default'],
+                    nodes[name]) or '[]')
+                gw = next((r['gateway'] for r in routes
+                           if r.get('gateway')), None)
+                if not gw:
+                    return ('FAIL' if name in dhcp else 'SKIP', check,
+                            'no default route%s; destinations outside the '
+                            'subnet are unreachable' % (
+                                ' (the DHCP lease gave no router)'
+                                if name in dhcp else ''))
+                try:
+                    self.command(['ping', '-n', '-c', '2', '-i', '0.3',
+                                  '-W', '1', gw], nodes[name])
+                    return ('PASS', check, '%s replied' % gw)
+                except RuntimeError:
+                    try:
+                        neigh = json.loads(self.command(
+                            ['ip', '-j', 'neigh', 'show', gw], nodes[name])
+                            or '[]')
+                        arp = ','.join(s for n in neigh
+                                       for s in n.get('state', [])) or 'none'
+                    except Exception:
+                        arp = 'unknown'
+                    if arp in ('REACHABLE', 'STALE', 'DELAY', 'PROBE',
+                               'PERMANENT'):
+                        hint = ('the layer-2 path works (ARP resolved): the '
+                                'gateway drops or does not answer ICMP; '
+                                'check its firewall rules')
+                    else:
+                        hint = ('check the AP SSID port VLAN, switch trunks '
+                                'and the router interface')
+                    return ('FAIL', check, '%s did not reply; ARP entry: '
+                            '%s; %s' % (gw, arp, hint))
+            except Exception as exc:
+                return ('UNKNOWN', check, str(exc))
+
+        endpoints_ip = [e['name'] for g in ('stations', 'cars', 'hosts')
+                        for e in self.data.get(g, [])]
+        if endpoints_ip:
+            with ThreadPoolExecutor(max_workers=min(
+                    PING_WORKERS, len(endpoints_ip))) as pool:
+                for result in pool.map(gateway, endpoints_ip):
+                    self.report(*result)
         if any(l.get('type') not in ('wired', 'wifi') for l in self.data.get('links', [])):
             incomplete_graph = True
             self.report('UNKNOWN', 'graph coverage', 'mesh/ad-hoc connectivity requires separate radio checks')
@@ -1581,8 +1720,13 @@ class Validator:
             try:
                 if a not in nodes or b not in addresses:
                     raise ValueError('missing source node or destination IPv4 address')
-                out = self.command(['ping', '-n', '-c', '1', '-W', '1', '-w', '1', addresses[b]], nodes[a])
-                return ('PASS' if '1 received' in out or '1 packets received' in out else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
+                # Two packets, any reply passes: one lost frame on the
+                # simulated air no longer fails a pair. (No -w: with -c and
+                # -w, ping exits 1 when fewer than -c replies arrive.)
+                out = self.command(['ping', '-n', '-c', '2', '-i', '0.2', '-W', '1',
+                                    target_address(b, a)], nodes[a])
+                m = re.search(r'(\d+) (?:packets )?received', out)
+                return ('PASS' if m and int(m.group(1)) > 0 else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
             except RuntimeError as exc:
                 return ('FAIL', a + ' -> ' + b, 'ping failed; check association, IP/subnet, cables and forwarding: ' + str(exc))
             except Exception as exc:
@@ -2662,14 +2806,21 @@ class NetOps(object):
         with open(conf, 'w') as fh:
             fh.write('\n'.join(keep) + '\n')
         base = os.path.basename(conf)
-        for pid, (_, argv) in self._processes().items():
-            if argv and os.path.basename(argv[0]) == 'hostapd' and \
-                    any(os.path.basename(a) == base for a in argv[1:]):
-                self._kill(pid)
-        for _ in range(20):                       # its socket goes away
-            if not os.path.exists('/var/run/hostapd/%s' % intf.name):
+        pids = [pid for pid, (_, argv) in self._processes().items()
+                if argv and os.path.basename(argv[0]) == 'hostapd' and
+                any(os.path.basename(a) == base for a in argv[1:])]
+        for pid in pids:
+            self._kill(pid)
+        # Same race as NetConfig._restart_hostapd: the old hostapd removes
+        # the extra SSID interfaces as it exits; a new one started before
+        # that fails with "<intf>-1: Could not connect to kernel driver".
+        for _ in range(25):
+            if not os.path.exists('/var/run/hostapd/%s' % intf.name) and \
+                    not any(os.path.exists('/proc/%d' % p) for p in pids):
                 break
             self._sleep(0.2)
+        for name in extra_bss_intfs(intf.name):   # left behind: remove it
+            self._run(['iw', 'dev', name, 'del'])
         flags = str((getattr(ap, 'params', None) or {})
                     .get('hostapd_flags', '') or '').split()
         out, err, code = self._pexec(ap, ['hostapd', '-B', conf] + flags,
@@ -2678,8 +2829,23 @@ class NetOps(object):
             print('*** simapi: hostapd restart on %s failed: %s'
                   % (ap.name, (err or out).strip()))
             return False
-        return self._wait_freq(ap, intf,
-                               int(round(freq_ghz(channel) * 1000)), 8.0)
+        ok = self._wait_freq(ap, intf,
+                             int(round(freq_ghz(channel) * 1000)), 8.0)
+        if ok:
+            ssids = next((((e.get('x') or {}).get('ssids') or [])
+                          for e in (getattr(self, 'data', None) or {})
+                          .get('accessPoints') or []
+                          if e.get('name') == ap.name), [])
+            names = bss_names(intf.name, ssids)
+            text, _, c = self._pexec(ap, ['hostapd_cli', '-i', intf.name,
+                                          'status'])
+            states = hostapd_bss_states(text if c == 0 else '', names)
+            bad = ['%s %s' % (n, s or 'not running')
+                   for n, s in states.items() if s != 'ENABLED']
+            if bad:
+                print('*** simapi: hostapd on %s restarted but these SSIDs '
+                      'are not serving: %s' % (ap.name, ', '.join(bad)))
+        return ok
 
 
 def _text(b):
@@ -4338,6 +4504,42 @@ class Routines(object):
 FW_CHAIN = 'WIM-FW'
 RADIUS_NET = ('10.254.254.1', '10.254.254.2')   # hostapd side, RADIUS side
 RADIUS_LINK = ('wim-rad0', 'wim-rad1')
+# Real Internet for a host marked x.uplink (the cloud): a veth to the host
+# computer. The cloud host masquerades onto it, so the computer only sees
+# UPLINK_NET[1] and needs no route into the simulation (whose 192.168.x
+# subnets may sit next to the computer's own LAN); the computer masquerades
+# that address out of its default-route interface.
+UPLINK_NET = ('10.254.255.1', '10.254.255.2')    # computer side, host side
+UPLINK_PLEN = 30
+UPLINK_ROOT = 'wim-up0'
+UPLINK_FWD = 'WIM-UPLINK-FWD'        # filter FORWARD, before ufw / docker
+UPLINK_NAT = 'WIM-UPLINK-NAT'        # nat POSTROUTING
+# DNS with the uplink: every simulated device shares the computer's
+# /etc/resolv.conf (nameserver 127.0.0.53, systemd-resolved, which exists
+# only in the computer's own namespace). The uplink host runs a resolver
+# (dnsmasq, forwarding to these servers), and each device gets a private
+# /etc/resolv.conf naming it: a bind mount inside the device's own mount
+# namespace (mnexec -n), never the computer's.
+UPLINK_DNS_DEFAULT = ['1.1.1.1', '9.9.9.9']
+
+
+def uplink_dns_argv(listen, upstream, base):
+    """dnsmasq as a caching DNS forwarder only (no DHCP, no hosts file)."""
+    return (['dnsmasq', '--conf-file=/dev/null', '--keep-in-foreground',
+             '--no-resolv', '--no-hosts', '--bind-interfaces',
+             '--listen-address=%s' % listen, '--cache-size=1000',
+             '--log-facility=-', '--pid-file=%s.pid' % base] +
+            ['--server=%s' % s for s in upstream])
+
+
+def same_mount_ns(pid):
+    """True when process pid shares this process's mount namespace (a bind
+    mount there would change the computer's own files)."""
+    try:
+        return os.stat('/proc/%d/ns/mnt' % pid).st_ino == \
+            os.stat('/proc/self/ns/mnt').st_ino
+    except (OSError, TypeError):
+        return True                       # unknown: treat as unsafe
 PSK = ('wpa2-psk', 'wpa3-sae', 'wpa2-wpa3')
 ENTERPRISE = ('wpa2-enterprise', 'wpa3-enterprise')
 WATCH_S = 2.0
@@ -4495,6 +4697,94 @@ def hostapd_conf(base_lines, intf, ssids, sec_of, base_mac=None):
 
 def bss_names(intf, ssids):
     return [intf if i == 0 else '%s-%d' % (intf, i) for i in range(len(ssids))]
+
+
+HOSTAPD_READY_S = 10       # seconds an AP's SSIDs may take to reach ENABLED
+
+
+def hostapd_state(status_text):
+    """The state= value of `hostapd_cli status` output ('' if absent)."""
+    for line in (status_text or '').splitlines():
+        k, _, v = line.partition('=')
+        if k.strip() == 'state':
+            return v.strip()
+    return ''
+
+
+def hostapd_bss_states(status_text, names):
+    """{interface: state} for the AP's SSID interfaces, read from the
+    `hostapd_cli -i <first interface> status` output: the 2nd, 3rd...
+    SSIDs have no control socket of their own (their bss= sections set no
+    ctrl_interface), but hostapd lists every BSS it set up as bss[i]=name.
+    '' = hostapd does not run that SSID."""
+    state = hostapd_state(status_text)
+    up = set()
+    for line in (status_text or '').splitlines():
+        k, _, v = line.partition('=')
+        if re.match(r'^bss\[\d+\]$', k.strip()):
+            up.add(v.strip())
+    return dict((n, state if (n in up or (i == 0 and state)) else '')
+                for i, n in enumerate(names))
+
+
+# NetworkManager managed the 2nd, 3rd... SSID interfaces hostapd creates in
+# the root namespace (Ubuntu ships unmanaged-devices=none; Mininet-WiFi marks
+# only the radios it creates unmanaged): it switched them to station mode
+# ("type managed", NO-CARRIER), so only each AP's first SSID was heard.
+# A NetworkManager conf.d drop-in in /run does not help: NM reads /usr/lib,
+# then /run, then /etc, so /etc's unmanaged-devices=none wins. NM leaves a
+# device alone when udev tags it NM_UNMANAGED=1, whatever its config says:
+# a runtime-only udev rule (/run, gone at reboot, removed at stop) tags the
+# simulated Wi-Fi interfaces as they appear.
+NM_UDEV_RULE = '/run/udev/rules.d/99-wim-hwsim-nm-unmanaged.rules'
+NM_UDEV_TEXT = ('# written by wifi-intelligent-mininet for one simulation\n'
+                'ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="*-wlan*", '
+                'ENV{NM_UNMANAGED}="1"\n'
+                'ACTION=="add|change", SUBSYSTEM=="net", '
+                'ENV{ID_NET_DRIVER}=="mac80211_hwsim", '
+                'ENV{NM_UNMANAGED}="1"\n')
+
+
+def nm_unmanage_hwsim(run):
+    """Install NM_UDEV_RULE when NetworkManager runs. run(argv) -> (out,
+    err, code) in the root namespace. Returns a cleanup function, or None
+    when NetworkManager is not in use."""
+    if not shutil.which('nmcli') or not shutil.which('udevadm'):
+        return None
+    if run(['nmcli', '-t', '-f', 'RUNNING', 'general'])[0].strip() != \
+            'running':
+        return None
+    try:
+        os.makedirs(os.path.dirname(NM_UDEV_RULE), exist_ok=True)
+        with open(NM_UDEV_RULE, 'w') as fh:
+            fh.write(NM_UDEV_TEXT)
+    except OSError:
+        return None
+    run(['udevadm', 'control', '--reload-rules'])
+
+    def undo():
+        try:
+            os.remove(NM_UDEV_RULE)
+        except OSError:
+            pass
+        run(['udevadm', 'control', '--reload-rules'])
+    return undo
+
+
+def iw_type(info_text):
+    """The interface type in `iw dev <intf> info` output ('' if absent)."""
+    m = re.search(r'^\s*type\s+(.+?)\s*$', info_text or '', re.M)
+    return m.group(1) if m else ''
+
+
+def extra_bss_intfs(intf):
+    """Interfaces of an AP radio's 2nd, 3rd... SSIDs that exist now
+    (<intf>-1, <intf>-2...), root namespace."""
+    pat = re.compile(r'^%s-\d+$' % re.escape(intf))
+    try:
+        return sorted(n for n in os.listdir('/sys/class/net') if pat.match(n))
+    except OSError:
+        return []
 
 
 def eap_user_file(db, ssid):
@@ -5114,6 +5404,7 @@ class NetConfig(object):
         self.cleanups = []                # fn()
         self.problems = []
         self.hostapd = {}                 # ap name -> (conf, ssids, intf)
+        self.failed_aps = {}              # ap name -> {bss intf: state}
         self.radius_secret = ''
         self._watch = None
         self._stop = threading.Event()
@@ -5185,14 +5476,28 @@ class NetConfig(object):
 
     # -- main
     def apply(self):
+        # before hostapd creates the extra SSID interfaces (apply_security)
+        if any((e.get('x') or {}).get('ssids')
+               for e in self.entries('accessPoints')):
+            try:
+                undo = nm_unmanage_hwsim(self.rt._run)
+            except Exception as e:
+                undo = None
+                self.problem('NetworkManager udev rule: %s' % e)
+            if undo is not None:
+                self.cleanups.append(undo)
+                self.say('NetworkManager told to leave simulated radios '
+                         'alone (%s, removed at stop)' % NM_UDEV_RULE)
         steps = (self.apply_security, self.apply_ports, self.apply_routers,
                  self.apply_dhcp, self.apply_firewalls, self.apply_dmz,
-                 self.apply_nat, self.apply_stations, self.apply_commands)
+                 self.apply_nat, self.apply_uplink, self.apply_stations,
+                 self.apply_commands)
         what = {'apply_security': 'Wi-Fi security and SSIDs (hostapd)',
                 'apply_ports': 'switch ports and VLANs',
                 'apply_routers': 'routers', 'apply_dhcp': 'DHCP servers',
                 'apply_firewalls': 'firewalls',
                 'apply_dmz': 'DMZ', 'apply_nat': 'NAT / PAT',
+                'apply_uplink': 'real Internet uplink',
                 'apply_stations': 'stations joining Wi-Fi',
                 'apply_commands': 'preplanned commands'}
         for i, step in enumerate(steps):
@@ -5295,9 +5600,22 @@ class NetConfig(object):
             mac = getattr(intf, 'mac', None)
             lines = hostapd_conf(base, intf.name, ssids, sec_of, mac)
             self.write(conf, '\n'.join(lines) + '\n')
-            self.hostapd[e['name']] = (conf, ssids, intf.name)
-            self._restart_hostapd(ap, conf, intf.name,
-                                  bss_names(intf.name, ssids)[1:])
+            names = bss_names(intf.name, ssids)
+            started = self._restart_hostapd(ap, conf, intf.name, names[1:])
+            # hostapd -B can exit 0 and fail a moment later (e.g. "Failed to
+            # set beacon parameters"): only an AP whose every SSID reports
+            # ENABLED serves stations (apply_stations, auth_reload).
+            states = self._wait_bss(ap, names) if started else {}
+            if started and all(s == 'ENABLED' for s in states.values()):
+                self.hostapd[e['name']] = (conf, ssids, intf.name)
+            else:
+                self.failed_aps[e['name']] = states
+                self.problem('%s: hostapd is not serving its SSIDs (%s); '
+                             'stations will not be offered this AP' % (
+                                 e['name'], ', '.join(
+                                     '%s %s' % (n, s or 'not running')
+                                     for n, s in states.items())
+                                 or 'hostapd did not start'))
             intf.ssid = ssids[0]['ssid']
             for name, rec in zip(bss_names(intf.name, ssids), ssids):
                 v = vlans.get(rec.get('vlan'))
@@ -5307,9 +5625,37 @@ class NetConfig(object):
                 if v:
                     self.run(None, ovs_port_cmd(name, {'mode': 'access',
                                                        'vlan': v['id']}))
-            self.say('%s: %s' % (e['name'], ', '.join(
+            self.say('%s: %s%s' % (e['name'], ', '.join(
                 '%s (%s)' % (s['ssid'], s.get('security', 'open'))
-                for s in ssids)))
+                for s in ssids), '' if e['name'] in self.hostapd
+                else ' -- NOT SERVING (hostapd failed)'))
+
+    def _bss_states(self, ap, names):
+        """{interface: hostapd state} of the AP's SSIDs; '' when hostapd
+        does not run that SSID (see hostapd_bss_states)."""
+        text, _, code = self.rt._pexec(
+            ap, ['hostapd_cli', '-i', names[0], 'status'], timeout=3)
+        states = hostapd_bss_states(text if code == 0 else '', names)
+        for name, st in states.items():     # hostapd keeps listing a BSS
+            if st == 'ENABLED':             # something switched to station
+                info, _, c = self.rt._pexec(ap, ['iw', 'dev', name, 'info'],
+                                            timeout=3)
+                t = iw_type(info) if c == 0 else ''
+                if t and t != 'AP':
+                    states[name] = 'type %s' % t
+        return states
+
+    def _wait_bss(self, ap, names, timeout=HOSTAPD_READY_S):
+        """Poll until every SSID of the AP is ENABLED or timeout; returns
+        the last states. hostapd passes through COUNTRY_UPDATE / HT_SCAN /
+        ACS before ENABLED."""
+        end = time.monotonic() + timeout
+        while True:
+            states = self._bss_states(ap, names)
+            if all(s == 'ENABLED' for s in states.values()) or \
+                    time.monotonic() >= end:
+                return states
+            self.rt._sleep(0.3)
 
     def _hostapd_pids(self, conf, intf=None):
         """hostapd processes on this file, and (intf given) leftovers of
@@ -5323,6 +5669,13 @@ class NetConfig(object):
                 any(os.path.basename(a) == base or
                     (tail and os.path.basename(a).endswith(tail))
                     for a in argv[1:])]
+
+    def _kill_supplicant(self, conf):
+        """End the wpa_supplicant started on this station file."""
+        for pid, (_, argv) in self.rt._processes().items():
+            if argv and os.path.basename(argv[0]) == 'wpa_supplicant' and \
+                    conf in argv:
+                self.rt._kill(pid)
 
     def _restart_hostapd(self, ap, conf, intf, extra=()):
         """extra: the interfaces of the AP's other SSIDs (intf-1, intf-2...).
@@ -5340,7 +5693,7 @@ class NetConfig(object):
         for name in extra:                   # left behind: remove it
             if os.path.exists('/sys/class/net/%s' % name):
                 self.rt._run(['iw', 'dev', name, 'del'])
-        self.run(ap, ['hostapd', '-B', conf], timeout=20)
+        return self.run(ap, ['hostapd', '-B', conf], timeout=20)
 
     def start_radius(self, auth):
         if self.radius_secret:
@@ -5675,6 +6028,170 @@ class NetConfig(object):
                         len(nat.get('forwards') or []),
                         '' if len(nat.get('forwards') or []) == 1 else 's'))
 
+    def apply_uplink(self):
+        """Real Internet through the host computer for the host marked
+        x.uplink (opt-in). Undone at stop: the veth, both rule chains and
+        the computer's ip_forward setting. Names (DNS) are not handled:
+        reach the Internet by IP address."""
+        hosts = [e for e in self.entries('hosts')
+                 if (e.get('x') or {}).get('uplink')]
+        if not hosts:
+            return
+        if len(hosts) > 1:
+            self.problem('uplink: only one host can have the real Internet '
+                         '(%s); using %s' % (', '.join(h['name'] for h in
+                                                       hosts),
+                                             hosts[0]['name']))
+        name = hosts[0]['name']
+        node = self.node(name)
+        if node is None:
+            self.problem('uplink: host %s does not exist' % name)
+            return
+        if not self.entries('nat'):
+            self.problem('uplink: no NAT section: inside addresses reach %s '
+                         'untranslated and its replies now leave through the '
+                         'computer; add PAT on the router towards %s'
+                         % (name, name))
+        transit = ipaddress.ip_network('%s/%d' % (UPLINK_NET[0], UPLINK_PLEN),
+                                       strict=False)
+        for v in self.entries('vlans'):
+            if v.get('subnet') and ipaddress.ip_network(
+                    v['subnet'], strict=False).overlaps(transit):
+                self.problem('uplink: VLAN %s (%s) overlaps the uplink link '
+                             '%s; not connected' % (v.get('name'),
+                                                    v['subnet'], transit))
+                return
+        out, _, code = self.rt._run(['ip', '-j', 'route', 'show', 'default'])
+        try:
+            dev = json.loads(out)[0]['dev'] if code == 0 else None
+        except (ValueError, IndexError, KeyError):
+            dev = None
+        if not dev:
+            self.problem('uplink: this computer has no default route (is it '
+                         'online?); %s stays a simulated Internet' % name)
+            return
+        peer = ('%s-up' % name)[:15]
+        # leftovers of a simulation that did not stop cleanly
+        self.rt._run(['ip', 'link', 'del', UPLINK_ROOT])
+        ok = (self.run(None, ['ip', 'link', 'add', UPLINK_ROOT, 'type',
+                              'veth', 'peer', 'name', peer]) and
+              self.run(None, ['ip', 'link', 'set', peer, 'netns',
+                              str(node.pid)]))
+        self.cleanups.append(
+            lambda: self.rt._run(['ip', 'link', 'del', UPLINK_ROOT]))
+        if not ok:
+            return
+        cidr = lambda ip: '%s/%d' % (ip, UPLINK_PLEN)
+        steps = [
+            (None, ['ip', 'addr', 'add', cidr(UPLINK_NET[0]), 'dev',
+                    UPLINK_ROOT]),
+            (None, ['ip', 'link', 'set', UPLINK_ROOT, 'up']),
+            (node, ['ip', 'addr', 'add', cidr(UPLINK_NET[1]), 'dev', peer]),
+            (node, ['ip', 'link', 'set', peer, 'up']),
+            # the cloud host: everything not local goes to the computer,
+            # translated to its uplink address
+            (node, ['ip', 'route', 'replace', 'default', 'via',
+                    UPLINK_NET[0], 'dev', peer]),
+            (node, ['sysctl', '-w', 'net.ipv4.ip_forward=1']),
+            (node, ['iptables', '-w', '-t', 'nat', '-A', 'POSTROUTING',
+                    '-o', peer, '-j', 'MASQUERADE'])]
+        for where, argv in steps:
+            if not self.run(where, argv):
+                return
+        # the computer: forward and translate the uplink address only
+        fwd_before = self.rt._run(['sysctl', '-n',
+                                   'net.ipv4.ip_forward'])[0].strip()
+        ipt = ['iptables', '-w']
+        for table, chain, hook in ((None, UPLINK_FWD, 'FORWARD'),
+                                   ('nat', UPLINK_NAT, 'POSTROUTING')):
+            t = ['-t', table] if table else []
+            self.rt._run(ipt + t + ['-N', chain])
+            self.rt._run(ipt + t + ['-F', chain])
+            while self.rt._run(ipt + t + ['-D', hook, '-j', chain])[2] == 0:
+                pass                                # stale hooks
+            if not self.run(None, ipt + t + ['-I', hook, '1', '-j', chain]):
+                return
+
+            def undo(t=t, chain=chain, hook=hook):
+                while self.rt._run(ipt + t + ['-D', hook, '-j',
+                                              chain])[2] == 0:
+                    pass
+                self.rt._run(ipt + t + ['-F', chain])
+                self.rt._run(ipt + t + ['-X', chain])
+            self.cleanups.append(undo)
+        src = str(transit)
+        rules = [
+            ipt + ['-A', UPLINK_FWD, '-i', UPLINK_ROOT, '-o', dev, '-s', src,
+                   '-j', 'ACCEPT'],
+            ipt + ['-A', UPLINK_FWD, '-i', dev, '-o', UPLINK_ROOT, '-m',
+                   'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j',
+                   'ACCEPT'],
+            ipt + ['-t', 'nat', '-A', UPLINK_NAT, '-s', src, '-o', dev, '-j',
+                   'MASQUERADE']]
+        for argv in rules:
+            if not self.run(None, argv):
+                return
+        if fwd_before != '1':
+            self.run(None, ['sysctl', '-w', 'net.ipv4.ip_forward=1'])
+            self.cleanups.append(lambda v=fwd_before or '0': self.rt._run(
+                ['sysctl', '-w', 'net.ipv4.ip_forward=%s' % v]))
+        self.say('uplink: %s reaches the real Internet through this computer '
+                 '(%s via %s); undone at stop' % (name, UPLINK_ROOT, dev))
+        self._uplink_dns(node, hosts[0])
+
+    def _uplink_dns(self, node, entry):
+        """A resolver on the uplink host and a private /etc/resolv.conf in
+        every simulated device naming it (see UPLINK_DNS_DEFAULT)."""
+        x = entry.get('x') or {}
+        upstream = [s for s in (x.get('uplink_dns') or UPLINK_DNS_DEFAULT)
+                    if s]
+        ip = ((entry.get('params') or {}).get('ip') or '').split('/')[0]
+        if not ip:
+            try:
+                ip = node.IP()
+            except Exception:
+                ip = None
+        if not ip:
+            self.problem('uplink DNS: %s has no address for a resolver; '
+                         'names do not resolve (IP addresses work)'
+                         % entry['name'])
+            return
+        base = os.path.join(self.work, 'dns-%s' % entry['name'])
+        self.spawn(node, uplink_dns_argv(ip, upstream, base), base + '.log')
+        resolv = self.write(os.path.join(self.work, 'resolv.conf'),
+                            '# simulated devices (wifi-intelligent-mininet)\n'
+                            'nameserver %s\n' % ip, 0o644)
+        try:
+            with open('/etc/resolv.conf') as fh:
+                host_before = fh.read()
+        except OSError:
+            host_before = None
+        done, skipped = [], []
+        nodes = (list(getattr(self.net, 'hosts', None) or []) +
+                 list(getattr(self.net, 'stations', None) or []) +
+                 list(getattr(self.net, 'cars', None) or []))
+        for n in nodes:
+            if same_mount_ns(getattr(n, 'pid', None)):
+                skipped.append(n.name)      # e.g. an AP in the root namespace
+                continue
+            if not self.run(n, ['mount', '--bind', resolv,
+                                '/etc/resolv.conf']):
+                continue
+            done.append(n)
+            if len(done) == 1 and host_before is not None:
+                with open('/etc/resolv.conf') as fh:
+                    if fh.read() != host_before:    # it leaked: undo, stop
+                        self.rt._pexec(n, ['umount', '/etc/resolv.conf'])
+                        self.problem('uplink DNS: the private resolv.conf '
+                                     'reached this computer; undone, DNS '
+                                     'left as it was')
+                        return
+        self.say('uplink DNS: resolver on %s (%s, forwarding to %s); %d '
+                 'devices use it%s' % (
+                     entry['name'], ip, ', '.join(upstream), len(done),
+                     '' if not skipped else ' (not in a namespace: %s)'
+                     % ', '.join(sorted(skipped))))
+
     def apply_firewalls(self):
         ips = self.ips()
         fws = list(self.entries('firewalls'))
@@ -5732,10 +6249,20 @@ class NetConfig(object):
         dhcp_names = dhcp_station_names(self.nd)
         for e in self.entries('stations') + self.entries('cars'):
             cred = (e.get('x') or {}).get('credentials') or {}
-            # only SSIDs an AP really serves (one whose security step
-            # failed broadcasts nothing new)
-            cands = [(r, ap) for r, ap in station_candidates(self.nd, e)
-                     if ap in self.hostapd]
+            # SSIDs an AP really serves first (one whose security step
+            # failed broadcasts nothing new). If none of them serves, keep
+            # all: wpa_supplicant matches SSIDs, not APs, and a station
+            # left unconfigured hides the real fault.
+            every = station_candidates(self.nd, e)
+            cands = [(r, ap) for r, ap in every if ap in self.hostapd]
+            if every and not cands:
+                failed = sorted(set(ap for _, ap in every
+                                    if ap in self.failed_aps))
+                if failed:
+                    self.problem('%s: no serving AP offers its SSIDs (not '
+                                 'serving: %s); joining anyway' % (
+                                     e['name'], ', '.join(failed)))
+                    cands = every
             sta = self.node(e['name'])
             if sta is not None and not cands and e['name'] in dhcp_names:
                 self._dhcp_client(sta, e['name'])   # untagged DHCP, no SSID
@@ -5757,6 +6284,9 @@ class NetConfig(object):
                               supplicant_conf([r for r, _ in cands], cred))
             self.run(sta, ['wpa_supplicant', '-B', '-D', 'nl80211', '-i',
                            intf.name, '-c', conf])
+            # -B detaches it from self.procs: stop() kills it by its file
+            self.cleanups.append(lambda conf=conf: self._kill_supplicant(
+                conf))
             if cred.get('manual'):           # joins only when told
                 intf.wim_manual = True
                 self.run(sta, ['wpa_cli', '-i', intf.name, 'disconnect'])

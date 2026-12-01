@@ -3202,6 +3202,15 @@ class Editor(object):
         m.add_command(label='\u2713 Internet / WAN  (remove)' if cloud else
                       'Internet / WAN (cloud)',
                       command=lambda: self.set_cloud(n, not cloud))
+        up = bool(node_x(n).get('uplink'))
+        if cloud or up:
+            m.add_command(label='\u2713 Real Internet via this computer  '
+                          '(remove)' if up else
+                          'Real Internet via this computer...',
+                          command=lambda: self.set_uplink(n, not up))
+        if up:
+            m.add_command(label='DNS servers for the real Internet...',
+                          command=lambda: self.set_uplink_dns(n))
         m.add_separator()
         m.add_command(label='All network settings...',
                       command=lambda: NetworkSettings(self))
@@ -3253,6 +3262,64 @@ class Editor(object):
             dlg.result.get('proto'), dlg.result.get('port'), nat.get('router'),
             name))
 
+    def set_uplink(self, n, on):
+        """The Internet host reaches the real Internet through this
+        computer while a simulation runs (custom_gui NetConfig.apply_uplink).
+        Asks first: it changes the computer's forwarding while it runs."""
+        if on and not self.mb.askyesno(
+                'Real Internet via this computer',
+                'While a simulation runs, %s will reach the real Internet '
+                'through this computer:\n\n'
+                '- a virtual cable from %s to this computer\n'
+                '- this computer forwards and translates that traffic out of '
+                'its own Internet connection (IP forwarding on, rules '
+                'before ufw)\n'
+                '- %s runs a DNS resolver; every simulated device uses it '
+                '(its own private resolv.conf, this computer\'s is not '
+                'touched)\n'
+                '- everything is undone when the simulation stops\n\n'
+                'Simulated devices then send real traffic on your network. '
+                'Add NAT / PAT on the router towards %s.\n\nTurn it on?'
+                % (n['name'], n['name'], n['name'], n['name'])):
+            return
+        self.push_undo()
+        set_node_x(n, 'uplink', True if on else None)
+        if not on:
+            set_node_x(n, 'uplink_dns', None)
+        if not n['p'].get('_x'):
+            n['p'].pop('_x', None)
+        self.changed()
+        self.redraw()
+        self.say('%s %s.' % (n['name'], 'reaches the real Internet in the '
+                             'simulation' if on else
+                             'is a simulated Internet only again'))
+
+    def set_uplink_dns(self, n):
+        """Upstream servers of the uplink host's resolver (x.uplink_dns);
+        empty = the default (custom_gui.UPLINK_DNS_DEFAULT)."""
+        import ipaddress
+        from tkinter import simpledialog
+        cur = node_x(n).get('uplink_dns') or []
+        text = simpledialog.askstring(
+            'DNS servers', 'Public DNS servers %s forwards names to\n'
+            '(comma separated; empty = 1.1.1.1, 9.9.9.9):' % n['name'],
+            initialvalue=', '.join(cur), parent=self.root)
+        if text is None:
+            return
+        servers = [s.strip() for s in text.replace(';', ',').split(',')
+                   if s.strip()]
+        try:
+            for s in servers:
+                ipaddress.ip_address(s)
+        except ValueError as e:
+            self.mb.showerror('DNS servers', 'Not an IP address: %s' % e)
+            return
+        self.push_undo()
+        set_node_x(n, 'uplink_dns', servers or None)
+        self.changed()
+        self.say('%s forwards DNS to %s.' % (
+            n['name'], ', '.join(servers) or 'the default servers'))
+
     def set_cloud(self, n, on):
         """A host as the Internet: cloud icon in the editor and the viewer,
         the outside of NAT / PAT (Network settings > NAT). Give it a
@@ -3266,6 +3333,8 @@ class Editor(object):
                 n['p']['ip'] = '203.0.113.10/24'
         else:
             x.pop('role', None)
+            x.pop('uplink', None)           # only the Internet host has it
+            x.pop('uplink_dns', None)
             if not x:
                 n['p'].pop('_x', None)
         self.changed()
@@ -8858,6 +8927,15 @@ DAYNIGHT_FIELDS = [
     UF('day_from', 'Day from', 'str', '07:00'),
     UF('night_from', 'Night from', 'str', '20:00'),
 ]
+# top-level "connectivity": the startup validator (custom_gui.parse_options)
+CONNECTIVITY_FIELDS = [
+    UF('enabled', 'Check the network at startup', 'bool', True),
+    UF('timeout', 'Time budget for the checks (s, max 120)', 'float', 20.0,
+       hint='after the wait for Wi-Fi and DHCP; more devices need more'),
+    UF('command_timeout', 'Per command (s)', 'float', 2.0),
+    UF('max_pairs', 'Ping pairs at most', 'int', 64,
+       hint='n endpoints make n x (n-1) pairs; e.g. 15 -> 210'),
+]
 ACCOUNT_FIELDS = [
     UF('identity', 'Identity', 'str', 'user@example.test',
        hint='e.g. alice@corp.test; one account per identity'),
@@ -9155,6 +9233,8 @@ NODE_X_TYPES = {'ssids': typing.List[Ssid],
                 'commands': DeviceCommands,
                 'firewall': Firewall,
                 'role': typing.Literal['cloud'],
+                'uplink': bool,             # real Internet via the computer
+                'uplink_dns': typing.List[str],   # its resolver's upstreams
                 'ports': typing.List[DevicePort]}
 
 
@@ -9909,6 +9989,7 @@ class NetworkSettings(object):
                            ('Pick on map...', self.pick_on_map),
                            ('Plan around walls', self.replan)))
         self._daynight(nb)
+        self._validation(nb)
         self._accounts(nb)
         bar = ttk.Frame(top, padding=(8, 0, 8, 8))
         bar.pack(fill='x')
@@ -9962,6 +10043,43 @@ class NetworkSettings(object):
                 self.dn_label.config(text=self._dn_text(dlg.result))
                 self.ed.changed()
         ttk.Button(fr, text='Edit...', command=edit).pack(anchor='w', pady=6)
+
+    def _validation(self, nb):
+        """Startup validation options (top-level "connectivity")."""
+        tk, ttk, _, _ = _tk()
+        fr = ttk.Frame(nb, padding=8)
+        nb.add(fr, text='Validation')
+        cur = (self.ed.meta.get('top') or {}).get('connectivity') or {}
+        self.cv_label = ttk.Label(fr, text=self._cv_text(cur),
+                                  justify='left')
+        self.cv_label.pack(anchor='w')
+
+        def edit():
+            old = (self.ed.meta.get('top') or {}).get('connectivity') or {}
+            rec = dict(new_record(CONNECTIVITY_FIELDS), **old)
+            dlg = RecordForm(self.top, 'Startup validation',
+                             CONNECTIVITY_FIELDS, rec)
+            if dlg.result is None:
+                return
+            new = dict(old, **dlg.result)
+            try:                            # the same check the simulator runs
+                parse_options({'connectivity': new})
+            except ValueError as e:
+                self.mb.showerror('Startup validation', str(e))
+                return
+            set_section(self.ed, 'connectivity', new)
+            self.cv_label.config(text=self._cv_text(new))
+            self.ed.changed()
+        ttk.Button(fr, text='Edit...', command=edit).pack(anchor='w', pady=6)
+
+    @staticmethod
+    def _cv_text(cv):
+        if cv.get('enabled') is False:
+            return 'Startup validation: off'
+        return ('Startup validation: on. Budget %g s, %g s per command, '
+                'at most %d ping pairs.' % (
+                    cv.get('timeout', 20), cv.get('command_timeout', 2),
+                    cv.get('max_pairs', 64)))
 
     @staticmethod
     def _dn_text(dn):
