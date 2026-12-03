@@ -898,6 +898,7 @@ def normalized_to_doc(d):
             nodes.append({'kind': kind, 'name': name, 'xyz': xyz, 'p': p,
                           'locked': bool(e.get('locked'))})
     links = []
+    aps = set(e.get('name') for e in d.get('accessPoints') or [])
     for l in d.get('links') or []:
         t = l.get('type', 'wired')
         if t not in LINK_SCHEMA:
@@ -905,6 +906,8 @@ def normalized_to_doc(d):
         params = dict(l.get('params') or {})
         if t in ('wired', 'wifi'):
             a, b = l['node1'], l['node2']
+            if t == 'wifi' and a in aps and b not in aps:
+                a, b = b, a          # saved AP -> station: station first
         else:
             a, b = l['nodes'][:2]
             intf = l.get('intf') or {}
@@ -10071,6 +10074,20 @@ class NetworkSettings(object):
         self.routines.changed()
 
     def pick_on_map(self):
+        ed = self.ed
+        if self.routines.index() is None and ed.sel and ed.sel[0] == 'node' \
+                and ed.nodes.get(ed.sel[1], {}).get('kind') in ('sta', 'car'):
+            # no routine selected: start one for the station picked on the map
+            st = ed.nodes[ed.sel[1]]
+            rec = new_record(ROUTINE_FIELDS)
+            taken = set(r.get('name') for r in self.routines.rows)
+            k = 1
+            while 'r%d' % k in taken:
+                k += 1
+            rec.update(name='r%d' % k, station=st['name'])
+            self.routines.rows.append(rec)
+            self.routines.changed()
+            self.routines.tv.selection_set(str(len(self.routines.rows) - 1))
         i, r = self._routine()
         n = r and self._station(r)
         if not n:
