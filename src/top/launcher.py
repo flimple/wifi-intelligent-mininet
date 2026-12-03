@@ -569,9 +569,11 @@ class Launcher(object):
         body = tk.Frame(self.root, bg=C['bg'], padx=16, pady=16)
         body.pack(fill='both')
         self.tile(body, 'Simulate', self.sim_path(), self.draw_simulate,
-                  self.simulate, 'S').pack(side='left', padx=10)
+                  self.simulate, 'S', art='simulate').pack(side='left',
+                                                           padx=10)
         self.tile(body, 'Open editor', self.editor_path(), self.draw_editor,
-                  self.editor, 'E').pack(side='left', padx=10)
+                  self.editor, 'E', art='editor').pack(side='left',
+                                                       padx=10)
         run = tk.Frame(self.root, bg=C['bg'], padx=26)
         run.pack(fill='x', pady=(0, 12))
         tk.Label(run, text='TOPOLOGY', bg=C['bg'], fg=C['muted'],
@@ -697,15 +699,38 @@ class Launcher(object):
             return src
         return os.path.join(HERE, EDITOR_SCRIPT)
 
-    def tile(self, parent, title, path, draw, action, key):
+    def banner(self, name, bright=1.0):
+        """The tile art (resources/banner_<name>.png) as a PhotoImage, or
+        None (no Pillow, no file): the tile then draws its simple picture."""
+        try:
+            from PIL import Image, ImageEnhance, ImageTk
+            img = Image.open(os.path.join(HERE, 'resources',
+                                          'banner_%s.png' % name))
+            img = img.convert('RGBA').resize((300, 180), Image.LANCZOS)
+            if bright != 1.0:
+                a = img.getchannel('A')
+                img = ImageEnhance.Brightness(img).enhance(bright)
+                img.putalpha(a)
+            return ImageTk.PhotoImage(img, master=self.root)
+        except Exception:
+            return None
+
+    def tile(self, parent, title, path, draw, action, key, art=None):
         tk, C = self.tk, self.C
         f = tk.Frame(parent, bg=C['tile'], highlightthickness=1,
                      highlightbackground=C['line'], cursor='hand2', padx=10,
                      pady=10)
-        cv = tk.Canvas(f, width=220, height=140, bg=C['tile'],
-                       highlightthickness=0)
-        cv.pack()
-        draw(cv)
+        imgs = (self.banner(art), self.banner(art, 1.12)) if art else \
+            (None, None)
+        if imgs[0] is not None:          # the painted banner
+            cv = tk.Label(f, image=imgs[0], bg=C['tile'], bd=0)
+            cv._imgs = imgs
+            cv.pack()
+        else:                            # fallback: the simple drawing
+            cv = tk.Canvas(f, width=220, height=140, bg=C['tile'],
+                           highlightthickness=0)
+            cv.pack()
+            draw(cv)
         tk.Label(f, text='%s   (%s)' % (title, key), bg=C['tile'], fg=C['text'],
                  font=('TkDefaultFont', 11, 'bold')).pack(pady=(6, 0))
         ok = os.path.exists(path)
@@ -716,6 +741,8 @@ class Launcher(object):
         parts = [f] + list(f.winfo_children())
 
         def hl(on):
+            if imgs[0] is not None:
+                cv.configure(image=imgs[1] if on else imgs[0])
             for w in parts:
                 try:
                     if ui_kit is not None:     # smooth (or instant) fade
