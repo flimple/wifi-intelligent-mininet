@@ -35,3 +35,4 @@ src/top/addons/*
 /build/
 /CLAUDE.md
 /.gitattributes
+src/ai/models/throughput.json
