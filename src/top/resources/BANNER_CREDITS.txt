@@ -1,0 +1,9 @@
+Launcher banners (banner_simulate.png, banner_editor.png): photo compositions
+made with build/make_banners.py from these freely licensed images.
+
+Router photo: "ELECOM WRC-300FEBK WPS WiFi router" by Syced, CC0 1.0
+  https://commons.wikimedia.org/wiki/File:ELECOM_WRC-300FEBK_WPS_WiFi_router.jpg
+Blueprint: "1785 Chapel Door Blueprint", National Park Service, public domain
+  https://commons.wikimedia.org/wiki/File:1785_Chapel_Door_Blueprint_(c5fb2210-1d5a-46e1-8e8e-f4af1d6ea159).jpg
+Pencil photo: "Yellow Faber Castell 2B pencil side no logo" by 999real, CC0 1.0
+  https://commons.wikimedia.org/wiki/File:Yellow_Faber_Castell_2B_pencil_side_no_logo.jpg
