@@ -35,3 +35,5 @@ src/top/addons/*
 /build/
 /CLAUDE.md
 /.gitattributes
+# Mininet-WiFi runtime station (wpa_supplicant) configurations: may hold credentials
+*.staconf

@@ -1509,10 +1509,11 @@ class Validator:
                              for s in (ap.get('x') or {}).get('ssids') or [])
             limit = WIFI_SETTLE_ENTERPRISE if enterprise else WIFI_SETTLE
         try:
-            all_aps = set(i.mac.lower() for ap in getattr(
-                self.net, 'aps', None) or []
-                for i in getattr(ap, 'wintfs', {}).values()
-                if isinstance(getattr(i, 'mac', None), str))
+            # every BSSID, extra SSIDs included: enforce_range ignores those
+            # too, so without them a station with no AP in range was never
+            # seen as such and the wait ran to its limit
+            all_aps = set(mac for ap in getattr(self.net, 'aps', None) or []
+                          for mac in ap_bssids(ap))
         except Exception:                  # a network without APs (tests)
             all_aps = set()
         start = time.monotonic()
@@ -1814,22 +1815,60 @@ class Validator:
                             + ', '.join(sorted(offline)))
             else:
                 pairs.append((a, b))
+        # devices with several addresses route between their subnets; the
+        # policy (DMZ block, firewall rules) of these decides what a ping
+        # that fails was meant to do
+        routers = dict((n, v) for n, v in all_addresses.items() if len(v) > 1)
+
+        def blocked_by_policy(a, dst):
+            if a not in addresses:
+                return None
+            try:
+                return policy_verdict(self.data, addresses, addresses[a], dst,
+                                      routers)
+            except Exception:
+                return None
+
+        def ping_once(a, dst, count):
+            # Any reply passes: one lost frame on the simulated air does not
+            # fail a pair. (No -w: with -c and -w, ping exits 1 when fewer
+            # than -c replies arrive.)
+            try:
+                out = self.command(['ping', '-n', '-c', str(count), '-i', '0.2',
+                                    '-W', '1', dst], nodes[a])
+            except RuntimeError as exc:
+                return False, str(exc)
+            m = re.search(r'(\d+) (?:packets )?received', out)
+            return bool(m and int(m.group(1)) > 0), out.strip()
+
         def probe(pair):
             a, b = pair
+            name = a + ' -> ' + b
             try:
-                if a not in nodes or b not in addresses:
-                    raise ValueError('missing source node or destination IPv4 address')
-                # Two packets, any reply passes: one lost frame on the
-                # simulated air no longer fails a pair. (No -w: with -c and
-                # -w, ping exits 1 when fewer than -c replies arrive.)
-                out = self.command(['ping', '-n', '-c', '2', '-i', '0.2', '-W', '1',
-                                    target_address(b, a)], nodes[a])
-                m = re.search(r'(\d+) (?:packets )?received', out)
-                return ('PASS' if m and int(m.group(1)) > 0 else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
-            except RuntimeError as exc:
-                return ('FAIL', a + ' -> ' + b, 'ping failed; check association, IP/subnet, cables and forwarding: ' + str(exc))
+                if a not in nodes:
+                    raise ValueError('missing source node')
+                if a not in addresses:
+                    raise ValueError('source has no IPv4 address')
+                if b not in addresses:
+                    raise ValueError('destination has no IPv4 address')
+                dst = target_address(b, a)
+                ok, out = ping_once(a, dst, 2)
+                if not ok:
+                    # second chance: the first frames of a pair often go to
+                    # ARP and to stations that are still settling (16 probes
+                    # share the simulated air), which made results flip
+                    # between runs; a real outage fails both rounds
+                    ok, out = ping_once(a, dst, 3)
+                if ok:
+                    return ('PASS', name, 'ICMP probe: ' + out)
+                why = blocked_by_policy(a, dst)
+                if why:
+                    return ('BLOCKED', name, 'dropped as the policy intends: '
+                            + why)
+                return ('FAIL', name, 'ping failed; check association, '
+                        'IP/subnet, cables and forwarding: ' + out)
             except Exception as exc:
-                return ('UNKNOWN', a + ' -> ' + b, str(exc))
+                return ('UNKNOWN', name, str(exc))
 
         # Probes run in parallel (each in its own process, never through the
         # node's interactive shell), so failing pings no longer use up the
@@ -1885,6 +1924,15 @@ class Validator:
                     self.report('UNKNOWN', name + ' flow table', str(exc))
         if len(endpoints) < 2:
             self.report('UNKNOWN', 'ping coverage', 'fewer than two endpoints')
+        counts = {}
+        for status, _, _ in self.results:
+            counts[status] = counts.get(status, 0) + 1
+        order = ('PASS', 'FAIL', 'BLOCKED', 'UNKNOWN', 'SKIP')
+        self.emit('*** validation summary: ' + ', '.join(
+            '%d %s' % (counts[k], k) for k in order + tuple(
+                sorted(set(counts) - set(order))) if counts.get(k)) +
+            ('  (BLOCKED = dropped by the firewall / DMZ policy, as '
+             'intended)' if counts.get('BLOCKED') else ''))
         return self.results
 
 
@@ -2380,6 +2428,18 @@ class NetOps(object):
     def _wpa_socket(self, intf):
         return os.path.exists('/var/run/wpa_supplicant/%s' % intf.name)
 
+    def _wpa_state(self, sta, intf):
+        """wpa_supplicant's wpa_state for the interface ('' if unknown)."""
+        try:
+            out = _wpa_cli(sta, intf.name, 'status')
+        except Exception:
+            return ''
+        for line in out.splitlines():
+            k, _, v = line.partition('=')
+            if k.strip() == 'wpa_state':
+                return v.strip()
+        return ''
+
     # ---------------------------------------------------------- refresh ----
     def refresh_network(self):
         """Stop ongoing traffic (ping / iperf ... running in any node, iperf
@@ -2588,7 +2648,7 @@ class NetOps(object):
         the station's radio reports the AP's BSSID."""
         sta, _ = self.node(station, ('station',))
         apn, _ = self.node(ap, ('ap',))
-        ap_intf = self._wintf(apn, ssid)
+        ap_intf, target = self._ap_bss(apn, ssid)
         if ap_intf is None:
             raise NoDevice('%s/%s' % (ap, ssid), 'SSID')
         intf = self._wintf(sta)
@@ -2602,21 +2662,109 @@ class NetOps(object):
                            {'distance_m': d, 'range_m': rng})
         self.check_idle([sta, apn])
         self.forced_off.discard(sta.name)
-        if self._wpa_socket(intf):
-            # wpa_supplicant joins (an iw connect cannot do WPA / EAP)
-            wpa_rejoin(sta, intf, target=apn)
+        wpa = self._wpa_socket(intf)
+        pinned = None
+        t0 = time.monotonic()
+        was = self._wpa_state(sta, intf) if wpa else ''
+        intf.wim_joining = t0        # enforce_range leaves the join alone
+        if wpa:
+            # wpa_supplicant joins (an iw connect cannot do WPA / EAP).
+            # A plain reconnect lets it pick the strongest BSS of the SSID,
+            # often not the AP asked for: pin the target BSSID while joining.
+            # A connected station only roams: a reconnect or scan first
+            # would delay it, and 802.11r needs the current link.
+            wpa_rejoin(sta, intf, target=apn, kick=was != 'COMPLETED')
+            try:
+                pinned = wpa_pin_bssid(sta, intf, target, ssid)
+            except (RuntimeError, TimeoutError) as e:
+                print('*** simapi: %s could not aim at %s (%s)'
+                      % (sta.name, target, e))
         elif self._assoc_intf(intf) is not ap_intf:
             sta.setAssociation(apn, intf=intf.name)
-        mac = str(getattr(ap_intf, 'mac', '') or '').lower()
+        mac = target or str(getattr(ap_intf, 'mac', '') or '').lower()
+        # an EAP login (enterprise SSID) takes longer than a WPA2-PSK one
+        wait = MANUAL_GRACE_S if wpa else CONNECT_WAIT_S
         ok = False
-        for attempt in range(int(CONNECT_WAIT_S / 0.5) + 1):
-            bssid = self._linked_bssid(sta, intf)
-            if bssid and (not mac or bssid == mac):
-                ok = True
-                break
-            self._sleep(0.5)
+        try:
+            for attempt in range(int(wait / 0.5) + 1):
+                bssid = self._linked_bssid(sta, intf)
+                # with wpa_supplicant, associated is not enough: the EAP
+                # login and the key exchange come after it, and a join that
+                # fails there drops the station a few seconds later
+                if bssid and (not mac or bssid == mac) and (
+                        not wpa or self._wpa_state(sta, intf) == 'COMPLETED'):
+                    ok = True
+                    break
+                self._sleep(0.5)
+        finally:
+            intf.wim_joining = 0
+            if pinned is not None:     # roaming stays free afterwards
+                try:
+                    _wpa_cli(sta, intf.name, 'bssid', pinned, 'any')
+                except (RuntimeError, TimeoutError):
+                    pass
+        if wpa:
+            self._report_join(sta, intf, ap, ok, time.monotonic() - t0, was)
         self.refresh_network()
         return ok
+
+    def _report_join(self, sta, intf, ap, ok, secs, was):
+        """One line per handoff: how (802.11r or full login) and how long;
+        when it failed, wpa_supplicant's last events say why."""
+        st = {}
+        try:
+            for line in _wpa_cli(sta, intf.name, 'status').splitlines():
+                k, _, v = line.partition('=')
+                st[k.strip()] = v.strip()
+        except Exception:
+            pass
+        how = ('802.11r' if st.get('key_mgmt', '').startswith('FT-') else
+               st.get('key_mgmt') or '?')
+        if ok:
+            print('*** roam: %s -> %s in %.1f s (%s, from %s)' % (
+                sta.name, ap, secs, how, 'connected' if was == 'COMPLETED'
+                else 'not connected'), flush=True)
+            return
+        why = []
+        try:
+            with open(getattr(intf, 'wim_log', '') or os.devnull) as fh:
+                for line in fh.readlines()[-200:]:
+                    if 'CTRL-EVENT' in line or 'FT:' in line or \
+                            'reason=' in line or 'status_code' in line:
+                        why.append(line.strip()[:160])
+        except OSError:
+            pass
+        print('*** roam: %s -> %s FAILED after %.1f s (state %s); last '
+              'events:\n    %s' % (sta.name, ap, secs, st.get('wpa_state'),
+                                    '\n    '.join(why[-6:]) or '(none)'),
+              flush=True)
+
+    def _ap_bss(self, apn, ssid=None):
+        """(radio interface, BSSID) of the AP's BSS serving `ssid`. The
+        first SSID is the radio itself; the 2nd, 3rd... are extra BSSes
+        (hostapd bss=, BSSIDs in wim_extra_bss) that Mininet-WiFi does not
+        list in wintfs, so a lookup in wintfs alone missed them.
+        (None, None) when the AP does not serve that SSID."""
+        radio = self._wintf(apn)
+        if radio is None:
+            return None, None
+        own = str(getattr(radio, 'mac', '') or '').lower() or None
+        if ssid is None:
+            return radio, own
+        hit = self._wintf(apn, ssid)
+        if hit is not None:
+            return hit, str(getattr(hit, 'mac', '') or '').lower() or None
+        ssids = next(([str(s.get('ssid')) for s in
+                       ((e.get('x') or {}).get('ssids') or [])]
+                      for e in (getattr(self, 'data', None) or {})
+                      .get('accessPoints') or []
+                      if e.get('name') == apn.name), [])
+        extra = list(getattr(apn, 'wim_extra_bss', None) or [])
+        if str(ssid) in ssids[1:]:
+            k = ssids.index(str(ssid), 1)
+            if k - 1 < len(extra):
+                return radio, extra[k - 1].lower()
+        return None, None
 
     def force_disconnect(self, station):
         """Disconnect a station; it stays off (also with WPA) until
@@ -3244,6 +3392,10 @@ class Measures(object):
                     mac = str(getattr(w, 'mac', '') or '').lower()
                     if mac:
                         owners[mac] = n.name
+                # an AP's 2nd and 3rd SSIDs: without them a station on such
+                # a BSS measured as associated to "none"
+                for mac in getattr(n, 'wim_extra_bss', None) or []:
+                    owners[str(mac).lower()] = n.name
         return owners
 
     def _ip_owner(self, ip):
@@ -3485,6 +3637,14 @@ class Measures(object):
         w = self._wlan(node)
         dump = parse_station_dump(self._cmd(
             node, ['iw', 'dev', w.name, 'station', 'dump']))
+        # the clients of its other SSIDs (hostapd BSS apN-wlan1-1, -2, ...)
+        for k in range(1, len(getattr(node, 'wim_extra_bss', None) or []) + 1):
+            try:
+                dump += parse_station_dump(self._cmd(
+                    node, ['iw', 'dev', '%s-%d' % (w.name, k), 'station',
+                           'dump']))
+            except Exception:
+                pass
         owners = self._mac_owner()
         names = sorted(owners.get(s['mac'], s['mac']) for s in dump)
         return {'count': len(names), 'stations': names}
@@ -4708,6 +4868,65 @@ def security_lines(rec, auth=None, files=None, radius_secret=''):
     else:
         raise ValueError('SSID %s: unknown security %r' % (rec.get('ssid'),
                                                            sec))
+    if rec.get('_ft'):
+        L = [('wpa_key_mgmt=' + ft_akms(l.split('=', 1)[1]))
+             if l.startswith('wpa_key_mgmt=') else l for l in L]
+        L += ft_lines(rec, rec['_ft'])
+    return L
+
+
+# 802.11r (Fast BSS Transition), option "C": one hostapd per AP, as on
+# standalone APs (OpenWrt). The APs exchange FT keys (RRB frames, ethertype
+# 0x890d / OUI) over a separate network: a Linux bridge FT_BRIDGE in the
+# root namespace with one veth per AP. hostapd's bridge= names the AP's
+# veth end: it cannot put its Wi-Fi interface there (not a bridge) and
+# carries on, as it does with Open vSwitch, using it only for RRB. The OVS
+# trunks carry tagged VLANs only, so they could not carry these frames.
+FT_BRIDGE = 'wimft0'
+FT_AKM = {'WPA-PSK': 'FT-PSK', 'SAE': 'FT-SAE', 'WPA-EAP': 'FT-EAP',
+          'WPA-EAP-SHA256': 'FT-EAP'}
+
+
+def ft_on(nd, rec):
+    """802.11r for this SSID record: its own "ft", else the topology's
+    "roaming": {"ft": true}; never for open SSIDs (FT needs RSN)."""
+    if (rec.get('security') or 'open') == 'open':
+        return False
+    if 'ft' in rec:
+        return bool(rec['ft'])
+    return bool(((nd or {}).get('roaming') or {}).get('ft'))
+
+
+def ft_mobility_domain(ssid):
+    """4 hex digits shared by every BSS of the SSID (the roaming area)."""
+    return hashlib.sha256(('wim-ft:%s' % ssid).encode()).hexdigest()[:4]
+
+
+def ft_akms(key_mgmt):
+    """'WPA-EAP' -> 'WPA-EAP FT-EAP': FT added, the plain AKM kept so a
+    client without 802.11r still joins (mixed mode, as vendors ship)."""
+    out = key_mgmt.split()
+    for a in list(out):
+        ft = FT_AKM.get(a)
+        if ft and ft not in out:
+            out.append(ft)
+    return ' '.join(out)
+
+
+def ft_lines(rec, ft):
+    """hostapd lines of one BSS for 802.11r. ft: {md, key, nas, iface}.
+    Wildcard key holders: any AP of the mobility domain holding the shared
+    key may pull a client's PMK-R1 (no per-AP lists to keep in step)."""
+    psk = (rec.get('security') or '') not in ENTERPRISE
+    L = ['mobility_domain=%s' % ft['md'],
+         'nas_identifier=%s' % ft['nas'],
+         'r0kh=ff:ff:ff:ff:ff:ff * %s' % ft['key'],
+         'r1kh=00:00:00:00:00:00 00:00:00:00:00:00 %s' % ft['key'],
+         'ft_over_ds=0',                  # over the air: no RRB to the old AP
+         'pmk_r1_push=0',                 # pulled on demand (wildcards)
+         'bridge=%s' % ft['iface']]
+    if psk:
+        L.append('ft_psk_generate_local=1')   # no key exchange needed
     return L
 
 
@@ -4791,7 +5010,9 @@ def hostapd_conf(base_lines, intf, ssids, sec_of, base_mac=None):
     drop = ('ssid=', 'wpa', 'rsn_pairwise=', 'ieee8021x=', 'eap_', 'ca_cert=',
             'server_cert=', 'private_key=', 'auth_server', 'own_ip_addr=',
             'sae_', 'ieee80211w=', 'ignore_broadcast_ssid=', 'bss=',
-            'bssid=', 'ap_isolate=')
+            'bssid=', 'ap_isolate=', 'bridge=', 'mobility_domain=',
+            'nas_identifier=', 'r0kh=', 'r1kh=', 'r1_key_holder=',
+            'pmk_r1_push=', 'ft_', 'rsn_preauth')
     keep, stop = [], False
     for l in base_lines:
         if l.startswith('bss='):           # earlier extra BSSes: rewritten
@@ -4863,7 +5084,10 @@ NM_UDEV_TEXT = ('# written by wifi-intelligent-mininet for one simulation\n'
                 'ENV{NM_UNMANAGED}="1"\n'
                 'ACTION=="add|change", SUBSYSTEM=="net", '
                 'ENV{ID_NET_DRIVER}=="mac80211_hwsim", '
-                'ENV{NM_UNMANAGED}="1"\n')
+                'ENV{NM_UNMANAGED}="1"\n'
+                # the 802.11r key network (FT_BRIDGE and its veths)
+                'ACTION=="add|change", SUBSYSTEM=="net", '
+                'KERNEL=="wimft*|*-ft|*-ftb", ENV{NM_UNMANAGED}="1"\n')
 
 
 def nm_unmanage_hwsim(run):
@@ -5086,6 +5310,9 @@ def dhcp_station_names(nd):
 def supplicant_network(rec, cred, priority=0):
     """One wpa_supplicant network block for SSID rec with cred."""
     sec = rec.get('security') or 'open'
+
+    def km(akm):                  # 802.11r when the SSID offers it
+        return ft_akms(akm) if rec.get('_ft') else akm
     n = ['ssid="%s"' % rec['ssid'], 'scan_ssid=1']
     if priority:
         n.append('priority=%d' % priority)
@@ -5093,12 +5320,13 @@ def supplicant_network(rec, cred, priority=0):
     if sec == 'open':
         n.append('key_mgmt=NONE')
     elif sec == 'wpa2-psk':
-        n += ['key_mgmt=WPA-PSK', 'psk="%s"' % pw]
+        n += ['key_mgmt=%s' % km('WPA-PSK'), 'psk="%s"' % pw]
     elif sec in ('wpa3-sae', 'wpa2-wpa3'):
-        n += ['key_mgmt=SAE', 'sae_password="%s"' % pw, 'ieee80211w=2']
+        n += ['key_mgmt=%s' % km('SAE'), 'sae_password="%s"' % pw,
+              'ieee80211w=2']
     else:
-        n += ['key_mgmt=%s' % ('WPA-EAP-SHA256' if sec == 'wpa3-enterprise'
-                               else 'WPA-EAP'),
+        n += ['key_mgmt=%s' % km('WPA-EAP-SHA256' if sec == 'wpa3-enterprise'
+                                 else 'WPA-EAP'),
               'eap=%s' % (rec.get('eap') or 'peap').upper(),
               'identity="%s"' % (cred or {}).get('identity', ''),
               'password="%s"' % pw, 'phase2="auth=MSCHAPV2"']
@@ -5386,9 +5614,13 @@ def _addr(spec, nd, ips):
 def firewall_rules(fw, nd, ips):
     """iptables -A argument lists for chain FW_CHAIN (schema.Firewall)."""
     act = {'accept': 'ACCEPT', 'drop': 'DROP', 'reject': 'REJECT'}
+    # Answers first (most packets of a flow stop at rule 2), then packets
+    # conntrack cannot place (out-of-window TCP, stray RSTs, scans): never
+    # useful, dropped before any accept rule can let them through.
     out = [['-i', 'lo', '-j', 'ACCEPT'],
            ['-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j',
-            'ACCEPT']]
+            'ACCEPT'],
+           ['-m', 'conntrack', '--ctstate', 'INVALID', '-j', 'DROP']]
     for r in fw.get('rules') or []:
         a = []
         src, dst = _addr(r.get('src'), nd, ips), _addr(r.get('dst'), nd, ips)
@@ -5508,6 +5740,123 @@ def dmz_rules(nd, router):
     return out
 
 
+def _in_net(ip, cidr):
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(cidr,
+                                                                strict=False)
+    except ValueError:
+        return False
+
+
+def policy_verdict(nd, ips, src, dst, router_nets, proto='icmp', port=None):
+    """Why the topology's own policy drops a NEW packet src -> dst, or None
+    when it lets it through. Used by the startup validator so a ping that
+    the firewall is meant to drop reads BLOCKED, not FAIL.
+
+    router_nets: {device: [ip_interface]} of the devices that route (their
+    addresses). A firewall filters a packet when it is addressed to the
+    firewall (INPUT), or when it routes it: src is on one of its subnets
+    and dst is not on the same subnet as src (FORWARD). Same order as the
+    chains on the router: DMZ block (WIM-DMZ), then the rules (WIM-FW)."""
+    fws = list(nd.get('firewalls') or [])
+    for g in ('hosts', 'stations', 'accessPoints', 'switches'):
+        for e in nd.get(g) or []:
+            fw = (e.get('x') or {}).get('firewall')
+            if fw:
+                fws.append(dict(fw, node=e['name']))
+    vlans = nd.get('vlans') or []
+    for v in vlans:                       # isolated VLAN (isolation_flows)
+        if v.get('isolated') and v.get('subnet') and \
+                _in_net(src, v['subnet']) and _in_net(dst, v['subnet']) and \
+                v.get('gateway') not in (src, dst):
+            return 'VLAN %s isolates its clients' % v.get('name')
+    for name, mine in router_nets.items():
+        own = any(str(i.ip) == dst for i in mine)
+        nets = [i.network for i in mine]
+        sn = next((n for n in nets if _in_net(src, n)), None)
+        mine_src = any(str(i.ip) == src for i in mine)   # OUTPUT: open
+        routed = sn is not None and not _in_net(dst, sn) and not own \
+            and not mine_src
+        if not (own or routed):
+            continue
+        if routed:
+            for d in (v for v in vlans if v.get('dmz') and
+                      v.get('router') == name and v.get('subnet')):
+                if _in_net(src, d['subnet']) and any(
+                        _in_net(dst, o['subnet']) for o in vlans
+                        if o is not d and not o.get('dmz') and
+                        o.get('router') == name and o.get('subnet')):
+                    return '%s: DMZ %s may not open connections inward' % (
+                        name, d.get('name'))
+        for fw in fws:
+            if fw.get('node') != name:
+                continue
+            if not (fw.get('rules') or fw.get('default') == 'drop'):
+                continue
+            verdict = None
+            for k, r in enumerate(fw.get('rules') or [], 1):
+                try:
+                    s = _addr(r.get('src'), nd, ips)
+                    t = _addr(r.get('dst'), nd, ips)
+                except ValueError:
+                    continue
+                if s and not _in_net(src, s):
+                    continue
+                if t and not _in_net(dst, t):
+                    continue
+                rp = r.get('proto') or 'any'
+                if rp != 'any' and rp != proto:
+                    continue
+                if r.get('port') and rp in ('tcp', 'udp'):
+                    lo, _, hi = str(r['port']).partition('-')
+                    if port is None or not (int(lo) <= int(port) <=
+                                            int(hi or lo)):
+                        continue
+                verdict = (r.get('action') or 'accept', k, r.get('comment'))
+                break
+            if verdict is None:
+                verdict = (fw.get('default') or 'accept', 0, 'default policy')
+            action, k, why = verdict
+            if action in ('drop', 'reject'):
+                return '%s firewall %s %s%s' % (
+                    name, 'rule %d' % k if k else 'default', action,
+                    ' (%s)' % why if why else '')
+    return None
+
+
+ISO_COOKIE = '0x57494d49'          # "WIMI": client-isolation flows
+PRIO_ISO_ALLOW, PRIO_ISO_DROP = 64600, 64500
+
+
+def isolation_flows(nd):
+    """OpenFlow rules that keep the clients of an isolated VLAN apart on
+    the switches. hostapd's ap_isolate only stops traffic between clients
+    of one AP; two guests on different APs still met through the wired
+    switch (a guest pinged another guest). Same-subnet IP and ARP are
+    dropped unless the gateway is one end, so DHCP (0.0.0.0 / broadcast)
+    and the way out through the router keep working."""
+    out = []
+    for v in nd.get('vlans') or []:
+        if not v.get('isolated') or not v.get('subnet'):
+            continue
+        net = str(ipaddress.ip_network(v['subnet'], strict=False))
+        gw = v.get('gateway')
+        if gw:
+            out += ['priority=%d,ip,nw_src=%s,nw_dst=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, net, gw),
+                    'priority=%d,ip,nw_src=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, gw),
+                    'priority=%d,arp,arp_tpa=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, gw),
+                    'priority=%d,arp,arp_spa=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, gw)]
+        out += ['priority=%d,ip,nw_src=%s,nw_dst=%s,actions=drop'
+                % (PRIO_ISO_DROP, net, net),
+                'priority=%d,arp,arp_spa=%s,arp_tpa=%s,actions=drop'
+                % (PRIO_ISO_DROP, net, net)]
+    return out
+
+
 # ================================================================ apply ====
 class NetConfig(object):
     """Applies the sections on a built network; stop() undoes what lives
@@ -5527,6 +5876,8 @@ class NetConfig(object):
         self.hostapd = {}                 # ap name -> (conf, ssids, intf)
         self.failed_aps = {}              # ap name -> {bss intf: state}
         self.radius_secret = ''
+        self._ft_keys = {}                # ssid -> shared FT key (per run)
+        self._ft_ports = {}               # ap name -> its FT veth end
         self._watch = None
         self._stop = threading.Event()
         self._db_stamp = None
@@ -5610,13 +5961,15 @@ class NetConfig(object):
                 self.say('NetworkManager told to leave simulated radios '
                          'alone (%s, removed at stop)' % NM_UDEV_RULE)
         steps = (self.apply_security, self.apply_ports, self.apply_routers,
-                 self.apply_dhcp, self.apply_firewalls, self.apply_dmz,
+                 self.apply_dhcp, self.apply_firewalls,
+                 self.apply_isolation, self.apply_dmz,
                  self.apply_nat, self.apply_uplink, self.apply_stations,
                  self.apply_commands)
         what = {'apply_security': 'Wi-Fi security and SSIDs (hostapd)',
                 'apply_ports': 'switch ports and VLANs',
                 'apply_routers': 'routers', 'apply_dhcp': 'DHCP servers',
                 'apply_firewalls': 'firewalls',
+                'apply_isolation': 'client isolation on the switches',
                 'apply_dmz': 'DMZ', 'apply_nat': 'NAT / PAT',
                 'apply_uplink': 'real Internet uplink',
                 'apply_stations': 'stations joining Wi-Fi',
@@ -5684,6 +6037,33 @@ class NetConfig(object):
         self.write(path, eap_user_file(self._db(auth), rec['ssid']))
         return path
 
+    def _ft_port(self, ap_name):
+        """The AP's end of the FT network (created on first use)."""
+        if ap_name in self._ft_ports:
+            return self._ft_ports[ap_name]
+        if not self._ft_ports:
+            self.rt._run(['ip', 'link', 'del', FT_BRIDGE], 5)   # stale
+            if not self.run(None, ['ip', 'link', 'add', FT_BRIDGE, 'type',
+                                   'bridge']):
+                return None
+            self.run(None, ['ip', 'link', 'set', FT_BRIDGE, 'up'])
+            self.cleanups.append(lambda: self.rt._run(
+                ['ip', 'link', 'del', FT_BRIDGE], 5))
+        end, peer = '%s-ft' % ap_name, '%s-ftb' % ap_name
+        self.rt._run(['ip', 'link', 'del', end], 5)
+        ok = (self.run(None, ['ip', 'link', 'add', end, 'type', 'veth',
+                              'peer', 'name', peer]) and
+              self.run(None, ['ip', 'link', 'set', peer, 'master',
+                              FT_BRIDGE]))
+        if not ok:
+            return None
+        for i in (end, peer):
+            self.run(None, ['ip', 'link', 'set', i, 'up'])
+        self.cleanups.append(lambda end=end: self.rt._run(
+            ['ip', 'link', 'del', end], 5))
+        self._ft_ports[ap_name] = end
+        return end
+
     def apply_security(self):
         vlans = vlan_by_name(self.nd)
         for e in self.entries('accessPoints'):
@@ -5695,9 +6075,20 @@ class NetConfig(object):
             if intf is None:
                 continue
             certs = None
-            for s in ssids:
+            for i, s in enumerate(ssids):
                 s['_isolated'] = bool((vlans.get(s.get('vlan')) or {}).get(
                     'isolated'))
+                if ft_on(self.nd, s):
+                    port = self._ft_port(ap.name)
+                    if port is None:
+                        self.problem('%s: no FT network; %s without 802.11r'
+                                     % (e['name'], s['ssid']))
+                    else:
+                        key = self._ft_keys.setdefault(
+                            s['ssid'], secrets.token_hex(32))
+                        s['_ft'] = {'md': ft_mobility_domain(s['ssid']),
+                                    'key': key, 'iface': port,
+                                    'nas': '%s.%d.wim' % (e['name'], i)}
                 if s.get('security') in ENTERPRISE:
                     a = self.auth(s.get('auth'))
                     if a is None:
@@ -5747,7 +6138,8 @@ class NetConfig(object):
                     self.run(None, ovs_port_cmd(name, {'mode': 'access',
                                                        'vlan': v['id']}))
             self.say('%s: %s%s' % (e['name'], ', '.join(
-                '%s (%s)' % (s['ssid'], s.get('security', 'open'))
+                '%s (%s%s)' % (s['ssid'], s.get('security', 'open'),
+                               ', 802.11r' if s.get('_ft') else '')
                 for s in ssids), '' if e['name'] in self.hostapd
                 else ' -- NOT SERVING (hostapd failed)'))
 
@@ -6093,6 +6485,13 @@ class NetConfig(object):
         if self.rt._pexec(node, ipt + ['-C', hook, '-j', chain])[2] != 0:
             self.run(node, ipt + (['-I', hook, '1'] if first else
                                   ['-A', hook]) + ['-j', chain])
+        if first and not table and self.rt._pexec(
+                node, ipt + ['-C', hook, '-j', CHAIN])[2] == 0:
+            # the ban / allow lists (WIM-LISTS) must stay in front: a chain
+            # inserted at 1 after them (WIM-DMZ, WIM-NAT-FWD) put its ACCEPT
+            # first, so a banned address still reached a forwarded port
+            self.run(node, ipt + ['-D', hook, '-j', CHAIN])
+            self.run(node, ipt + ['-I', hook, '1', '-j', CHAIN])
 
     def _outside(self, router, nat):
         """The router's interface towards the Internet: the one named, else
@@ -6346,6 +6745,27 @@ class NetConfig(object):
                     self.rt.ip_lists.get(node.name, {}).get('allowed'):
                 self.rt._apply_lists(node.name)   # WIM-LISTS, before WIM-FW
 
+    def apply_isolation(self):
+        """isolation_flows on every Open vSwitch switch and AP bridge."""
+        flows = isolation_flows(self.nd)
+        if not flows:
+            return
+        done = []
+        for e in self.entries('switches') + self.entries('accessPoints'):
+            node = self.node(e['name'])
+            if node is None or not self.rt._is_ovs(node):
+                continue
+            self.rt._ofctl(node, 'del-flows', node.name,
+                           'cookie=%s/-1' % ISO_COOKIE)
+            for f in flows:
+                self.rt._ofctl(node, 'add-flow', node.name,
+                               'cookie=%s,%s' % (ISO_COOKIE, f))
+            done.append(node.name)
+        if done:
+            self.say('client isolation (%s) on %s' % (', '.join(
+                v['name'] for v in self.nd.get('vlans') or []
+                if v.get('isolated')), ', '.join(done)))
+
     def _ssid_rec(self, ssid):
         for e in self.entries('accessPoints'):
             for s in (e.get('x') or {}).get('ssids') or []:
@@ -6361,7 +6781,12 @@ class NetConfig(object):
         hook = os.path.join(self.work, 'udhcpc.script')
         if not os.path.exists(hook):
             self.write(hook, UDHCPC_SCRIPT, 0o755)
+        # busybox defaults (3 discovers, then 20 s idle) lost a whole round
+        # while an EAP login was still running, so a station of an
+        # enterprise SSID could miss the startup window: 5 discovers 2 s
+        # apart, 3 s pause, i.e. a new try every ~13 s.
         self.spawn(sta, ['busybox', 'udhcpc', '-f', '-i', intf.name,
+                         '-t', '5', '-T', '2', '-A', '3',
                          '-s', hook, '-x', 'hostname:%s' % name],
                    os.path.join(self.work, 'udhcpc-%s.log' % name))
 
@@ -6400,11 +6825,17 @@ class NetConfig(object):
             # install_wifi_fixes)
             intf.wim_managed = True
             self.rt._run(['pkill', '-f', 'wpa_supplicant.*%s' % intf.name])
+            recs = [dict(r, _ft=True) if ft_on(self.nd, r) else r
+                    for r, _ in cands]
             conf = self.write(os.path.join(self.work, 'sta-%s.conf'
                                            % e['name']),
-                              supplicant_conf([r for r, _ in cands], cred))
-            self.run(sta, ['wpa_supplicant', '-B', '-D', 'nl80211', '-i',
-                           intf.name, '-c', conf])
+                              supplicant_conf(recs, cred))
+            # its log (-f, info level: events, no keys) tells why a join
+            # failed (force_connect prints the last events)
+            log = os.path.join(self.work, 'sta-%s.log' % e['name'])
+            intf.wim_log = log
+            self.run(sta, ['wpa_supplicant', '-B', '-t', '-D', 'nl80211',
+                           '-i', intf.name, '-c', conf, '-f', log])
             # -B detaches it from self.procs: stop() kills it by its file
             self.cleanups.append(lambda conf=conf: self._kill_supplicant(
                 conf))
@@ -6970,6 +7401,13 @@ class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps, Addons):
                              'allowed': list(lists.get('allowed', []))}
         if kind == 'station':
             stats['forced_off'] = node.name in self.forced_off
+            # wpa_supplicant's state: COMPLETED = logged in; AUTHENTICATING,
+            # ASSOCIATING, ASSOCIATED, 4WAY_HANDSHAKE... = a join in progress
+            # (an optimizer must not interrupt it); None when not managed
+            stats['wpa_state'] = None
+            radio = self._wintf(node)
+            if radio is not None and self._wpa_socket(radio):
+                stats['wpa_state'] = self._wpa_state(node, radio)
         stats['routine'] = None
         if kind == 'station':
             r = self.get_routine(node.name)
@@ -7464,9 +7902,13 @@ class Addon(object):
         except Exception:
             pass
 
-    def client(self):
-        """One more API connection (for a background thread of your own)."""
-        return connect(self.sim_id, self.key, directory=self.directory)
+    def client(self, timeout_s=10.0):
+        """One more API connection (for a background thread of your own).
+        timeout_s: how long one call may take; force_connect waits up to
+        MANUAL_GRACE_S for an EAP login, so use ADDON_CALL_TIMEOUT_S for
+        connections that move stations."""
+        return connect(self.sim_id, self.key, timeout_s=timeout_s,
+                       directory=self.directory)
 
     def _worker(self):
         while not self.stopped.is_set():
@@ -7491,8 +7933,9 @@ class Addon(object):
 
     def run(self):
         """Ask for the connection, then serve the panel's buttons."""
-        self._events, self._logc, self.sim = (self.client(), self.client(),
-                                              self.client())
+        self._events, self._logc, self.sim = (
+            self.client(), self.client(),
+            self.client(timeout_s=ADDON_CALL_TIMEOUT_S))
         r = self._events.addon_register(functions=self.functions,
                                         **self.info)
         self.addon_id = r['addon_id']
@@ -7547,6 +7990,9 @@ class Addon(object):
 
     def on_disconnect(self, reason):
         pass
+
+
+ADDON_CALL_TIMEOUT_S = 60.0   # > MANUAL_GRACE_S: a join may wait that long
 
 
 def connect(sim_id, key, timeout_s=10.0, directory=None):
@@ -12203,7 +12649,7 @@ def ap_bssids(ap):
     return out + [m.lower() for m in getattr(ap, 'wim_extra_bss', [])]
 
 
-def wpa_rejoin(sta, intf, target=None, timeout=2):
+def wpa_rejoin(sta, intf, target=None, timeout=2, kick=True):
     """Make wpa_supplicant try again now. After failed attempts it waits
     longer and longer between scans and can switch a network off for a
     while, so a station brought back into range sat there disconnected.
@@ -12220,11 +12666,43 @@ def wpa_rejoin(sta, intf, target=None, timeout=2):
             _wpa_cli(sta, intf.name, cmd, mac)
         intf.wim_ignored = keep
     _wpa_cli(sta, intf.name, 'enable_network', 'all')
+    if kick:                     # kick=False: connected, about to roam
+        _wpa_cli(sta, intf.name, 'reconnect')
+        _wpa_cli(sta, intf.name, 'scan')
+
+
+def wpa_pin_bssid(sta, intf, bssid, ssid=None):
+    """Make wpa_supplicant join this BSSID (one AP's BSS) instead of the
+    strongest BSS of the SSID. Connected: ROAM to it. Not connected: set
+    the network's bssid and reconnect. Returns the network id to unpin
+    (wpa_cli bssid <id> any) once joined, or None when nothing was pinned."""
+    if not bssid:
+        return None
+    status = _wpa_cli(sta, intf.name, 'status')
+    if 'wpa_state=COMPLETED' in status:
+        # ROAM needs the target in the scan results: scan once and retry
+        # when it was not seen yet (with 802.11r the roam itself is fast)
+        if 'FAIL' in _wpa_cli(sta, intf.name, 'roam', bssid):
+            _wpa_cli(sta, intf.name, 'scan')
+            time.sleep(2.0)
+            _wpa_cli(sta, intf.name, 'roam', bssid)
+        return None
+    net = None
+    for line in _wpa_cli(sta, intf.name, 'list_networks').splitlines()[1:]:
+        cols = line.split('\t')
+        if not cols or not cols[0].strip().isdigit():
+            continue
+        if net is None or (ssid is not None and len(cols) > 1 and
+                           cols[1] == str(ssid)):
+            net = cols[0].strip()
+    if net is None:
+        return None
+    _wpa_cli(sta, intf.name, 'bssid', net, bssid)
     _wpa_cli(sta, intf.name, 'reconnect')
-    _wpa_cli(sta, intf.name, 'scan')
+    return net
 
 
-SEARCH_COOLDOWN_S = 8.0     # a searching station scans again this often
+SEARCH_COOLDOWN_S = 8.0    # a searching station scans again this often
 STATE_S = 1.0               # how often station activity is read
 CONNECTING = {'AUTHENTICATING': 'authenticating',
               'ASSOCIATING': 'associating', 'ASSOCIATED': 'logging in',
@@ -12348,6 +12826,36 @@ def station_activity(net, traffic=(), forced_off=(), memo=None, now=None):
     return out
 
 
+RANGE_EARLY = 0.85   # past this share of its AP's range a station roams
+RANGE_GOOD = 0.70    # ... to an AP of its SSID it is well inside of
+
+
+def link_ssid(output):
+    """SSID from "iw dev X link" output, or None."""
+    m = re.search(r'^\s*SSID: (.*)$', output or '', re.M)
+    return m[1].strip() if m else None
+
+
+def range_roam_target(scan, ssid, current, ratio, limit):
+    """Best BSSID to move to before (or after) leaving the drawn range:
+    a BSS of the same SSID seen in wpa_supplicant's scan results whose AP
+    the station is well inside of (distance / range below limit), the
+    deepest first. scan: "wpa_cli scan_results" text; ratio: {bssid:
+    distance / range}. None when there is none."""
+    best = None
+    for line in (scan or '').splitlines()[1:]:
+        cols = line.split('\t')
+        if len(cols) < 5 or cols[4] != ssid:
+            continue
+        mac = cols[0].strip().lower()
+        r = ratio.get(mac)
+        if mac == current or r is None or r >= limit:
+            continue
+        if best is None or r < best[0]:
+            best = (r, mac)
+    return best[1] if best else None
+
+
 def enforce_range(net, timeout=2):
     """No connection beyond the drawn range. With small ranges even the
     lowest transmit power (1 dBm) carries further in the simulated air than
@@ -12381,15 +12889,40 @@ def enforce_range(net, timeout=2):
         for intf in getattr(sta, 'wintfs', {}).values():
             if not getattr(intf, 'wim_managed', False):
                 continue
-            far = set(mac for mac, pos, rng in aps
-                      if len(pos) == len(here) and
-                      math.dist([float(v) for v in here],
-                                [float(v) for v in pos]) > rng)
+            ratio = {mac: math.dist([float(v) for v in here],
+                                    [float(v) for v in pos]) / rng
+                     for mac, pos, rng in aps if len(pos) == len(here)}
+            far = set(mac for mac, r in ratio.items() if r > 1.0)
             try:
-                bssid = connected_bssid(run_command(
-                    ['iw', 'dev', intf.name, 'link'], timeout, sta))
+                link = run_command(['iw', 'dev', intf.name, 'link'],
+                                   timeout, sta)
+                bssid = connected_bssid(link)
             except Exception:
-                bssid = None
+                link, bssid = '', None
+            manual = getattr(intf, 'wim_manual', False)
+            # a join asked through the API (auto-pilot, Connect) is under
+            # way: roaming the station elsewhere made it fail after 28 s
+            joining = time.monotonic() - (
+                getattr(intf, 'wim_joining', 0) or -1e9) < 40
+            # make before break: a station walking out of its AP's range
+            # moves (802.11r when offered) to an AP of its SSID it is well
+            # inside of, before the link is lost, as bgscan / 802.11k-v
+            # steering do on real networks
+            if bssid and not manual and not joining and bssid not in far \
+                    and ratio.get(bssid, 0) > RANGE_EARLY:
+                try:
+                    target = range_roam_target(
+                        _wpa_cli(sta, intf.name, 'scan_results'),
+                        link_ssid(link), bssid, ratio, RANGE_GOOD)
+                    if target and 'FAIL' not in _wpa_cli(
+                            sta, intf.name, 'roam', target):
+                        print('*** range: %s leaving %s (%.0f%% of its '
+                              'range): roaming to %s' % (
+                                  sta.name, bssid, 100 * ratio[bssid],
+                                  target), flush=True)
+                        changed += 1
+                except Exception:
+                    pass
             before = getattr(intf, 'wim_ignored', None)
             if far == before and bssid not in far:
                 continue
@@ -12403,11 +12936,24 @@ def enforce_range(net, timeout=2):
                     _wpa_cli(sta, intf.name, cmd, 'clear')
                 for mac in sorted(far):
                     _wpa_cli(sta, intf.name, cmd, mac)
-                manual = getattr(intf, 'wim_manual', False)
                 if bssid in far:                    # connected out of range
-                    _wpa_cli(sta, intf.name, 'disconnect')
-                    if not manual:
-                        _wpa_cli(sta, intf.name, 'reconnect')
+                    # roam to an AP in range (fast with 802.11r); only
+                    # without one drop the link, and then search at once:
+                    # after a bare disconnect / reconnect wpa_supplicant sat
+                    # idle about 13 s before its next scan
+                    target = None if manual or joining else range_roam_target(
+                        _wpa_cli(sta, intf.name, 'scan_results'),
+                        link_ssid(link), bssid, ratio, 1.0)
+                    if target and 'FAIL' not in _wpa_cli(
+                            sta, intf.name, 'roam', target):
+                        print('*** range: %s out of range of %s: roaming '
+                              'to %s' % (sta.name, bssid, target),
+                              flush=True)
+                    else:
+                        _wpa_cli(sta, intf.name, 'disconnect')
+                        if not manual:
+                            _wpa_cli(sta, intf.name, 'reconnect')
+                            _wpa_cli(sta, intf.name, 'scan')
                 intf.wim_ignored = far
                 if back and not manual:
                     wpa_rejoin(sta, intf, timeout=timeout)
@@ -12426,10 +12972,19 @@ def sync_associations(net, timeout=2):
     records changed."""
     ap_by_mac = {}
     for ap in getattr(net, 'aps', None) or []:
+        radio = None
         for i in getattr(ap, 'wintfs', {}).values():
             mac = getattr(i, 'mac', None)
             if isinstance(mac, str):
                 ap_by_mac[mac.lower()] = i
+                radio = radio or i
+        # the 2nd, 3rd... SSID of an AP sends from its own BSSID (hostapd
+        # bss=), not listed in wintfs: a station on one of them was recorded
+        # as not connected (or still on the AP it left), so the API said
+        # "association: None" and the optimizer kept moving it
+        for mac in getattr(ap, 'wim_extra_bss', None) or []:
+            if radio is not None:
+                ap_by_mac.setdefault(mac.lower(), radio)
     changed = 0
     for sta in list(getattr(net, 'stations', None) or []) + list(
             getattr(net, 'cars', None) or []):
