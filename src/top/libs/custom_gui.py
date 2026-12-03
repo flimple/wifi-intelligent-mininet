@@ -34,6 +34,7 @@ import queue
 import random
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -375,63 +376,152 @@ def _bounds_of(walls, pts):
             max(xs) + _MARGIN, max(ys) + _MARGIN)
 
 
+_GRIDS = {}          # walls + bounds -> blocked grid (planning is repeated)
+
+
+def _walls_key(walls):
+    return tuple((float(w['x']), float(w['y']), float(w['length']),
+                  float(w['thickness']), float(w.get('rotation') or 0),
+                  float(w.get('height') or 0), float(w.get('z') or 0))
+                 for w in walls)
+
+
+class _Grid(object):
+    """Nodes every `step` metres; blocked = inside a wall grown by
+    `clearance`. Built once per walls / bounds / height and cached, so a
+    plan is a cheap A* on a byte array (it used to test every wall for
+    every move: seconds per leg, minutes for a random walk)."""
+
+    def __init__(self, walls, bounds, clearance, step, z):
+        self.xmin, self.ymin, xmax, ymax = (float(v) for v in bounds)
+        self.step, self.z = step, z
+        self.nx = max(1, int(math.ceil((xmax - self.xmin) / step)))
+        self.ny = max(1, int(math.ceil((ymax - self.ymin) / step)))
+        self.blocked = bytearray((self.nx + 1) * (self.ny + 1))
+        for w in walls:
+            g = _grow(w, clearance)
+            r = math.hypot(float(g['length']), float(g['thickness'])) / 2
+            i0, j0 = self.near((float(w['x']) - r, float(w['y']) - r))
+            i1, j1 = self.near((float(w['x']) + r, float(w['y']) + r))
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    k = self.idx(i, j)
+                    if not self.blocked[k]:
+                        p = self.pt(i, j)
+                        if wall_crossed(g, p, p):
+                            self.blocked[k] = 1
+
+    def idx(self, i, j):
+        return i * (self.ny + 1) + j
+
+    def pt(self, i, j):
+        return (self.xmin + i * self.step, self.ymin + j * self.step, self.z)
+
+    def near(self, p):
+        i = min(self.nx, max(0, int(round((p[0] - self.xmin) / self.step))))
+        j = min(self.ny, max(0, int(round((p[1] - self.ymin) / self.step))))
+        return i, j
+
+    def free(self, n):
+        return (0 <= n[0] <= self.nx and 0 <= n[1] <= self.ny
+                and not self.blocked[self.idx(*n)])
+
+    def neighbours(self, cur):
+        i, j = cur
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                if not (di or dj):
+                    continue
+                nb = (i + di, j + dj)
+                if not self.free(nb):
+                    continue
+                # diagonal: no cutting the corner of a wall
+                if di and dj and not (self.free((i + di, j))
+                                      and self.free((i, j + dj))):
+                    continue
+                yield nb, (1.4142135623730951 if di and dj else 1.0)
+
+    def link(self, p, walls, rings=3):
+        """A free node the point reaches without crossing a real wall."""
+        ci, cj = self.near(p)
+        best = None
+        for i in range(ci - rings, ci + rings + 1):
+            for j in range(cj - rings, cj + rings + 1):
+                if self.free((i, j)) and _free(walls, p, self.pt(i, j)):
+                    q = self.pt(i, j)
+                    d = math.hypot(q[0] - p[0], q[1] - p[1])
+                    if best is None or d < best[0]:
+                        best = (d, (i, j))
+        return best and best[1]
+
+    def reachable(self, s):
+        seen, todo = {s}, [s]
+        while todo:
+            cur = todo.pop()
+            for nb, _ in self.neighbours(cur):
+                if nb not in seen:
+                    seen.add(nb)
+                    todo.append(nb)
+        return seen
+
+
+def _grid(walls, bounds, clearance, step, z):
+    key = (_walls_key(walls), tuple(round(float(v), 6) for v in bounds),
+           clearance, step, round(float(z), 3))
+    g = _GRIDS.get(key)
+    if g is None:
+        if len(_GRIDS) > 16:
+            _GRIDS.clear()
+        g = _GRIDS[key] = _Grid(walls, bounds, clearance, step, z)
+    return g
+
+
+def _pull(raw, walls, grown):
+    """String pulling: grid points keep the clearance, the ends only need
+    to miss the real walls."""
+    # keep only the turns of the grid path first (few points to pull)
+    pts = [raw[0]]
+    for k in range(1, len(raw) - 1):
+        a, b, c = pts[-1], raw[k], raw[k + 1]
+        if abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) \
+                > 1e-9:
+            pts.append(b)
+    pts.append(raw[-1])
+    out = [pts[0]]
+    i = 0
+    while i < len(pts) - 1:
+        j = len(pts) - 1
+        while j > i + 1:
+            check = walls if (i == 0 or j == len(pts) - 1) else grown
+            if _free(check, pts[i], pts[j]) and _free(walls, pts[i], pts[j]):
+                break
+            j -= 1
+        out.append(pts[j])
+        i = j
+    return out
+
+
 def plan_path(start, goal, walls, bounds=None, clearance=0.5, step=0.5):
     start = tuple(float(v) for v in start)
     goal = tuple(float(v) for v in goal)
     walls = list(walls or ())
     if _free(walls, start, goal):
         return [start, goal]
-    grown = [_grow(w, clearance) for w in walls]
-    xmin, ymin, xmax, ymax = bounds or _bounds_of(walls, (start, goal))
-    nx = max(1, int(math.ceil((xmax - xmin) / step)))
-    ny = max(1, int(math.ceil((ymax - ymin) / step)))
-    z = start[2]
-
-    def pt(i, j):
-        return (xmin + i * step, ymin + j * step, z)
-
-    def near(p):
-        i = min(nx, max(0, int(round((p[0] - xmin) / step))))
-        j = min(ny, max(0, int(round((p[1] - ymin) / step))))
-        return i, j
-
-    def ok_node(n):
-        p = pt(*n)
-        return _free(grown, p, p)
-
-    def link(p, rings=3):
-        """A free grid node the point reaches without crossing a real wall."""
-        ci, cj = near(p)
-        best = None
-        for i in range(ci - rings, ci + rings + 1):
-            for j in range(cj - rings, cj + rings + 1):
-                if 0 <= i <= nx and 0 <= j <= ny and ok_node((i, j)) \
-                        and _free(walls, p, pt(i, j)):
-                    d = math.hypot(pt(i, j)[0] - p[0], pt(i, j)[1] - p[1])
-                    if best is None or d < best[0]:
-                        best = (d, (i, j))
-        return best and best[1]
-
-    s, g = link(start), link(goal)
+    grid = _grid(walls, bounds or _bounds_of(walls, (start, goal)),
+                 clearance, step, start[2])
+    s, g = grid.link(start, walls), grid.link(goal, walls)
     if s is None or g is None:
         return []
     gx, gy = g
     came = {s: None}
     cost = {s: 0.0}
     heap = [(0.0, s)]
-    moves = [(di, dj) for di in (-1, 0, 1) for dj in (-1, 0, 1)
-             if di or dj]
     while heap:
         _, cur = heapq.heappop(heap)
         if cur == g:
             break
-        for di, dj in moves:
-            nb = (cur[0] + di, cur[1] + dj)
-            if not (0 <= nb[0] <= nx and 0 <= nb[1] <= ny):
-                continue
-            if not ok_node(nb) or not _free(grown, pt(*cur), pt(*nb)):
-                continue
-            c = cost[cur] + math.hypot(di, dj)
+        for nb, d in grid.neighbours(cur):
+            c = cost[cur] + d
             if c < cost.get(nb, float('inf')):
                 cost[nb] = c
                 came[nb] = cur
@@ -442,43 +532,52 @@ def plan_path(start, goal, walls, bounds=None, clearance=0.5, step=0.5):
     cells = []
     n = g
     while n is not None:
-        cells.append(pt(*n))
+        cells.append(grid.pt(*n))
         n = came[n]
     cells.reverse()
-    # string pulling: grid points keep the clearance, the ends only need to
-    # miss the real walls
-    raw = [start] + cells + [goal]
-    out = [start]
-    i = 0
-    while i < len(raw) - 1:
-        j = len(raw) - 1
-        while j > i + 1:
-            check = walls if (i == 0 or j == len(raw) - 1) else grown
-            if _free(check, raw[i], raw[j]) and _free(walls, raw[i], raw[j]):
-                break
-            j -= 1
-        out.append(raw[j])
-        i = j
-    return out
+    grown = [_grow(w, clearance) for w in walls]
+    return _pull([start] + cells + [goal], walls, grown)
+
+
+def _inside_walls(walls):
+    """Box of the wall ends (the building), or None without walls."""
+    xs, ys = [], []
+    for w in walls:
+        a = math.radians(float(w.get('rotation') or 0))
+        h = float(w['length']) / 2
+        for s in (-1, 1):
+            xs.append(float(w['x']) + s * h * math.cos(a))
+            ys.append(float(w['y']) + s * h * math.sin(a))
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
 
 def random_routine(start, walls, legs, bounds, seed=None, targets=()):
     rng = random.Random(seed)
     walls = list(walls or ())
-    xmin, ymin, xmax, ymax = bounds
     pos = tuple(float(v) for v in start)
     stops = [tuple(float(v) for v in t) + (pos[2],) * (3 - len(t))
              for t in targets]
+    grid = _grid(walls, bounds, 0.5, 0.5, pos[2])
+    # random goals: free nodes the station can walk to, inside the
+    # building when there are walls (never a goal behind closed walls)
+    s = grid.link(pos, walls)
+    cells = sorted(grid.reachable(s)) if s is not None else []
+    box = _inside_walls(walls)
+    if box:
+        inner = [c for c in cells
+                 if box[0] < grid.pt(*c)[0] < box[2]
+                 and box[1] < grid.pt(*c)[1] < box[3]]
+        cells = inner or cells
     path = [pos]
     for k in range(int(legs)):
         leg = []
         if k < len(stops):
             leg = plan_path(pos, stops[k], walls, bounds)
         tries = 0
-        while not leg and tries < 50:
+        while not leg and cells and tries < 10:
             tries += 1
-            goal = (rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), pos[2])
-            if not _free(walls, goal, goal):
+            goal = grid.pt(*rng.choice(cells))
+            if math.dist(goal[:2], pos[:2]) < 3.0:
                 continue
             leg = plan_path(pos, goal, walls, bounds)
         if not leg:
@@ -4092,8 +4191,30 @@ class Routines(object):
 
     # ------------------------------------------------------- routines ----
     def _plan_leg(self, a, b, plan, r):
-        if not plan or _dist(a, b) < SAME_POINT_M:
+        if _dist(a, b) < SAME_POINT_M:
             return [a, b]
+        if not plan:
+            # waypoints from a file are meant to be wall-free, but the leg
+            # from the station to its first point, the loop's way back and
+            # hand-picked points may still cross a wall: route those legs
+            walls = self.walls() or []
+            if not any(wall_crossed(w, a, b) for w in walls
+                       if not wall_contains_point(w, a)):
+                return [a, b]
+            fn = _planner()
+            try:
+                pts = fn(a, b, walls) if fn is not None else None
+            except NotImplementedError:
+                pts = None
+            if not pts:
+                print('*** simapi: %s: no wall-free way from %s to %s, '
+                      'walking straight' % (r.get('name'), tuple(
+                          round(c, 1) for c in a), tuple(
+                          round(c, 1) for c in b)), flush=True)
+                return [a, b]
+            r['planner'] = 'routes.plan_path (legs through walls)'
+            return [tuple(float(c) for c in (list(p) + [0.0])[:3])
+                    for p in pts]
         fn = _planner()
         if fn is None:
             r['planner'] = 'straight'
@@ -13653,6 +13774,11 @@ class _Window(object):
         for seq in ('<Control-k>', '<Control-K>', '<Control-space>'):
             root.bind(seq, lambda e: (self.open_palette(), 'break')[1])
         root.bind('<F1>', lambda e: self.show_controls())
+        # F2 / F3, or Y / I where F-keys are brightness / media keys
+        for seq in ('<F2>', '<Key-y>', '<Key-Y>'):
+            root.bind(seq, lambda e: self.copy_api_key())
+        for seq in ('<F3>', '<Key-i>', '<Key-I>'):
+            root.bind(seq, lambda e: self.copy_wifi_command())
         root.bind('<Shift-F10>', lambda e: self.menu_for_selection())
         self.on_toggle()
         root.after(50, self.tick)
@@ -14240,6 +14366,12 @@ class _Window(object):
             else:
                 x, y = self.unproject(e.x, e.y, z)
             new = (x, y, z)
+            # never through a wall: a fast drag would jump over it otherwise
+            stopped = tuple(stop_at_walls(self.walls(), tuple(d['xyz']), new))
+            if stopped != new:
+                new = stopped
+                self.notice = ('walls block the way: go through a door',
+                               time.time() + 2)
             if self.in_wall(new):                      # never inside a wall
                 ox, oy, oz = d['xyz']
                 for cand in ((x, oy, z), (ox, y, z), d['xyz']):
@@ -14525,8 +14657,11 @@ class _Window(object):
             acts.append(('Camera: %s' % NAV_TIPS.get(act, act),
                          lambda f=fn: f(self)))
         if self.data.get('api'):
-            acts.append(('API: copy simulation id and key',
+            acts.append(('API: copy simulation id and key (Python)',
                          self.copy_api))
+            acts.append(('API: copy key (Y)', self.copy_api_key))
+            acts.append(('Intelligent Wi-Fi: copy launch command (I)',
+                         self.copy_wifi_command))
         for n in self.data['nodes']:
             acts.append(('Go to: %s' % n['name'], lambda nm=n['name']: (
                 self.go_to(nm), self.open_details(nm))))
@@ -14623,8 +14758,6 @@ class _Window(object):
             self.open_details(name)
         elif act == 'api':
             self.copy_api()
-            self.toasts.show('API connection code copied to the clipboard.',
-                             'ok')
         elif act == 'routines':
             self.toasts.show('Start routines from Python: sim.start_routine()'
                              ' (simapi).')
@@ -14666,14 +14799,41 @@ class _Window(object):
         self.gl = None
         self.redraw()
 
-    def copy_api(self):
-        api = self.data.get('api') or {}
-        text = ('from src.top.libs.simapi import client\n'
-                'sim = client.connect(%r, %r)\n' % (api.get('id'),
-                                                    api.get('key')))
+    def _to_clipboard(self, text, what):
+        if not (self.data.get('api') or {}).get('key'):
+            self.toasts.show('No simulator API in this simulation.', 'warn')
+            return False
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
-        self.notice = ('API id and key copied (as Python)', time.time() + 4)
+        self.notice = ('%s copied' % what, time.time() + 4)
+        self.toasts.show('%s copied to the clipboard.' % what, 'ok')
+        return True
+
+    def copy_api(self):
+        api = self.data.get('api') or {}
+        text = ('import sys; sys.path.insert(0, %r)\n'
+                'from custom_gui import connect\n'
+                'sim = connect(%r, %r)\n' % (HERE, api.get('id'),
+                                             api.get('key')))
+        self._to_clipboard(text, 'API connection (Python)')
+
+    def copy_api_key(self):
+        """F2: the access key alone."""
+        self._to_clipboard(str((self.data.get('api') or {}).get('key')),
+                           'API key')
+
+    def copy_wifi_command(self):
+        """F3: the shell command that starts the Intelligent Wi-Fi add-on
+        on this simulation (paste it in a terminal, then Allow)."""
+        api = self.data.get('api') or {}
+        script = os.path.normpath(os.path.join(HERE, '..', '..', 'wifi',
+                                               'intelligent_wifi.py'))
+        # --key=: a key may start with '-' (argparse would take it for an
+        # option)
+        cmd = 'python3 %s --id=%s --key=%s --every 3' % (
+            shlex.quote(script), shlex.quote(str(api.get('id'))),
+            shlex.quote(str(api.get('key'))))
+        self._to_clipboard(cmd, 'Intelligent Wi-Fi command')
 
     def show_controls(self):
         show_help(self.root, 'Controls & shortcuts', NAV_HELP + VIEWER_HELP)
@@ -15929,9 +16089,9 @@ class _Window(object):
         lines, warn = [], False
         api = self.data.get('api')
         if api:                                  # always the first line
-            lines.append('API  id %s   key %s   127.0.0.1:%s   (Ctrl+K > '
-                         'copy)' % (api.get('id'), api.get('key'),
-                                    api.get('port')))
+            lines.append('API  id %s   key %s   127.0.0.1:%s   (Y: copy '
+                         'key   I: copy Intelligent Wi-Fi command)' % (
+                             api.get('id'), api.get('key'), api.get('port')))
         clock = self.data.get('clock')
         if clock:
             lines.append('Clock  %s   day %s   %s   (x%g)' % (
@@ -16177,6 +16337,8 @@ VIEWER_HELP = [
         ('double-click a device', 'live details window'),
         ('right-click a device', 'go to, details, associate, terminal...'),
         ('D / C', 'devices list / CLI terminal'),
+        ('Y or F2', 'copy the simulator API key'),
+        ('I or F3', 'copy the command that starts Intelligent Wi-Fi'),
         ('S / A / W / P / K', 'sphere / animation / walls / pictures / '
                               'packets on or off'),
         ('Ctrl+F1', 'collapse / expand the ribbon')]),

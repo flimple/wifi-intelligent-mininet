@@ -898,6 +898,7 @@ def normalized_to_doc(d):
             nodes.append({'kind': kind, 'name': name, 'xyz': xyz, 'p': p,
                           'locked': bool(e.get('locked'))})
     links = []
+    kind_of = dict((n['name'], n['kind']) for n in nodes)
     for l in d.get('links') or []:
         t = l.get('type', 'wired')
         if t not in LINK_SCHEMA:
@@ -905,6 +906,12 @@ def normalized_to_doc(d):
         params = dict(l.get('params') or {})
         if t in ('wired', 'wifi'):
             a, b = l['node1'], l['node2']
+            # a Wi-Fi link is station -> AP everywhere (associations, check,
+            # build): a file with AP -> station drew the line but counted
+            # the station as unlinked (auto-joined to another AP)
+            if t == 'wifi' and kind_of.get(a) == 'ap' and \
+                    kind_of.get(b) in ('sta', 'car'):
+                a, b = b, a
         else:
             a, b = l['nodes'][:2]
             intf = l.get('intf') or {}
@@ -9988,6 +9995,12 @@ class NetworkSettings(object):
             extra_buttons=(('Random walk...', self.gen_random),
                            ('Pick on map...', self.pick_on_map),
                            ('Plan around walls', self.replan)))
+        ttk.Label(self.pages['routines'][0], foreground='gray', text=(
+            'No numbers needed: with no routine selected, Pick on map... '
+            'asks for the station, then click rooms on the map (walls are '
+            'avoided); Esc or right-click ends. Play = loop repeats it. '
+            'Random walk... makes a path inside the building.')
+            , wraplength=560, justify='left').pack(anchor='w', pady=(6, 0))
         self._daynight(nb)
         self._validation(nb)
         self._accounts(nb)
@@ -10188,8 +10201,40 @@ class NetworkSettings(object):
         self.routines.rows[i] = dict(r, waypoints=wps[1:])
         self.routines.changed()
 
+    def _new_routine(self):
+        """Pick on map with no routine selected: make one for a station
+        (no numbers to type: the points come from clicks on the map)."""
+        names = [n['name'] for n in self.ed.nodes.values()
+                 if n['kind'] in ('sta', 'car')]
+        if not names:
+            self.mb.showinfo('Routines', 'Add a station first.',
+                             parent=self.top)
+            return None, None
+        have = set(r.get('station') for r in self.routines.rows)
+        free = [x for x in names if x not in have] or names
+        name = self.sd.askstring(
+            'Pick on map', 'Station that walks (%s):' % ', '.join(names),
+            initialvalue=free[0], parent=self.top)
+        if not name:
+            return None, None
+        name = name.strip()
+        if name not in names:
+            self.mb.showerror('Routines', 'No station named %r.' % name,
+                              parent=self.top)
+            return None, None
+        r = dict(new_record(ROUTINE_FIELDS), name='walk_%s' % name,
+                 station=name, speed_mps=1.0, play='loop', waypoints=[])
+        self.routines.rows.append(r)
+        self.routines.changed()
+        i = len(self.routines.rows) - 1
+        self.routines.tv.selection_set(str(i))
+        return i, r
+
     def pick_on_map(self):
-        i, r = self._routine()
+        if self.routines.index() is None:
+            i, r = self._new_routine()
+        else:
+            i, r = self._routine()
         n = r and self._station(r)
         if not n:
             return
