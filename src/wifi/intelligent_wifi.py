@@ -51,6 +51,7 @@ import math
 import os
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'top', 'libs'))
@@ -73,6 +74,15 @@ HYSTERESIS_DB = 6.0         # a move must gain at least this much
 LOAD_DB = 3.0               # crowding penalty per extra client (dB)
 BALANCE_LOAD_DB = 8.0       # the same for Balance load
 CAPACITY = 3                # clients an AP takes before the penalty starts
+BACKOFF_S = (15.0, 60.0)    # a station whose joins all failed waits this
+                            # long (doubling up to the max) before a retry
+SETTLE_S = 10.0             # no new move for a station moved this recently
+DOWN_GRACE_S = 6.0          # a disconnected station with auto-connect on is
+                            # left to wpa_supplicant for this long first
+JOINING = ('AUTHENTICATING', 'ASSOCIATING', 'ASSOCIATED', '4WAY_HANDSHAKE',
+           'GROUP_HANDSHAKE')   # wpa_state of a join in progress
+TARGET_EDGE = 0.80          # move only to an AP within this share of its
+                            # range (simulator: RANGE_EARLY 0.85 roams away)
 PATH_LOSS_EXP = 3.0         # indoor log-distance exponent
 # AI handoff
 GAIN_RATIO = 0.20           # move for >= 20 % more predicted throughput ...
@@ -128,7 +138,8 @@ def snapshot(sim):
             auto = not cred.get('manual')
         stas[name] = {'pos': _pos(s), 'ap': s.get('association'),
                       'rssi': w.get('rssi_dbm'), 'ssid': cred.get('ssid'),
-                      'auto': auto, 'off': bool(s.get('forced_off'))}
+                      'auto': auto, 'off': bool(s.get('forced_off')),
+                      'state': s.get('wpa_state')}
     return aps, stas
 
 
@@ -139,10 +150,15 @@ def estimate(ap, sta_pos):
 
 
 def candidates(aps, sta, ssids_of_sta):
-    """APs in range that serve an SSID the station can use."""
+    """APs in range that serve an SSID the station can use. An AP other
+    than the station's own counts only within TARGET_EDGE of its range:
+    the simulator roams a station away past 85 % of its AP's range, so
+    the auto-pilot sending it to an AP at 90 % made the two bounce it
+    back and forth (sta1 ap3 <-> ap5, 17.8 % ping loss)."""
     out = []
     for name, ap in aps.items():
-        if math.dist(ap['pos'], sta['pos']) > ap['range']:
+        edge = 1.0 if name == sta.get('ap') else TARGET_EDGE
+        if math.dist(ap['pos'], sta['pos']) > ap['range'] * edge:
             continue
         if ssids_of_sta and not set(ssids_of_sta) & set(ap['ssids']):
             continue
@@ -203,28 +219,97 @@ def plan(aps, stas, load_db=LOAD_DB):
     return moves
 
 
+def hold(moves, stas, asked=False, now=None):
+    """The moves to make now, and {station: reason} for those held back.
+
+    Without this the auto-pilot fought wpa_supplicant: a station logging in
+    by itself (EAP takes seconds) showed as "not connected", got sent to
+    another AP, which aborted the login, and so on every period. Held back:
+    a join in progress (always); with asked=False (auto-pilot) also a
+    station moved less than SETTLE_S ago, and a disconnected station with
+    auto-connect on during its first DOWN_GRACE_S (wpa_supplicant may
+    still join it)."""
+    now = time.monotonic() if now is None else now
+    for name, st in stas.items():        # how long each has been down
+        if st.get('ap') or st.get('off'):
+            _DOWN_SINCE.pop(name, None)
+        else:
+            _DOWN_SINCE.setdefault(name, now)
+    keep, held = [], {}
+    for m in moves:
+        name = m[0]
+        st = stas.get(name) or {}
+        if st.get('state') in JOINING:
+            held[name] = 'logging in (%s)' % st['state'].lower()
+        elif not asked and now - _MOVED.get(name, -1e9) < SETTLE_S:
+            held[name] = 'moved %.0f s ago' % (now - _MOVED[name])
+        elif not asked and st.get('ap') and len(m) > 2 and \
+                _LEFT.get(name, (None, -1e9))[0] == m[2] and \
+                now - _LEFT[name][1] < PINGPONG_S:
+            held[name] = 'not back to %s (left %.0f s ago)' % (
+                m[2], now - _LEFT[name][1])
+        elif not asked and not st.get('ap') and st.get('auto', True) and \
+                now - _DOWN_SINCE.get(name, now) < DOWN_GRACE_S:
+            held[name] = 'down %.0f s, wpa_supplicant first' % (
+                now - _DOWN_SINCE.get(name, now))
+        else:
+            keep.append(m)
+    return keep, held
+
+
+def _held_text(held):
+    return '; '.join('%s %s' % kv for kv in sorted(held.items()))
+
+
+_MOVED = {}         # station -> monotonic time of its last move attempt
+_LEFT = {}          # station -> (AP it was moved away from, monotonic time)
+# a connected station is not sent back to the AP it left this recently
+# (auto-pilot): the AI bounced stations ap3 <-> ap1 every ~30 s
+PINGPONG_S = 60.0
+_DOWN_SINCE = {}    # station -> monotonic time it was first seen without AP
+
+
 def apply_moves(sim, addon, moves):
     """Hand each station off. A move is (station, from, to, ssid, gain,
     why[, alternates]): when the join fails, the alternates [(ap, ssid)]
     are tried in order, so the station keeps connectivity."""
     done = 0
+    now = time.monotonic()
     for m in moves:
         name, cur, best, ssid, gain, why = m[:6]
+        wait = _BACKOFF.get(name)
+        if wait and now < wait[0]:
+            continue                       # failed recently: no retry storm
         tries = [(best, ssid)] + list(m[6] if len(m) > 6 else [])
         addon.log('%s: %s -> %s (%s)' % (name, cur or 'none', best, why))
+        _MOVED[name] = time.monotonic()
+        if cur and cur != best:
+            _LEFT[name] = (cur, _MOVED[name])
+        joined = False
         for i, (ap, sd) in enumerate(tries):
             if ap == cur:
+                joined = True
                 break                      # staying is fine
             try:
                 if sim.force_connect(station=name, ap=ap, ssid=sd):
                     done += 1
+                    joined = True
                     if i:
                         addon.log('%s joined %s instead' % (name, ap))
                     break
                 addon.log('%s did not join %s yet' % (name, ap), 'warn')
             except Exception as e:
                 addon.log('%s: %s' % (name, e), 'error')
+        if joined:
+            _BACKOFF.pop(name, None)
+        else:
+            step = min(BACKOFF_S[1], (wait[1] * 2) if wait else BACKOFF_S[0])
+            _BACKOFF[name] = (time.monotonic() + step, step)
+            addon.log('%s: next try in %.0f s' % (name, step), 'warn')
     return done
+
+
+_BACKOFF = {}       # station -> (monotonic time of the next try, last wait)
 
 
 def ssid_for(aps, ap, ssids):
@@ -523,14 +608,17 @@ def make_addon(sim_id, key, brain=None):
 
     @addon.function('Optimize connections', icon='bolt', color='#2563eb',
                     description='AI handoff: each station to the AP with the '
-                                'lowest predicted risk of poor service (now '
+                                'best predicted throughput per client (risk '
+                                'of poor service decides urgent moves, now '
                                 'and ahead on its route); rule if no model.')
     def optimize(sim, addon):
         aps, stas = snapshot(sim)
         moves, how = decide(sim, addon, brain, aps, stas)
+        moves, held = hold(moves, stas, asked=True)
         if not moves:
-            return '[%s] Already optimal: %d stations on their best AP.' % (
-                how, len(stas))
+            return '[%s] %s' % (how, ('Waiting for ' + _held_text(held))
+                                if held else 'Already optimal: %d stations '
+                                'on their best AP.' % len(stas))
         return '[%s] Moved %d of %d stations.' % (
             how, apply_moves(sim, addon, moves), len(moves))
 
@@ -540,6 +628,7 @@ def make_addon(sim_id, key, brain=None):
     def balance(sim, addon):
         aps, stas = snapshot(sim)
         moves, how = decide(sim, addon, brain, aps, stas, balance=True)
+        moves, _ = hold(moves, stas, asked=True)
         before = dict((a, len(ap['clients'])) for a, ap in aps.items())
         n = apply_moves(sim, addon, moves)
         return '[%s] Load before: %s. Moved %d stations.' % (
@@ -555,6 +644,7 @@ def make_addon(sim_id, key, brain=None):
             return 'Every station is connected.'
         moves, how = decide(sim, addon, brain, aps, lost)
         moves = [m for m in moves if m[1] is None]
+        moves, _ = hold(moves, stas, asked=True)
         n = apply_moves(sim, addon, moves)
         left = len(lost) - n
         return '[%s] Reconnected %d; %d still without an AP in range.' % (
@@ -599,12 +689,20 @@ def make_addon(sim_id, key, brain=None):
         auto['stop'] = stop = threading.Event()
 
         def loop():
-            own = addon.client()          # its own API connection
+            last_held = [None]
+            # its own API connection; one join may take MANUAL_GRACE_S
+            own = addon.client(timeout_s=getattr(
+                gui, 'ADDON_CALL_TIMEOUT_S', 60.0))
             try:
                 while not stop.wait(AUTO_S) and not addon.stopped.is_set():
                     try:
                         aps, stas = snapshot(own)
                         moves, how = decide(own, addon, brain, aps, stas)
+                        moves, held = hold(moves, stas)
+                        if held and held.keys() != (last_held[0] or {}).keys():
+                            addon.log('auto-pilot: waiting for ' +
+                                      _held_text(held))
+                        last_held[0] = held
                         if moves:
                             addon.log('auto-pilot [%s]: %d move(s)' % (
                                 how, len(moves)))
@@ -639,7 +737,8 @@ def make_addon(sim_id, key, brain=None):
                 except Exception:
                     pass
             verdict = ('manual' if not s['auto'] else 'off' if s['off'] else
-                       'move to %s' % best[n] if n in best else 'ok')
+                       'move to %s' % best[n] if n in best else
+                       'not connected, no AP to try' if not s['ap'] else 'ok')
             addon.log('%-7s %-6s %-9s %-22s %s' % (n, s['ap'] or '-', rssi,
                                                    risk, verdict))
         bad = sum(1 for n in stas if n in best)
