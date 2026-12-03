@@ -363,7 +363,7 @@ def make_addon(sim_id, key, model=None, every=AUTO_S):
                                 'channels (1/6/11 on 2.4 GHz).')
     def channels(sim, addon):
         aps, _ = snapshot(sim)
-        changed = 0
+        changed = failed = 0
         # most-overlapped first, each takes the channel least used nearby
         def near(a):
             return [b for b in aps if b != a and math.dist(
@@ -382,7 +382,11 @@ def make_addon(sim_id, key, model=None, every=AUTO_S):
                     sim.set_channel(ap=a, channel=ch)
                     changed += 1
                 except Exception as e:
+                    failed += 1
                     addon.log('%s: %s' % (a, e), 'error')
+        if failed:
+            return 'Changed %d AP channels; %d could not be changed.' % (
+                changed, failed)
         return ('Changed %d AP channels.' % changed if changed else
                 'Channels already do not overlap.')
 
