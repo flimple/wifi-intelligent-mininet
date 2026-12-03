@@ -159,3 +159,111 @@ def scores(y, pred):
     rec = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
     return {'accuracy': acc, 'precision': prec, 'recall': rec, 'f1': f1}
+
+
+# ---------------------------------------------------------- regression ----
+def _grow_reg(X, y, idx, depth, max_depth, min_leaf, n_feat, rng):
+    """A regression tree: splits that most reduce the variance of y;
+    a leaf holds the mean value."""
+    n = len(idx)
+    mean = sum(y[i] for i in idx) / n if n else 0.0
+    if depth >= max_depth or n < 2 * min_leaf:
+        return {'p': mean}
+    tot = sum(y[i] for i in idx)
+    tot2 = sum(y[i] * y[i] for i in idx)
+    parent = tot2 - tot * tot / n            # n x variance
+    if parent <= 1e-12:
+        return {'p': mean}
+    best = None
+    for f in rng.sample(range(len(X[0])), n_feat):
+        col = [X[i][f] for i in idx]
+        for t in _thresholds(col):
+            ls = ls2 = 0.0
+            ln = 0
+            for i, v in zip(idx, col):
+                if v <= t:
+                    ln += 1
+                    ls += y[i]
+                    ls2 += y[i] * y[i]
+            rn = n - ln
+            if ln < min_leaf or rn < min_leaf:
+                continue
+            rs, rs2 = tot - ls, tot2 - ls2
+            sse = (ls2 - ls * ls / ln) + (rs2 - rs * rs / rn)
+            if best is None or sse < best[0]:
+                best = (sse, f, t)
+    if best is None or parent - best[0] <= 1e-12:
+        return {'p': mean}
+    _, f, t = best
+    left = [i for i in idx if X[i][f] <= t]
+    right = [i for i in idx if X[i][f] > t]
+    return {'f': f, 't': t,
+            'l': _grow_reg(X, y, left, depth + 1, max_depth, min_leaf, n_feat,
+                           rng),
+            'r': _grow_reg(X, y, right, depth + 1, max_depth, min_leaf,
+                           n_feat, rng)}
+
+
+class RandomForestRegressor(RandomForest):
+    """The same forest predicting a number (e.g. throughput in Mb/s): the
+    mean of its trees' leaf means. Saved as JSON like the classifier."""
+    KIND = 'random_forest_regressor'
+
+    def fit(self, X, y):
+        if not X:
+            raise ValueError('training needs rows')
+        rng = random.Random(self.seed)
+        n_feat = self.max_features or max(1, len(X[0]) // 3 or 1)
+        n_feat = min(n_feat, len(X[0]))
+        self.trees = []
+        for _ in range(self.n_trees):
+            idx = [rng.randrange(len(X)) for _ in range(len(X))]
+            self.trees.append(_grow_reg(X, y, idx, 0, self.max_depth,
+                                        self.min_leaf, n_feat, rng))
+        return self
+
+    def fit_sklearn(self, X, y):
+        """Train with scikit-learn, keep the trees in this JSON form."""
+        from sklearn.ensemble import RandomForestRegressor as SkRF
+        reg = SkRF(n_estimators=self.n_trees, max_depth=self.max_depth,
+                   min_samples_leaf=self.min_leaf,
+                   max_features=self.max_features or 1.0,
+                   random_state=self.seed).fit(X, y)
+
+        def node(t, i):
+            if t.children_left[i] == -1:
+                return {'p': float(t.value[i][0][0])}
+            return {'f': int(t.feature[i]), 't': float(t.threshold[i]),
+                    'l': node(t, t.children_left[i]),
+                    'r': node(t, t.children_right[i])}
+        self.trees = [node(e.tree_, 0) for e in reg.estimators_]
+        self.trainer = 'scikit-learn'
+        return self
+
+    def predict(self, X):
+        return [sum(_leaf(t, x) for t in self.trees) / len(self.trees)
+                for x in X]
+
+    def to_dict(self):
+        d = RandomForest.to_dict(self)
+        d['kind'] = self.KIND
+        return d
+
+    @classmethod
+    def from_dict(cls, d):
+        if d.get('kind') != cls.KIND:
+            raise ValueError('not a random forest regressor')
+        m = cls(features=d.get('features') or (), **d['params'])
+        m.trees = d['trees']
+        m.trainer = d.get('trainer', 'pure-python')
+        return m
+
+
+def regression_scores(y, pred):
+    """mean absolute error and R^2."""
+    n = max(len(y), 1)
+    mae = sum(abs(a - b) for a, b in zip(y, pred)) / n
+    mean = sum(y) / n
+    ss = sum((a - mean) ** 2 for a in y)
+    r2 = 1 - sum((a - b) ** 2 for a, b in zip(y, pred)) / ss if ss else 0.0
+    return {'mae': mae, 'r2': r2}
