@@ -2,7 +2,10 @@
 """Intelligent Wi-Fi: an add-on that steers a running simulation.
 
     python3 src/wifi/intelligent_wifi.py [SIM_ID] [KEY]
-    python3 src/wifi/intelligent_wifi.py --id SIM_ID --key KEY
+    python3 src/wifi/intelligent_wifi.py --id=SIM_ID --key=KEY
+        [--model FILE] [--no-ai] [--every SECONDS]
+
+In the 3D viewer, F3 copies this command with the id and key filled in.
 
 Without them it asks in the terminal (the key is not echoed); with a single
 simulation running its id is found by itself. The simulation shows a
@@ -23,6 +26,12 @@ API only:
                          (1 / 6 / 11 on 2.4 GHz, separate ones on 5 GHz)
   Auto-pilot on / off    optimizes on its own every AUTO_S seconds
   Network report         each station: AP, signal, best AP, verdict
+  AI model               trains a random forest that predicts the Mb/s a
+                         station would get from each AP (signal, load,
+                         APs sharing the channel); Optimize and Auto-pilot
+                         then move a station only for 25 % more predicted
+                         throughput. Saved to src/ai/models/throughput.json
+                         and loaded at the next start (--no-ai: rules only)
 
 Stations with auto-connect off ("connect only when told") and stations
 disconnected on purpose are left alone.
@@ -38,6 +47,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'top', 'libs'))
 
 import custom_gui as gui  # noqa: E402  (the simulator library)
+
+sys.path.insert(0, os.path.join(HERE, '..', 'ai'))
+try:
+    import forest                     # noqa: E402  (pure-Python forest)
+except ImportError:                   # the rules still work without it
+    forest = None
 
 NAME = 'Intelligent Wi-Fi'
 VERSION = '0.1 (prototype)'
@@ -164,6 +179,115 @@ def plan(aps, stas, load_db=LOAD_DB):
     return moves
 
 
+# ------------------------------------------------------ throughput AI ----
+# The AI predicts the throughput (Mb/s) a station would get from each AP and
+# moves it to the best one. Features of one (station, AP) pair:
+FEATURES = ['distance_m', 'rssi_dbm', 'clients_after', 'same_channel_aps']
+AI_GAIN = 0.25              # a move must promise 25 % more throughput
+MODEL_PATH = os.path.join(HERE, '..', 'ai', 'models', 'throughput.json')
+# 802.11n single stream, 20 MHz: (minimum RSSI dBm, PHY rate Mb/s)
+RATES = [(-64, 65.0), (-65, 58.5), (-66, 52.0), (-70, 39.0), (-74, 26.0),
+         (-77, 19.5), (-79, 13.0), (-82, 6.5)]
+
+
+def phy_rate(rssi):
+    return next((r for lim, r in RATES if rssi >= lim), 0.0)
+
+
+def pair_features(aps, ap_name, sta_pos, cur=None, offset=0.0):
+    """FEATURES of the station at sta_pos joining ap_name."""
+    ap = aps[ap_name]
+    clients = len(ap['clients']) + (0 if ap_name == cur else 1)
+    same = sum(1 for b, o in aps.items() if b != ap_name and
+               o['channel'] == ap['channel'] and
+               math.dist(o['pos'], ap['pos']) < o['range'] + ap['range'])
+    return [max(1.0, math.dist(ap['pos'], sta_pos)),
+            estimate(ap, sta_pos) + offset, float(clients), float(same)]
+
+
+def true_throughput(f, rng=None):
+    """The ground truth the model learns: the PHY rate at that signal,
+    about 60 % of it as goodput, shared by the AP's clients and by the
+    APs on the same channel (airtime), plus measurement noise."""
+    rate = phy_rate(f[1]) * 0.6 / max(1.0, f[2]) / (1.0 + 0.5 * f[3])
+    if rng is not None:
+        rate *= rng.uniform(0.85, 1.15)
+    return rate
+
+
+def train_model(n=3000, seed=7):
+    """Train the throughput regressor on situations drawn at random
+    (distance, power, load, channel sharing). Returns (model, scores)."""
+    import random
+    rng = random.Random(seed)
+    X, y = [], []
+    for _ in range(n):
+        d = rng.uniform(1, 60)
+        tx = rng.uniform(8, 23)
+        rssi = tx + 5.0 - (40.05 + 10 * PATH_LOSS_EXP * math.log10(d)) + \
+            rng.gauss(0, 3)
+        f = [d, rssi, float(rng.randint(1, 10)), float(rng.randint(0, 3))]
+        X.append(f)
+        y.append(true_throughput(f, rng))
+    cut = int(n * 0.8)
+    m = forest.RandomForestRegressor(n_trees=30, max_depth=10, min_leaf=4,
+                                     features=FEATURES)
+    m.fit(X[:cut], y[:cut])
+    return m, forest.regression_scores(y[cut:], m.predict(X[cut:]))
+
+
+def load_model(path=MODEL_PATH):
+    if forest is None:
+        return None
+    try:
+        return forest.RandomForestRegressor.load(path)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def plan_ai(aps, stas, model):
+    """[(station, from, to, ssid, gain, why)] with the predicted Mb/s:
+    worst served first, each move counted in the next stations' load."""
+    load = dict((a, list(ap['clients'])) for a, ap in aps.items())
+    view = dict((a, dict(ap, clients=load[a])) for a, ap in aps.items())
+    moves = []
+    for name in sorted(stas, key=lambda s: _num(stas[s]['rssi'], -200)):
+        sta = stas[name]
+        if not sta['auto'] or sta['off']:
+            continue
+        ssids = sta_ssids(aps, sta)
+        cands = candidates(aps, sta, ssids)
+        if not cands:
+            continue
+        cur = sta['ap'] if sta['ap'] in aps else None
+        offset = 0.0
+        if cur and sta['rssi'] is not None:
+            offset = _num(sta['rssi']) - estimate(aps[cur], sta['pos'])
+        mbps = dict(zip(cands, model.predict(
+            [pair_features(view, a, sta['pos'], cur, offset)
+             for a in cands])))
+        best = max(cands, key=mbps.get)
+        if cur is None:
+            why, gain = 'not connected, ~%.0f Mb/s' % mbps[best], mbps[best]
+        elif best == cur:
+            continue
+        elif cur not in cands:
+            why, gain = '%s out of range' % cur, mbps[best]
+        else:
+            now = mbps.get(cur, 0.0)
+            if mbps[best] < now * (1 + AI_GAIN) + 0.5:
+                continue
+            gain = mbps[best] - now
+            why = '~%.0f -> %.0f Mb/s' % (now, mbps[best])
+        ssid = next((x for x in (ssids or aps[best]['ssids'])
+                     if x in aps[best]['ssids']), None)
+        moves.append((name, cur, best, ssid, gain, why))
+        load[best].append(name)
+        if cur and name in load[cur]:
+            load[cur].remove(name)
+    return moves
+
+
 def apply_moves(sim, addon, moves):
     done = 0
     for name, cur, best, ssid, gain, why in moves:
@@ -179,7 +303,7 @@ def apply_moves(sim, addon, moves):
 
 
 # ------------------------------------------------------------ the add-on ----
-def make_addon(sim_id, key):
+def make_addon(sim_id, key, model=None, every=AUTO_S):
     addon = gui.Addon(
         sim_id, key, NAME,
         'Keeps every station on the access point that serves it best: '
@@ -187,6 +311,16 @@ def make_addon(sim_id, key):
         version=VERSION, author='wifi-intelligent-mininet', icon='wifi',
         color='#2563eb')
     auto = {'thread': None, 'stop': threading.Event()}
+    ai = {'model': model}
+
+    def decide(aps, stas):
+        """The AI's moves when a model is loaded, else the rules'."""
+        if ai['model'] is not None:
+            try:
+                return plan_ai(aps, stas, ai['model'])
+            except Exception as e:
+                addon.log('AI model failed (%s): using the rules' % e, 'warn')
+        return plan(aps, stas)
 
     @addon.function('Optimize connections', icon='bolt', color='#2563eb',
                     description='Move stations to the AP that serves them '
@@ -194,7 +328,7 @@ def make_addon(sim_id, key):
                                 'gain.')
     def optimize(sim, addon):
         aps, stas = snapshot(sim)
-        moves = plan(aps, stas)
+        moves = decide(aps, stas)
         if not moves:
             return 'Already optimal: %d stations on their best AP.' % len(stas)
         return 'Moved %d of %d stations.' % (apply_moves(sim, addon, moves),
@@ -265,10 +399,10 @@ def make_addon(sim_id, key):
         def loop():
             own = addon.client()          # its own API connection
             try:
-                while not stop.wait(AUTO_S) and not addon.stopped.is_set():
+                while not stop.wait(every) and not addon.stopped.is_set():
                     try:
                         aps, stas = snapshot(own)
-                        moves = plan(aps, stas)
+                        moves = decide(aps, stas)
                         if moves:
                             addon.log('auto-pilot: %d move(s)' % len(moves))
                             apply_moves(own, addon, moves)
@@ -278,7 +412,8 @@ def make_addon(sim_id, key):
                 own.close()
         auto['thread'] = threading.Thread(target=loop, daemon=True)
         auto['thread'].start()
-        return 'Auto-pilot on: every %d s.' % AUTO_S
+        return 'Auto-pilot on: every %d s (%s).' % (
+            every, 'AI model' if ai['model'] is not None else 'rules')
 
     @addon.function('Network report', icon='eye', color='#475569',
                     description='Every station: AP, signal, best AP.')
@@ -295,6 +430,26 @@ def make_addon(sim_id, key):
                                              verdict))
         bad = sum(1 for n in stas if n in best)
         return '%d stations, %d could do better.' % (len(stas), bad)
+
+    if forest is not None:
+        @addon.function('AI model', icon='tree', color='#db2777',
+                        description='Train the throughput model (random '
+                                    'forest) and decide with it; again: '
+                                    'back to the rules.')
+        def ai_model(sim, addon):
+            if ai['model'] is not None:
+                ai['model'] = None
+                return 'AI off: deciding by signal and load rules.'
+            addon.log('training the throughput model...')
+            m, sc = train_model()
+            try:
+                os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
+                m.save(MODEL_PATH)
+            except OSError:
+                pass
+            ai['model'] = m
+            return ('AI on: predicts Mb/s per AP (error %.1f Mb/s, R2 %.2f).'
+                    % (sc['mae'], sc['r2']))
 
     addon.on_disconnect = lambda reason: auto['stop'].set()
     return addon
@@ -323,10 +478,18 @@ def main(argv=None):
     ap.add_argument('key_pos', nargs='?', metavar='key')
     ap.add_argument('--id')
     ap.add_argument('--key')
+    ap.add_argument('--model', help='throughput model file (JSON)')
+    ap.add_argument('--no-ai', action='store_true',
+                    help='decide by the signal and load rules only')
+    ap.add_argument('--every', type=float, default=AUTO_S,
+                    help='auto-pilot period in seconds')
     args = ap.parse_args(argv)
     sim_id, key = ask_credentials(args)
+    model = None if args.no_ai else load_model(args.model or MODEL_PATH)
+    if args.model and model is None and not args.no_ai:
+        sys.exit('Cannot read the model %s' % args.model)
     try:
-        addon = make_addon(sim_id, key)
+        addon = make_addon(sim_id, key, model, max(1.0, args.every))
         addon.run()
     except (LookupError, gui.ApiError) as e:
         sys.exit('Cannot connect: %s' % e)
