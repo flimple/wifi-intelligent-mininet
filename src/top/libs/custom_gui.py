@@ -2481,6 +2481,16 @@ class NetOps(object):
         sta, _ = self.node(station, ('station',))
         apn, _ = self.node(ap, ('ap',))
         ap_intf = self._wintf(apn, ssid)
+        macs = None                     # BSSIDs that count as joined
+        if ap_intf is None and ssid is not None:
+            # a 2nd, 3rd... SSID: hostapd serves it from the radio on an
+            # extra interface Mininet-WiFi does not list
+            entry = next((e for e in (self.data or {}).get(
+                'accessPoints') or [] if e.get('name') == apn.name), {})
+            if any(str(r.get('ssid')) == str(ssid) for r in
+                   (entry.get('x') or {}).get('ssids') or []):
+                ap_intf = self._wintf(apn)
+                macs = set(m.lower() for m in ap_bssids(apn))
         if ap_intf is None:
             raise NoDevice('%s/%s' % (ap, ssid), 'SSID')
         intf = self._wintf(sta)
@@ -2503,7 +2513,8 @@ class NetOps(object):
         ok = False
         for attempt in range(int(CONNECT_WAIT_S / 0.5) + 1):
             bssid = self._linked_bssid(sta, intf)
-            if bssid and (not mac or bssid == mac):
+            if bssid and (bssid in macs if macs else
+                          (not mac or bssid == mac)):
                 ok = True
                 break
             self._sleep(0.5)
@@ -7009,6 +7020,9 @@ class SimulationClient(object):
         data = (json.dumps(req) + '\n').encode()
         try:
             sock = self._connect()
+            # a channel or band change restarts hostapd and waits for every
+            # SSID; a join waits for the handshake: more than the default
+            sock.settimeout(max(self._timeout, SLOW_CALLS.get(method, 0)))
             sock.sendall(data)
             while b'\n' not in self._buf:
                 chunk = sock.recv(65536)
@@ -7193,6 +7207,10 @@ class Addon(object):
 
     def on_disconnect(self, reason):
         pass
+
+
+SLOW_CALLS = {'set_channel': 60.0, 'set_band': 60.0, 'set_mode': 60.0,
+              'force_connect': 45.0, 'force_disconnect': 20.0}
 
 
 def connect(sim_id, key, timeout_s=10.0, directory=None):
