@@ -11,18 +11,36 @@ buttons. Close the panel (or press Ctrl+C here) to disconnect.
 
 What it does, from measurements and the topology, through the simulator
 API only:
-  Optimize connections   every station to the AP that serves it best:
-                         estimated signal (log-distance model, calibrated
-                         on the measured RSSI) minus a penalty for crowded
-                         APs; a station moves only for a clear gain
-                         (hysteresis), never out of range or to an SSID it
-                         cannot join
+  Optimize connections   AI handoff: for every station, two random-forest
+                         models (src/ai) predict, on each AP it can join,
+                         the throughput it would get (Mbit/s) and the risk
+                         of poor service (< 10 Mbit/s), now and a few
+                         seconds ahead on its routine. The station goes to
+                         the AP with the best predicted throughput per
+                         client, or with more signal headroom when the
+                         throughputs are equal; at once when its current AP
+                         is about to give poor service. It moves only for a
+                         clear gain (hysteresis), never out of range or to
+                         an SSID it cannot join; if the join fails, the
+                         next best AP is tried. Without models, or if the
+                         AI fails: the rule below (estimated signal minus
+                         crowding penalty).
   Balance load           the same with a stronger crowding penalty
   Reconnect lost         stations without a connection join the best AP
   Fix channels           APs whose ranges overlap get different channels
                          (1 / 6 / 11 on 2.4 GHz, separate ones on 5 GHz)
   Auto-pilot on / off    optimizes on its own every AUTO_S seconds
-  Network report         each station: AP, signal, best AP, verdict
+  Network report         each station: AP, signal, predicted Mbit/s and
+                         risk, verdict
+  AI model               status; retrains the handoff model on the
+                         simulation's topology
+
+The models are src/top/data/ai/model_handoff.json (risk) and
+model_throughput.json next to it (--model PATH sets the first; the second
+sits in the same folder). Missing ones are trained in the background on the
+running topology (rows per point and per AP,
+planner.dataset_offline(per_ap=True)); the rule is used meanwhile. --no-ai
+keeps the rule only.
 
 Stations with auto-connect off ("connect only when told") and stations
 disconnected on purpose are left alone.
@@ -36,17 +54,38 @@ import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'top', 'libs'))
+sys.path.insert(0, os.path.join(HERE, '..', 'ai'))
 
 import custom_gui as gui  # noqa: E402  (the simulator library)
 
+try:                        # the AI (src/ai); the rule works without it
+    import planner as P  # noqa: E402
+    from forest import RandomForest  # noqa: E402
+    AI_ERROR = None
+except Exception as _e:     # pragma: no cover - missing / broken AI files
+    P = RandomForest = None
+    AI_ERROR = _e
+
 NAME = 'Intelligent Wi-Fi'
-VERSION = '0.1 (prototype)'
+VERSION = '0.3 (AI throughput handoff, rule fallback)'
 AUTO_S = 15.0               # auto-pilot period
 HYSTERESIS_DB = 6.0         # a move must gain at least this much
 LOAD_DB = 3.0               # crowding penalty per extra client (dB)
 BALANCE_LOAD_DB = 8.0       # the same for Balance load
 CAPACITY = 3                # clients an AP takes before the penalty starts
 PATH_LOSS_EXP = 3.0         # indoor log-distance exponent
+# AI handoff
+GAIN_RATIO = 0.20           # move for >= 20 % more predicted throughput ...
+GAIN_MIN_MBPS = 3.0         # ... and at least this many Mbit/s more
+SAME_MBPS = 1.0             # throughputs this close count as equal: then
+                            # signal headroom decides (HYSTERESIS_DB)
+RISK_SWITCH = 0.5           # current AP this risky: move at once ...
+RISK_MARGIN = 0.15          # ... to an AP at least this much less risky
+BALANCE_CAPACITY = 1        # Balance load: per-client share from 1 client
+LOOKAHEAD_S = 6.0           # predict this far ahead on a running routine
+NOW_WEIGHT = 0.5            # score = w * now + (1 - w) * ahead
+CALIBRATION_MAX_DB = 10.0   # measured - modeled RSSI offset, clipped
+TRAIN_STEP_M = 2.0          # grid of the background training
 CH24 = (1, 6, 11)
 CH5 = (36, 40, 44, 48, 149, 153, 157, 161)
 
@@ -165,21 +204,314 @@ def plan(aps, stas, load_db=LOAD_DB):
 
 
 def apply_moves(sim, addon, moves):
+    """Hand each station off. A move is (station, from, to, ssid, gain,
+    why[, alternates]): when the join fails, the alternates [(ap, ssid)]
+    are tried in order, so the station keeps connectivity."""
     done = 0
-    for name, cur, best, ssid, gain, why in moves:
+    for m in moves:
+        name, cur, best, ssid, gain, why = m[:6]
+        tries = [(best, ssid)] + list(m[6] if len(m) > 6 else [])
         addon.log('%s: %s -> %s (%s)' % (name, cur or 'none', best, why))
-        try:
-            if sim.force_connect(station=name, ap=best, ssid=ssid):
-                done += 1
-            else:
-                addon.log('%s did not join %s yet' % (name, best), 'warn')
-        except Exception as e:
-            addon.log('%s: %s' % (name, e), 'error')
+        for i, (ap, sd) in enumerate(tries):
+            if ap == cur:
+                break                      # staying is fine
+            try:
+                if sim.force_connect(station=name, ap=ap, ssid=sd):
+                    done += 1
+                    if i:
+                        addon.log('%s joined %s instead' % (name, ap))
+                    break
+                addon.log('%s did not join %s yet' % (name, ap), 'warn')
+            except Exception as e:
+                addon.log('%s: %s' % (name, e), 'error')
     return done
 
 
+def ssid_for(aps, ap, ssids):
+    return next((x for x in (ssids or aps[ap]['ssids'])
+                 if x in aps[ap]['ssids']), None)
+
+
+# ------------------------------------------------------------- the AI ----
+class Brain(object):
+    """The two handoff models and the radio environment of the topology:
+    `tput` predicts the throughput (Mbit/s) a station would get on an AP,
+    `risk` the probability of poor service there.
+
+    Thread-safe for the add-on: decisions only read it; training runs in a
+    background thread and swaps the models in when it is done."""
+
+    def __init__(self, model_path=None, enabled=True):
+        self.enabled = enabled and P is not None
+        self.model_path = model_path or (
+            os.path.join(P.AI_DIR, 'model_handoff.json') if P else None)
+        self.tput_path = os.path.join(os.path.dirname(self.model_path),
+                                      'model_throughput.json') \
+            if self.model_path else None
+        self.model = None                  # risk (classification)
+        self.tput = None                   # throughput (regression)
+        self.env = {'noise': -91.0, 'exp': 3.0, 'walls': []}
+        self.topo_aps = {}
+        self.nd = None
+        self.prepared = False
+        self.training = None
+        self.status = ('rule only (--no-ai)' if not enabled else
+                       'rule only (AI unavailable: %s)' % AI_ERROR
+                       if P is None else 'rule (models not loaded yet)')
+
+    @property
+    def ready(self):
+        return self.enabled and self.model is not None and \
+            self.tput is not None
+
+    def _load(self, path, task, log):
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            m = RandomForest.load(path)
+        except Exception as e:
+            log('AI: cannot load %s (%s)' % (path, e), 'warn')
+            return None
+        if getattr(m, 'task', 'classification') != task:
+            log('AI: %s is not a %s model' % (path, task), 'warn')
+            return None
+        return m
+
+    def prepare(self, sim, log):
+        """Once: read the topology of the simulation, load the models, or
+        train them in the background."""
+        if self.prepared or not self.enabled:
+            return
+        self.prepared = True
+        path = (getattr(sim, 'info', None) or {}).get('topology')
+        try:
+            if path:
+                self.nd = P.load_topology(path)
+                self.env = P.radio_env(self.nd)
+                self.topo_aps = dict((a['name'], a)
+                                     for a in P.aps_of(self.nd))
+        except Exception as e:
+            log('AI: cannot read the topology %s (%s); no walls' % (path, e),
+                'warn')
+        risk = self._load(self.model_path, 'classification', log)
+        tput = self._load(self.tput_path, 'regression', log)
+        if risk is not None and tput is not None:
+            self.model, self.tput = risk, tput
+            self.status = 'AI (%s, %s)' % (os.path.basename(self.model_path),
+                                           os.path.basename(self.tput_path))
+            log('AI: models loaded (%s)' % os.path.dirname(self.model_path))
+            return
+        self.train(log)
+
+    def train(self, log):
+        if self.nd is None:
+            self.status = 'rule (no topology to train on)'
+            log('AI: no models and no topology: rule only', 'warn')
+            return False
+        if self.training is not None and self.training.is_alive():
+            return False
+        self.status = 'rule (training the AI models...)'
+        log('AI: training the handoff models in the background; '
+            'the rule is used meanwhile')
+
+        def work():
+            try:
+                rows = P.dataset_offline(self.nd, step=TRAIN_STEP_M, seed=0,
+                                         per_ap=True)
+                risk = P.train(rows, seed=0)
+                tput = P.train_throughput(rows, seed=0)
+                try:
+                    os.makedirs(os.path.dirname(self.model_path),
+                                exist_ok=True)
+                    risk.save(self.model_path)
+                    tput.save(self.tput_path)
+                except OSError as e:
+                    log('AI: models not saved (%s)' % e, 'warn')
+                self.model, self.tput = risk, tput
+                self.status = 'AI (trained on %d rows, %s)' % (
+                    len(rows), tput.trainer)
+                log('AI: models ready (%d rows, %s)' % (len(rows),
+                                                        tput.trainer))
+            except Exception as e:
+                self.status = 'rule (training failed: %s)' % e
+                log('AI: training failed (%s): rule only' % e, 'error')
+        self.training = threading.Thread(target=work, daemon=True)
+        self.training.start()
+        return True
+
+    # -- radio
+    def entries(self, aps):
+        """Planner AP entries: the topology's radio parameters, the live
+        position and channel."""
+        out = {}
+        for name, ap in aps.items():
+            e = dict(self.topo_aps.get(name) or {
+                'name': name, 'gain': 5.0, 'mode': 'g', 'range': None,
+                'txpower': ap['txpower']})
+            ch = int(ap['channel'] or e.get('channel') or 1)
+            e.update(name=name, xyz=tuple(ap['pos']), channel=ch,
+                     band='5' if ch > 14 else '2.4')
+            out[name] = e
+        return out
+
+    def offset(self, entry, pos, measured):
+        """Measured minus modeled RSSI on the current AP (clipped): the
+        models are corrected by what the station really receives."""
+        if entry is None or measured is None:
+            return 0.0
+        try:
+            d = _num(measured) - P.modeled_rssi(entry, pos, self.env)
+        except Exception:
+            return 0.0
+        return max(-CALIBRATION_MAX_DB, min(CALIBRATION_MAX_DB, d))
+
+    def features(self, entry, entries, pos, offset=0.0):
+        f = P.features_via(tuple(pos), entry, list(entries.values()),
+                           self.env)
+        f[0] += offset
+        f[1] += offset
+        return f
+
+    def risk(self, entry, entries, pos, offset=0.0):
+        """P(poor service) for a station at pos associated with entry."""
+        return self.model.predict_proba(
+            [self.features(entry, entries, pos, offset)])[0]
+
+    def predict(self, entry, entries, pos, offset=0.0):
+        """(throughput Mbit/s, risk, signal dBm) on entry at pos."""
+        f = self.features(entry, entries, pos, offset)
+        return (max(0.0, self.tput.predict_value([f])[0]),
+                self.model.predict_proba([f])[0], f[0])
+
+
+def future_position(sim, name, ahead_s=LOOKAHEAD_S):
+    """Where a station on a running routine will be in ahead_s seconds
+    (along its planned path), else None."""
+    try:
+        r = sim.get_routine(station=name)
+    except Exception:
+        return None
+    if not r or r.get('state') != 'running' or not r.get('path'):
+        return None
+    path, length = r['path'], float(r.get('length_m') or 0)
+    if length <= 0 or len(path) < 2:
+        return None
+    s = float(r.get('progress') or 0) * length + \
+        float(r.get('speed_mps') or 1.2) * ahead_s
+    s = min(s, length)
+    for a, b in zip(path, path[1:]):
+        seg = math.dist(a, b)
+        if s <= seg and seg > 0:
+            t = s / seg
+            return [a[i] + (b[i] - a[i]) * t for i in range(3)]
+        s -= seg
+    return list(path[-1])
+
+
+def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
+    """Same contract as plan(), decided by the models. For each AP the
+    station can join: predicted throughput, risk and signal, now and
+    LOOKAHEAD_S ahead on its routine (weighted by NOW_WEIGHT). The
+    throughput is shared when the AP has more than `capacity` clients.
+    Worst served first."""
+    ents = brain.entries(aps)
+    load = dict((a, len(ap['clients'])) for a, ap in aps.items())
+    info = {}
+    for name, sta in stas.items():
+        cur = sta['ap'] if sta['ap'] in aps else None
+        off = brain.offset(ents.get(cur), sta['pos'], sta['rssi'])
+        now = brain.predict(ents[cur], ents, sta['pos'], off)[0] \
+            if cur else -1.0
+        info[name] = (cur, off, now)
+    moves = []
+    for name in sorted(stas, key=lambda n: info[n][2]):
+        sta = stas[name]
+        if not sta['auto'] or sta['off']:
+            continue
+        ssids = sta_ssids(aps, sta)
+        cands = candidates(aps, sta, ssids)
+        if not cands:
+            continue
+        cur, off, _ = info[name]
+        fut = future_position(sim, name) if sim is not None else None
+        cache = {}
+
+        def pred(a):
+            """(throughput, risk, signal, risk now, risk ahead)."""
+            if a not in cache:
+                n = brain.predict(ents[a], ents, sta['pos'], off)
+                l = brain.predict(ents[a], ents, fut, off) \
+                    if fut is not None else n
+                w = NOW_WEIGHT
+                cache[a] = (w * n[0] + (1 - w) * l[0],
+                            w * n[1] + (1 - w) * l[1],
+                            w * n[2] + (1 - w) * l[2], n[1], l[1])
+            return cache[a]
+
+        def share(a):
+            clients = load[a] - (1 if a == cur else 0) + 1
+            return pred(a)[0] * min(1.0, float(capacity) / max(1, clients))
+
+        def better(a, b):
+            """a clearly better than b (b may be None)."""
+            if b is None:
+                return True
+            sa, sb = share(a), share(b)
+            if sa >= sb * (1 + GAIN_RATIO) and sa - sb >= GAIN_MIN_MBPS:
+                return True
+            return abs(sa - sb) <= SAME_MBPS and \
+                pred(a)[2] - pred(b)[2] >= HYSTERESIS_DB
+
+        # rank: throughput share, then signal headroom, then lower risk
+        ranked = sorted(cands, key=lambda a: (-round(share(a) / SAME_MBPS),
+                                              -pred(a)[2], pred(a)[1]))
+        best = ranked[0]
+        ahead = ''
+        if cur is None:
+            why = 'not connected'
+        elif best == cur:
+            continue
+        elif cur not in cands:
+            why = '%s out of range' % cur
+        elif pred(cur)[1] >= RISK_SWITCH and \
+                pred(cur)[1] - pred(best)[1] >= RISK_MARGIN:
+            why = 'poor service risk %.2f -> %.2f' % (pred(cur)[1],
+                                                      pred(best)[1])
+            if fut is not None and pred(cur)[4] > pred(cur)[3] + 0.05:
+                ahead = ' (predicted, %gs ahead)' % LOOKAHEAD_S
+        elif better(best, cur):
+            why = '%.0f -> %.0f Mbit/s' % (share(cur), share(best))
+            if abs(share(best) - share(cur)) <= SAME_MBPS:
+                why = 'same %.0f Mbit/s, signal %+.0f dB' % (
+                    share(best), pred(best)[2] - pred(cur)[2])
+        else:
+            continue
+        why = 'AI: %s%s' % (why, ahead) if cur is not None else \
+            'AI: not connected, %.0f Mbit/s predicted' % share(best)
+        gain = share(best) - (share(cur) if cur in cands else 0.0)
+        alts = [(a, ssid_for(aps, a, ssids)) for a in ranked[1:3]]
+        moves.append((name, cur, best, ssid_for(aps, best, ssids), gain, why,
+                      alts))
+        load[best] += 1
+        if cur:
+            load[cur] -= 1
+    return moves
+
+
+def decide(sim, addon, brain, aps, stas, balance=False):
+    """AI moves when the model is ready, else (or if it fails) the rule."""
+    brain.prepare(sim, addon.log)
+    if brain.ready:
+        try:
+            return ai_plan(sim, aps, stas, brain,
+                           BALANCE_CAPACITY if balance else CAPACITY), 'AI'
+        except Exception as e:
+            addon.log('AI failed (%s): rule used' % e, 'warn')
+    return plan(aps, stas, BALANCE_LOAD_DB if balance else LOAD_DB), 'rule'
+
+
 # ------------------------------------------------------------ the add-on ----
-def make_addon(sim_id, key):
+def make_addon(sim_id, key, brain=None):
     addon = gui.Addon(
         sim_id, key, NAME,
         'Keeps every station on the access point that serves it best: '
@@ -187,29 +519,31 @@ def make_addon(sim_id, key):
         version=VERSION, author='wifi-intelligent-mininet', icon='wifi',
         color='#2563eb')
     auto = {'thread': None, 'stop': threading.Event()}
+    brain = brain or Brain()
 
     @addon.function('Optimize connections', icon='bolt', color='#2563eb',
-                    description='Move stations to the AP that serves them '
-                                'best (signal and load), only for a clear '
-                                'gain.')
+                    description='AI handoff: each station to the AP with the '
+                                'lowest predicted risk of poor service (now '
+                                'and ahead on its route); rule if no model.')
     def optimize(sim, addon):
         aps, stas = snapshot(sim)
-        moves = plan(aps, stas)
+        moves, how = decide(sim, addon, brain, aps, stas)
         if not moves:
-            return 'Already optimal: %d stations on their best AP.' % len(stas)
-        return 'Moved %d of %d stations.' % (apply_moves(sim, addon, moves),
-                                            len(moves))
+            return '[%s] Already optimal: %d stations on their best AP.' % (
+                how, len(stas))
+        return '[%s] Moved %d of %d stations.' % (
+            how, apply_moves(sim, addon, moves), len(moves))
 
     @addon.function('Balance load', icon='tree', color='#7c3aed',
                     description='Spread stations over the APs: crowded APs '
                                 'count much worse.')
     def balance(sim, addon):
         aps, stas = snapshot(sim)
-        moves = plan(aps, stas, load_db=BALANCE_LOAD_DB)
+        moves, how = decide(sim, addon, brain, aps, stas, balance=True)
         before = dict((a, len(ap['clients'])) for a, ap in aps.items())
         n = apply_moves(sim, addon, moves)
-        return 'Load before: %s. Moved %d stations.' % (
-            ', '.join('%s %d' % kv for kv in sorted(before.items())), n)
+        return '[%s] Load before: %s. Moved %d stations.' % (
+            how, ', '.join('%s %d' % kv for kv in sorted(before.items())), n)
 
     @addon.function('Reconnect lost stations', icon='wifi', color='#0d9488',
                     description='Stations without a connection join the '
@@ -217,12 +551,14 @@ def make_addon(sim_id, key):
     def reconnect(sim, addon):
         aps, stas = snapshot(sim)
         lost = dict((n, s) for n, s in stas.items() if not s['ap'])
-        moves = [m for m in plan(aps, lost) if m[1] is None]
         if not lost:
             return 'Every station is connected.'
+        moves, how = decide(sim, addon, brain, aps, lost)
+        moves = [m for m in moves if m[1] is None]
         n = apply_moves(sim, addon, moves)
         left = len(lost) - n
-        return 'Reconnected %d; %d still without an AP in range.' % (n, left)
+        return '[%s] Reconnected %d; %d still without an AP in range.' % (
+            how, n, left)
 
     @addon.function('Fix channels', icon='settings', color='#d97706',
                     description='APs whose ranges overlap get different '
@@ -268,9 +604,10 @@ def make_addon(sim_id, key):
                 while not stop.wait(AUTO_S) and not addon.stopped.is_set():
                     try:
                         aps, stas = snapshot(own)
-                        moves = plan(aps, stas)
+                        moves, how = decide(own, addon, brain, aps, stas)
                         if moves:
-                            addon.log('auto-pilot: %d move(s)' % len(moves))
+                            addon.log('auto-pilot [%s]: %d move(s)' % (
+                                how, len(moves)))
                             apply_moves(own, addon, moves)
                     except Exception as e:
                         addon.log('auto-pilot: %s' % e, 'warn')
@@ -284,17 +621,42 @@ def make_addon(sim_id, key):
                     description='Every station: AP, signal, best AP.')
     def report(sim, addon):
         aps, stas = snapshot(sim)
-        best = dict((m[0], m[2]) for m in plan(aps, stas))
+        moves, how = decide(sim, addon, brain, aps, stas)
+        best = dict((m[0], m[2]) for m in moves)
+        ents = brain.entries(aps) if brain.ready else {}
+        addon.log('decisions: %s' % brain.status)
         for n in sorted(stas):
             s = stas[n]
             rssi = '%.0f dBm' % _num(s['rssi']) if s['rssi'] is not None \
                 else '-'
+            risk = '-'
+            if ents and s['ap'] in ents:
+                try:
+                    t, r, _ = brain.predict(
+                        ents[s['ap']], ents, s['pos'], brain.offset(
+                            ents[s['ap']], s['pos'], s['rssi']))
+                    risk = '%2.0f Mbit/s risk %.2f' % (t, r)
+                except Exception:
+                    pass
             verdict = ('manual' if not s['auto'] else 'off' if s['off'] else
                        'move to %s' % best[n] if n in best else 'ok')
-            addon.log('%-7s %-6s %-9s %s' % (n, s['ap'] or '-', rssi,
-                                             verdict))
+            addon.log('%-7s %-6s %-9s %-22s %s' % (n, s['ap'] or '-', rssi,
+                                                   risk, verdict))
         bad = sum(1 for n in stas if n in best)
-        return '%d stations, %d could do better.' % (len(stas), bad)
+        return '[%s] %d stations, %d could do better.' % (how, len(stas),
+                                                          bad)
+
+    @addon.function('AI model', icon='tree', color='#0f766e',
+                    description='Show which decides (AI or rule) and '
+                                'retrain the handoff models on this topology.')
+    def ai_model(sim, addon):
+        if not brain.enabled:
+            return brain.status
+        if not brain.prepared:
+            brain.prepare(sim, addon.log)
+            return brain.status
+        brain.train(addon.log)
+        return brain.status
 
     addon.on_disconnect = lambda reason: auto['stop'].set()
     return addon
@@ -317,16 +679,48 @@ def ask_credentials(args):
     return sim_id, key
 
 
+def _key_args(argv):
+    """API keys are url-safe base64 and may start with '-', which argparse
+    takes for an option: pass such a word (or the word after --key) as
+    --key=WORD."""
+    known = ('-h', '--help', '--id', '--key', '--model', '--no-ai',
+             '--every')
+    out, after_key = [], False
+    for a in argv:
+        if after_key:
+            out.append('--key=' + a)
+            after_key = False
+        elif a == '--key':
+            after_key = True
+        elif a.startswith('-') and a.split('=')[0] not in known \
+                and len(a) > 2:
+            out.append('--key=' + a)
+        else:
+            out.append(a)
+    if after_key:
+        out.append('--key')
+    return out
+
+
 def main(argv=None):
+    global AUTO_S
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('sim_id', nargs='?')
     ap.add_argument('key_pos', nargs='?', metavar='key')
     ap.add_argument('--id')
     ap.add_argument('--key')
-    args = ap.parse_args(argv)
+    ap.add_argument('--model', help='handoff model JSON (default: '
+                    'src/top/data/ai/model_handoff.json, trained if missing)')
+    ap.add_argument('--no-ai', action='store_true',
+                    help='decide with the rule only')
+    ap.add_argument('--every', type=float, metavar='SECONDS',
+                    help='auto-pilot period (default %g s)' % AUTO_S)
+    args = ap.parse_args(_key_args(sys.argv[1:] if argv is None else argv))
+    if args.every:
+        AUTO_S = max(1.0, args.every)
     sim_id, key = ask_credentials(args)
     try:
-        addon = make_addon(sim_id, key)
+        addon = make_addon(sim_id, key, Brain(args.model, not args.no_ai))
         addon.run()
     except (LookupError, gui.ApiError) as e:
         sys.exit('Cannot connect: %s' % e)
