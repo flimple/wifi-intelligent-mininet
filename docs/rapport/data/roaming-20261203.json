@@ -1,0 +1,36 @@
+{
+ "about": "Measured roaming and link figures of 2026-12-03, copied from the simulator terminal, the Intelligent Wi-Fi log and API measurements (scratch scripts). No estimated value. Names and numbers only.",
+ "baseline_before_fixes": {
+  "source": "runs of 2026-12-03 before the fixes (simulator API, handoff_bench.py, ping, ethtool -S, /proc/net/netlink)",
+  "validation": {"pass": 161, "fail": 19},
+  "startup_wait_s": 24,
+  "handoff_s": 12.9, "handoff_outage_s": 1.4, "handoff_failed_after_s": 26,
+  "parked_loss_pct_range": [7, 42], "parked_loss_sta10_pct": 45, "sta10_rssi_dbm": -59,
+  "wmediumd_drops_per_s": 4500,
+  "range_rule_idle_after_disconnect_s": 13.7
+ },
+ "coverage_vs_range": {
+  "source": "624 points of the routes and parked positions, computed from the running simulation",
+  "rows": [[10, 93.8, 14.3], [12, 99.7, 49.5], [15, 100.0, 80.6], [18, 100.0, 93.4]],
+  "columns": ["range_m", "covered_pct", "two_or_more_aps_pct"]
+ },
+ "run_06d022b0": {
+  "started": "2026-12-03 19:55:11",
+  "settings": "802.11r on (FT-EAP / FT-PSK), patched wmediumd, AP range 15 m, ap6 channel 44, routines sta1-sta3, auto-pilot on every 3 s",
+  "validation": {"pass": 180, "fail": 0, "blocked": 109, "skip": 9},
+  "startup_wait_s": 5,
+  "api_joins": [
+   ["sta2","ap2",0.6,"ft"],["sta1","ap5",0.7,"ft"],["sta2","ap1",0.6,"ft"],["sta1","ap2",0.6,"ft"],
+   ["sta2","ap6",0.7,"ft"],["sta1","ap1",0.7,"ft"],["sta2","ap2",28.1,"failed"],["sta2","ap3",0.6,"ft"],
+   ["sta1","ap4",6.3,"from_disconnected"],["sta1","ap5",0.8,"ft"],["sta2","ap6",0.7,"ft"],["sta2","ap2",0.7,"ft"],
+   ["sta1","ap2",28.2,"failed"],["sta2","ap1",0.6,"ft"],["sta2","ap6",0.7,"ft"],["sta1","ap7",0.7,"ft"],
+   ["sta1","ap4",0.6,"ft"],["sta1","ap5",0.7,"ft"]],
+  "range_roams": {"make_before_break": 20, "already_out_of_range": 4,
+                  "edge_pct_at_trigger": [94,96,90,88,95,88,97,86,91,92,92,91,98,89,86,88,89,96,96,88]},
+  "autopilot": {"window": "19:57:51-20:03:10", "moves": 19, "by_reason": {"throughput gain": 13, "poor service risk": 5, "not connected": 1},
+                "held_anti_pingpong": 5, "did_not_join": 3},
+  "moving_ping_120s": {"interval_s": 0.2, "rows": [["sta1", 17.8, 106, 0.4, 0], ["sta2", 4.5, 20, 1.4, 0], ["sta3", 0.0, 0, 0.0, 0]],
+                       "columns": ["station", "loss_pct", "gaps", "longest_gap_s", "disconnects"]},
+  "parked_loss_pct": 0, "netlink_drops": 0
+ }
+}
