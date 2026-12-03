@@ -1284,9 +1284,10 @@ open_db = authdb.open_db
 
 
 NODE_GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
-PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
+PING_WORKERS = 16  # parallel probes: each waits up to ~1.2 s when it fails
 CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
 WIFI_SETTLE = 20  # seconds stations may take to associate and get a DHCP lease
+WIFI_SETTLE_ENTERPRISE = 60  # the same with WPA2/3-Enterprise (RADIUS login first)
 ASSOC_SYNC_S = 2  # how often the viewer reads associations from the radios
 LOCAL_HOLD_S = 10  # a dragged device keeps its place until the simulator reports it
 
@@ -1367,6 +1368,7 @@ class Validator:
         self.net, self.data, self.options, self.emit = net, data, options, emit
         self.results = []
         self.deadline = time.monotonic() + options['timeout']
+        self.unsettled = {}      # station -> 'association' / 'IPv4' (settle)
 
     def report(self, status, check, explanation):
         self.results.append((status, check, explanation))
@@ -1399,7 +1401,15 @@ class Validator:
                     node = None
                 if node is not None:
                     waiting[e['name']] = (node, e['name'] in dhcp)
-        limit = WIFI_SETTLE if limit is None else limit
+        if limit is None:
+            # enterprise stations log in through RADIUS before DHCP starts:
+            # 20 s is too short for several of them. The wait still ends as
+            # soon as every station is ready.
+            enterprise = any(s.get('security') in ENTERPRISE
+                             for ap in self.data.get('accessPoints', [])
+                             for s in (ap.get('x') or {}).get('ssids') or [])
+            limit = WIFI_SETTLE_ENTERPRISE if enterprise else WIFI_SETTLE
+        stage = dict((n, 'association') for n in waiting)
         try:
             all_aps = set(i.mac.lower() for ap in getattr(
                 self.net, 'aps', None) or []
@@ -1428,6 +1438,7 @@ class Validator:
                     up = any(connected_bssid(run_command(
                         ['iw', 'dev', i.name, 'link'], 2, node))
                         for i in getattr(node, 'wintfs', {}).values())
+                    stage[name] = 'IPv4' if up else 'association'
                     if up and dhcp:
                         up = any(a.get('family') == 'inet' and
                                  a.get('scope') != 'host'
@@ -1450,11 +1461,19 @@ class Validator:
             sync_associations(self.net)
         except Exception:
             pass
+        self.unsettled = dict((n, stage.get(n, 'association'))
+                              for n in waiting)
         took = time.monotonic() - start
         if took >= 1:
+            parts = []
+            for what, label in (('association', 'not associated'),
+                                ('IPv4', 'associated, no DHCP address')):
+                names = sorted(n for n, v in self.unsettled.items()
+                               if v == what)
+                if names:
+                    parts.append('%s: %s' % (label, ', '.join(names)))
             self.emit('*** waited %.0f s for Wi-Fi association and DHCP%s'
-                      % (took, ' (still waiting: %s)' % ', '.join(
-                          sorted(waiting)) if waiting else ''))
+                      % (took, ' (%s)' % '; '.join(parts) if parts else ''))
         self.deadline = time.monotonic() + self.options['timeout']
 
     def run(self):
@@ -1463,6 +1482,8 @@ class Validator:
         nodes = {}
         graph = {name: set() for name in entries}
         addresses = {}
+        all_addresses = {}       # name -> [ip_interface] (routers have many)
+        dhcp = dhcp_station_names(self.data)
         incomplete_graph = False
         for name, entry in entries.items():
             try:
@@ -1484,7 +1505,19 @@ class Validator:
                     self.report('PASS' if ok else 'FAIL', name + ' static IP',
                                 str(wanted) if ok else 'expected %s; check params.ip and interface configuration' % wanted)
                 if not actual and name in [e['name'] for g in ('hosts', 'stations', 'cars') for e in self.data.get(g, [])]:
-                    self.report('FAIL', name + ' IPv4', 'no endpoint IPv4 address; check params.ip')
+                    if configured:
+                        why = 'no IPv4 address on the device; check params.ip'
+                    elif name in dhcp:
+                        why = ('no DHCP lease%s' % (
+                            ' (not associated: see its association check)'
+                            if self.unsettled.get(name) == 'association' else
+                            '; check the DHCP server, the SSID VLAN and the '
+                            'path to its interface'))
+                    else:
+                        why = 'no IPv4 address: set an IP or a DHCP server'
+                    self.report('FAIL', name + ' IPv4', why)
+                all_addresses[name] = [ipaddress.ip_interface(
+                    '%s/%s' % (a['local'], a['prefixlen'])) for a in actual]
                 if actual:
                     # Probe the configured address when it is present; a node
                     # can also carry VLAN or management addresses.
@@ -1527,6 +1560,43 @@ class Validator:
                                          if isinstance(base, str) else None)
                 if mac:
                     ap_by_bssid[mac.lower()] = name
+        # AP readiness: an AP whose hostapd failed still has its interfaces
+        for ap in self.data.get('accessPoints', []):
+            name = ap['name']
+            radios = list(getattr(nodes.get(name), 'wintfs', {}).values())
+            if not radios:
+                continue
+            ssids = (ap.get('x') or {}).get('ssids') or []
+            names = bss_names(radios[0].name, ssids) if ssids else \
+                [r.name for r in radios]
+            try:
+                try:
+                    text = self.command(['hostapd_cli', '-i', names[0],
+                                         'status'], nodes[name])
+                except RuntimeError:
+                    text = ''               # no control socket: not running
+                states = hostapd_bss_states(text, names)
+                for bss, st in states.items():
+                    if st == 'ENABLED':
+                        try:
+                            t = iw_type(self.command(['iw', 'dev', bss,
+                                                      'info'], nodes[name]))
+                        except RuntimeError:
+                            t = ''
+                        if t and t != 'AP':
+                            states[bss] = ('type %s (not an access point: '
+                                           'NetworkManager or another '
+                                           'program changed it)' % t)
+                bad = ['%s %s' % (b, v or 'not running')
+                       for b, v in states.items() if v != 'ENABLED']
+                self.report('FAIL' if bad else 'PASS', name + ' AP readiness',
+                            'not serving: %s; check its hostapd output '
+                            '(channel, mode, driver)' % ', '.join(bad)
+                            if bad else 'every SSID on air (%s)'
+                            % ', '.join(names))
+            except Exception as exc:
+                self.report('UNKNOWN', name + ' AP readiness', str(exc))
+        unassociated = set()
         disconnected = set()
         links = self.data.get('links', [])
         alternate_paths = set().union(*runtime_pairs)
@@ -1545,6 +1615,8 @@ class Validator:
                     outputs = [self.command(['iw', 'dev', intf.name, 'link'], nodes[name])
                                for intf in intfs]
                     bssids = {mac for output in outputs if (mac := connected_bssid(output))}
+                    if not bssids:
+                        unassociated.add(name)
                     peers = {ap_by_bssid[mac] for mac in bssids if mac in ap_by_bssid}
                     expected = {l['node2'] for l in links if l.get('type') == 'wifi' and l['node1'] == name}
                     if (expected and name not in alternate_paths and outputs
@@ -1568,6 +1640,65 @@ class Validator:
         self.report('UNKNOWN' if incomplete_graph else 'FAIL' if len(groups) > 1 else 'PASS', 'components',
                     '%s; disconnected groups require explicitly defined links or routing' % groups if len(groups) > 1 else str(groups))
         endpoints = [e['name'] for g in ('stations', 'cars', 'hosts') for e in self.data.get(g, [])]
+
+        # gateway, apart from association and IPv4: a station can be
+        # associated with an address and still get no answer from it
+        def gateway(name):
+            check = name + ' gateway'
+            if name not in nodes or name not in addresses:
+                return ('UNKNOWN', check, 'skipped: no IPv4 address')
+            if name in unassociated:
+                return ('UNKNOWN', check, 'skipped: not associated')
+            try:
+                routes = json.loads(self.command(
+                    ['ip', '-4', '-j', 'route', 'show', 'default'],
+                    nodes[name]) or '[]')
+                gw = next((r['gateway'] for r in routes
+                           if r.get('gateway')), None)
+                if not gw:
+                    return ('FAIL' if name in dhcp else 'SKIP', check,
+                            'no default route%s: only its own subnet is '
+                            'reachable' % (' (the DHCP lease gave no router)'
+                                           if name in dhcp else ''))
+                try:
+                    self.command(['ping', '-n', '-c', '2', '-i', '0.3',
+                                  '-W', '1', gw], nodes[name])
+                    return ('PASS', check, '%s replied' % gw)
+                except RuntimeError:
+                    try:
+                        neigh = json.loads(self.command(
+                            ['ip', '-j', 'neigh', 'show', gw], nodes[name])
+                            or '[]')
+                        arp = ','.join(v for n in neigh
+                                       for v in n.get('state', [])) or 'none'
+                    except Exception:
+                        arp = 'unknown'
+                    if arp in ('REACHABLE', 'STALE', 'DELAY', 'PROBE',
+                               'PERMANENT'):
+                        hint = ('layer 2 works (ARP answered): the gateway '
+                                'drops ICMP; check its firewall')
+                    else:
+                        hint = ('no ARP answer: check the SSID VLAN, the '
+                                'switch trunks and the router interface')
+                    return ('FAIL', check, '%s did not reply (ARP %s); %s'
+                            % (gw, arp, hint))
+            except Exception as exc:
+                return ('UNKNOWN', check, str(exc))
+        if endpoints:
+            with ThreadPoolExecutor(max_workers=min(
+                    PING_WORKERS, len(endpoints))) as pool:
+                for result in pool.map(gateway, endpoints):
+                    self.report(*result)
+
+        def target_address(dst, src):
+            """dst's address on src's subnet when it has one (a router's
+            gateway for that VLAN: what one pings by hand; its WAN address
+            is often closed to ICMP), else its probe address."""
+            for mine in all_addresses.get(src, ()):
+                for theirs in all_addresses.get(dst, ()):
+                    if theirs.ip in mine.network:
+                        return str(theirs.ip)
+            return addresses[dst]
         pairs = []
         for a, b in itertools.permutations(endpoints, 2):
             offline = disconnected.intersection((a, b))
@@ -1581,8 +1712,12 @@ class Validator:
             try:
                 if a not in nodes or b not in addresses:
                     raise ValueError('missing source node or destination IPv4 address')
-                out = self.command(['ping', '-n', '-c', '1', '-W', '1', '-w', '1', addresses[b]], nodes[a])
-                return ('PASS' if '1 received' in out or '1 packets received' in out else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
+                # two packets, any reply passes: one frame lost on the
+                # simulated air no longer fails a pair
+                out = self.command(['ping', '-n', '-c', '2', '-i', '0.2', '-W', '1',
+                                    target_address(b, a)], nodes[a])
+                m = re.search(r'(\d+) (?:packets )?received', out)
+                return ('PASS' if m and int(m.group(1)) > 0 else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
             except RuntimeError as exc:
                 return ('FAIL', a + ' -> ' + b, 'ping failed; check association, IP/subnet, cables and forwarding: ' + str(exc))
             except Exception as exc:
@@ -2662,14 +2797,20 @@ class NetOps(object):
         with open(conf, 'w') as fh:
             fh.write('\n'.join(keep) + '\n')
         base = os.path.basename(conf)
-        for pid, (_, argv) in self._processes().items():
-            if argv and os.path.basename(argv[0]) == 'hostapd' and \
-                    any(os.path.basename(a) == base for a in argv[1:]):
-                self._kill(pid)
-        for _ in range(20):                       # its socket goes away
-            if not os.path.exists('/var/run/hostapd/%s' % intf.name):
+        pids = [pid for pid, (_, argv) in self._processes().items()
+                if argv and os.path.basename(argv[0]) == 'hostapd' and
+                any(os.path.basename(a) == base for a in argv[1:])]
+        for pid in pids:
+            self._kill(pid)
+        # wait for the old hostapd to exit: it removes the extra SSID
+        # interfaces as it goes, and a new one started earlier fails on them
+        for _ in range(25):
+            if not os.path.exists('/var/run/hostapd/%s' % intf.name) and \
+                    not any(os.path.exists('/proc/%d' % p) for p in pids):
                 break
             self._sleep(0.2)
+        for name in extra_bss_intfs(intf.name):   # left behind: remove it
+            self._run(['iw', 'dev', name, 'del'])
         flags = str((getattr(ap, 'params', None) or {})
                     .get('hostapd_flags', '') or '').split()
         out, err, code = self._pexec(ap, ['hostapd', '-B', conf] + flags,
@@ -2678,8 +2819,22 @@ class NetOps(object):
             print('*** simapi: hostapd restart on %s failed: %s'
                   % (ap.name, (err or out).strip()))
             return False
-        return self._wait_freq(ap, intf,
-                               int(round(freq_ghz(channel) * 1000)), 8.0)
+        ok = self._wait_freq(ap, intf,
+                             int(round(freq_ghz(channel) * 1000)), 8.0)
+        if ok:                                    # every SSID back on air?
+            ssids = next((((e.get('x') or {}).get('ssids') or [])
+                          for e in (self.data or {}).get('accessPoints') or []
+                          if e.get('name') == ap.name), [])
+            names = bss_names(intf.name, ssids) if ssids else [intf.name]
+            text, _, c = self._pexec(ap, ['hostapd_cli', '-i', intf.name,
+                                          'status'])
+            bad = ['%s %s' % (n, v or 'not running') for n, v in
+                   hostapd_bss_states(text if c == 0 else '',
+                                      names).items() if v != 'ENABLED']
+            if bad:
+                print('*** simapi: hostapd on %s restarted but these SSIDs '
+                      'are not serving: %s' % (ap.name, ', '.join(bad)))
+        return ok
 
 
 def _text(b):
@@ -4493,6 +4648,81 @@ def hostapd_conf(base_lines, intf, ssids, sec_of, base_mac=None):
     return out
 
 
+HOSTAPD_READY_S = 10       # seconds an AP's SSIDs may take to come on air
+
+
+def hostapd_bss_states(status_text, names):
+    """{interface: hostapd state} of an AP's SSID interfaces, from
+    `hostapd_cli -i <first interface> status`. Only the first SSID has a
+    control socket, but hostapd lists every BSS it set up as bss[i]=name.
+    '' = hostapd does not run that SSID."""
+    state, up = '', set()
+    for line in (status_text or '').splitlines():
+        k, _, v = line.partition('=')
+        k = k.strip()
+        if k == 'state':
+            state = v.strip()
+        elif re.match(r'^bss\[\d+\]$', k):
+            up.add(v.strip())
+    return dict((n, state if (n in up or (i == 0 and state)) else '')
+                for i, n in enumerate(names))
+
+
+def iw_type(info_text):
+    """The interface type in `iw dev <intf> info` output ('' if absent)."""
+    m = re.search(r'^\s*type\s+(.+?)\s*$', info_text or '', re.M)
+    return m.group(1) if m else ''
+
+
+def extra_bss_intfs(intf):
+    """The 2nd, 3rd... SSID interfaces of an AP radio that exist now
+    (<intf>-1, <intf>-2...)."""
+    pat = re.compile(r'^%s-\d+$' % re.escape(intf))
+    try:
+        return sorted(n for n in os.listdir('/sys/class/net')
+                      if pat.match(n))
+    except OSError:
+        return []
+
+
+# NetworkManager takes the SSID interfaces hostapd creates for an AP's 2nd,
+# 3rd... SSID and switches them to station mode: only the first SSID is then
+# heard. It leaves an interface alone when udev tags it NM_UNMANAGED=1,
+# whatever its own config says. A rule in /run (gone at reboot) is written
+# for the simulation and removed when it stops: no manual setup needed.
+NM_UDEV_RULE = '/run/udev/rules.d/99-wim-hwsim-nm-unmanaged.rules'
+NM_UDEV_TEXT = ('# written by wifi-intelligent-mininet for one simulation\n'
+                'ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="*-wlan*", '
+                'ENV{NM_UNMANAGED}="1"\n'
+                'ACTION=="add|change", SUBSYSTEM=="net", '
+                'ENV{ID_NET_DRIVER}=="mac80211_hwsim", ENV{NM_UNMANAGED}="1"\n')
+
+
+def nm_unmanage_hwsim(run):
+    """Install NM_UDEV_RULE when NetworkManager runs; returns the function
+    that removes it, or None (no NetworkManager, no udev, not root)."""
+    if not shutil.which('nmcli') or not shutil.which('udevadm'):
+        return None
+    if run(['nmcli', '-t', '-f', 'RUNNING', 'general'])[0].strip() != \
+            'running':
+        return None
+    try:
+        os.makedirs(os.path.dirname(NM_UDEV_RULE), exist_ok=True)
+        with open(NM_UDEV_RULE, 'w') as fh:
+            fh.write(NM_UDEV_TEXT)
+    except OSError:
+        return None
+    run(['udevadm', 'control', '--reload-rules'])
+
+    def undo():
+        try:
+            os.remove(NM_UDEV_RULE)
+        except OSError:
+            pass
+        run(['udevadm', 'control', '--reload-rules'])
+    return undo
+
+
 def bss_names(intf, ssids):
     return [intf if i == 0 else '%s-%d' % (intf, i) for i in range(len(ssids))]
 
@@ -5226,6 +5456,14 @@ class NetConfig(object):
                 print('*** config: could not stop %s (pid %s): %s' % (
                     ' '.join(map(str, getattr(p, 'args', [])[-3:])),
                     getattr(p, 'pid', '?'), e), flush=True)
+        # the stations' wpa_supplicant run as daemons (-B): not in procs
+        try:
+            for pid, (_, argv) in self.rt._processes().items():
+                if argv and os.path.basename(argv[0]) == 'wpa_supplicant' \
+                        and any(str(a).startswith(self.work) for a in argv):
+                    self.rt._kill(pid)
+        except Exception:
+            pass
         for fn in reversed(self.cleanups):
             try:
                 fn()
@@ -5260,6 +5498,19 @@ class NetConfig(object):
 
     def apply_security(self):
         vlans = vlan_by_name(self.nd)
+        self.failed_aps = {}              # ap name -> {SSID interface: state}
+        # before hostapd creates the extra SSID interfaces
+        if any((e.get('x') or {}).get('ssids')
+               for e in self.entries('accessPoints')):
+            try:
+                undo = nm_unmanage_hwsim(self.rt._run)
+            except Exception as e:
+                undo = None
+                self.problem('NetworkManager udev rule: %s' % e)
+            if undo is not None:
+                self.cleanups.append(undo)
+                self.say('NetworkManager told to leave the simulated radios '
+                         'alone (until the simulation stops)')
         for e in self.entries('accessPoints'):
             ssids = [dict(s) for s in ((e.get('x') or {}).get('ssids') or [])]
             ap = self.node(e['name'])
@@ -5295,9 +5546,22 @@ class NetConfig(object):
             mac = getattr(intf, 'mac', None)
             lines = hostapd_conf(base, intf.name, ssids, sec_of, mac)
             self.write(conf, '\n'.join(lines) + '\n')
-            self.hostapd[e['name']] = (conf, ssids, intf.name)
-            self._restart_hostapd(ap, conf, intf.name,
-                                  bss_names(intf.name, ssids)[1:])
+            names = bss_names(intf.name, ssids)
+            started = self._restart_hostapd(ap, conf, intf.name, names[1:])
+            # hostapd -B can exit 0 and fail a moment later: only an AP
+            # whose every SSID is on air is offered to stations
+            states = self._wait_bss(ap, names) if started else {}
+            if started and states and all(v == 'ENABLED'
+                                          for v in states.values()):
+                self.hostapd[e['name']] = (conf, ssids, intf.name)
+            else:
+                self.failed_aps[e['name']] = states
+                self.problem('%s: hostapd is not serving its SSIDs (%s); '
+                             'stations will not be offered this AP' % (
+                                 e['name'], ', '.join(
+                                     '%s %s' % (n, v or 'not running')
+                                     for n, v in states.items())
+                                 or 'hostapd did not start'))
             intf.ssid = ssids[0]['ssid']
             for name, rec in zip(bss_names(intf.name, ssids), ssids):
                 v = vlans.get(rec.get('vlan'))
@@ -5307,9 +5571,36 @@ class NetConfig(object):
                 if v:
                     self.run(None, ovs_port_cmd(name, {'mode': 'access',
                                                        'vlan': v['id']}))
-            self.say('%s: %s' % (e['name'], ', '.join(
+            self.say('%s: %s%s' % (e['name'], ', '.join(
                 '%s (%s)' % (s['ssid'], s.get('security', 'open'))
-                for s in ssids)))
+                for s in ssids), '' if e['name'] in self.hostapd
+                else '  -- NOT SERVING'))
+
+    def _bss_states(self, ap, names):
+        """{SSID interface: hostapd state}; a BSS hostapd still lists but
+        that something switched out of AP mode counts as not serving."""
+        text, _, code = self.rt._pexec(
+            ap, ['hostapd_cli', '-i', names[0], 'status'], timeout=3)
+        states = hostapd_bss_states(text if code == 0 else '', names)
+        for name, st in states.items():
+            if st == 'ENABLED':
+                info, _, c = self.rt._pexec(ap, ['iw', 'dev', name, 'info'],
+                                            timeout=3)
+                t = iw_type(info) if c == 0 else ''
+                if t and t != 'AP':
+                    states[name] = 'type %s' % t
+        return states
+
+    def _wait_bss(self, ap, names, timeout=HOSTAPD_READY_S):
+        """Until every SSID of the AP is ENABLED (hostapd passes through
+        COUNTRY_UPDATE, HT_SCAN...) or timeout; the last states."""
+        end = time.monotonic() + timeout
+        while True:
+            states = self._bss_states(ap, names)
+            if all(v == 'ENABLED' for v in states.values()) or \
+                    time.monotonic() >= end:
+                return states
+            self.rt._sleep(0.3)
 
     def _hostapd_pids(self, conf, intf=None):
         """hostapd processes on this file, and (intf given) leftovers of
@@ -5340,7 +5631,13 @@ class NetConfig(object):
         for name in extra:                   # left behind: remove it
             if os.path.exists('/sys/class/net/%s' % name):
                 self.rt._run(['iw', 'dev', name, 'del'])
-        self.run(ap, ['hostapd', '-B', conf], timeout=20)
+        out, err, code = self.rt._pexec(ap, ['hostapd', '-B', conf],
+                                        timeout=20)
+        if code not in (0, None):
+            self.problem('hostapd on %s: %s' % (
+                ap.name, (err or out).strip()[-300:]))
+            return False
+        return True
 
     def start_radius(self, auth):
         if self.radius_secret:
@@ -13123,6 +13420,8 @@ class _Window(object):
         for seq in ('<Control-k>', '<Control-K>', '<Control-space>'):
             root.bind(seq, lambda e: (self.open_palette(), 'break')[1])
         root.bind('<F1>', lambda e: self.show_controls())
+        root.bind('<F2>', lambda e: self.copy_api())
+        root.bind('<F3>', lambda e: self.copy_iwifi())
         root.bind('<Shift-F10>', lambda e: self.menu_for_selection())
         self.on_toggle()
         root.after(50, self.tick)
@@ -14144,6 +14443,16 @@ class _Window(object):
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.notice = ('API id and key copied (as Python)', time.time() + 4)
+
+    def copy_iwifi(self):
+        """The command that starts Intelligent Wi-Fi on this simulation
+        (--id= / --key= form: a key may start with '-')."""
+        api = self.data.get('api') or {}
+        text = ('python3 src/wifi/intelligent_wifi.py --id=%s --key=%s'
+                % (api.get('id'), api.get('key')))
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.notice = ('Intelligent Wi-Fi command copied', time.time() + 4)
 
     def show_controls(self):
         show_help(self.root, 'Controls & shortcuts', NAV_HELP + VIEWER_HELP)
@@ -15649,7 +15958,9 @@ VIEWER_HELP = [
         ('D / C', 'devices list / CLI terminal'),
         ('S / A / W / P / K', 'sphere / animation / walls / pictures / '
                               'packets on or off'),
-        ('Ctrl+F1', 'collapse / expand the ribbon')]),
+        ('Ctrl+F1', 'collapse / expand the ribbon'),
+        ('F2', 'copy the API id and key'),
+        ('F3', 'copy the Intelligent Wi-Fi command')]),
 ]
 
 
