@@ -38,3 +38,6 @@ src/top/addons/*
 # Mininet-WiFi runtime station (wpa_supplicant) configurations: may hold credentials
 *.staconf
 src/ai/models/throughput.json
+
+# Report and documents: kept locally, not in git
+/docs/
