@@ -177,6 +177,58 @@ sur un signal faible ne l'est pas.
 ajusté (la taille d'un point croît avec le nombre de secondes mesurées)}\label{fig-perte}
 \end{figure}
 
+\subsection{Pourquoi une régression logistique plutôt qu'une forêt}\label{sec-ia-choix}
+
+La première version utilisait des forêts aléatoires ; il était naturel de
+se demander si une forêt ferait mieux ici. Les deux modèles ont été
+comparés sur les mêmes données, en validation croisée par exécution : chaque
+exécution est prédite par un modèle ajusté sur toutes les autres.
+
+\begin{table}[htbp]\centering\small
+\caption{Probabilité de perte prédite par les deux modèles (\%)}\label{tab-choix-modele}
+\begin{tabular}{@{}rcc@{}}
+\toprule
+\tete{Signal (dBm)} & \tete{Régression logistique} & \tete{Forêt aléatoire}\\
+\midrule
+\csname @@input\endcsname data/model_rows.tex
+\bottomrule
+\end{tabular}
+
+\smallskip\footnotesize Forêt : 100 arbres, profondeur 6, 20 échantillons
+par feuille.
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Ajustement} : la forêt prédit un peu mieux les exécutions
+        mises de côté (erreur plus faible d'environ \SI{\cmpGain}{\percent},
+        sur \cmpForestBetter{} exécutions sur \cmpRuns{}). Elle capte une
+        petite perte de fond présente même à fort signal.
+  \item \textbf{Forme} : la courbe de la forêt n'est pas monotone
+        (\cref{tab-choix-modele}) : elle prédit plus de pertes à
+        \SI{-75}{dBm} qu'à \SI{-76}{dBm}, et plus à \SI{-78}{} qu'à
+        \SI{-80}{dBm}. Ces creux viennent du bruit des mesures, non de la
+        physique. Pour une station à \SI{-75}{dBm} pouvant rejoindre un AP
+        à \SI{-76}{dBm}, la forêt conseillerait de passer sur l'AP le plus
+        faible ; la régression conseille de rester.
+  \item \textbf{Extrapolation} : peu de mesures existent sous
+        \SI{-82}{dBm} (\cmpBelow{} secondes, aucune sous
+        \SI{\cmpMinDbm}{dBm}). La forêt y reste constante ; la courbe
+        logistique continue de monter.
+  \item \textbf{Ce qui compte pour la décision} : l'IA compare des AP entre
+        eux. La perte de fond est la même partout et s'annule dans la
+        comparaison ; seule compte la \emph{différence} entre deux signaux,
+        que seule la courbe monotone ordonne correctement.
+\end{itemize}
+
+Avec une seule variable et une relation physique connue (plus le signal
+est faible, plus on perd), la régression logistique est le choix adapté :
+deux paramètres, interprétables ($e^{|b|} \approx 1{,}26$ : chaque dB perdu
+multiplie par environ 1,26 la cote de perdre un ping), et une forme
+correcte par construction. Une forêt, éventuellement contrainte à être
+monotone, deviendrait pertinente avec plusieurs variables en interaction
+(charge des AP, interférences, type de trafic), qui ne sont pas mesurées
+ici (\cref{sec-ia-charge}).
+
 \subsection{La décision en ligne}\label{sec-ia-decision}
 
 À chaque cycle, pour chaque station connectée :
