@@ -1,0 +1,23 @@
+\begin{tikzpicture}[font=\footnotesize, >={Stealth[length=2.2mm]},
+  bloc/.style={draw=#1, fill=#1!12, rounded corners=3pt, align=center, text width=3.4cm, minimum height=1.3cm, thick},
+  fl/.style={->, thick, gris}, lab/.style={font=\scriptsize, text=gris, fill=white, inner sep=1pt}]
+\node[bloc=gris] (ed) at (0,0) {\textbf{Éditeur}\\plan, murs, AP, SSID,\\VLAN, pare-feu, trajets};
+\node[bloc=serie2] (js) at (5,0) {\textbf{Topologie JSON}\\normalisée};
+\node[bloc=serie2] (sc) at (10,0) {\textbf{Script Python}\\autonome};
+\node[bloc=bleu] (bn) at (0,-2.7) {\textbf{Construction}\\\code{build\_network}\\(API Mininet-WiFi)};
+\node[bloc=gris] (mn) at (5,-2.7) {\textbf{Réseau émulé}\\Mininet-WiFi, radios,\\commutateurs};
+\node[bloc=orange] (nc) at (10,-2.7) {\textbf{Configuration}\\\code{NetConfig} : hostapd,\\RADIUS, DHCP, VLAN,\\pare-feu};
+\node[bloc=orange] (va) at (0,-5.6) {\textbf{Vérification}\\\code{Validator} : AP,\\associations, adresses,\\pings};
+\node[bloc=gris] (vw) at (5,-5.6) {\textbf{Viewer 3D}\\mesures en direct};
+\node[bloc=serie4] (api) at (10,-5.6) {\textbf{Interface de pilotage}\\+ modules\\(Intelligent Wi-Fi)};
+\draw[fl] (ed) -- node[lab, above]{enregistre} (js);
+\draw[fl] (js) -- node[lab, above]{exporte} (sc);
+\draw[fl] (js.south) -- ++(0,-0.45) -| node[lab, pos=0.25, above]{chargée par \code{main.py}} (bn.north);
+\draw[fl] (bn) -- (mn);
+\draw[fl] (mn) -- node[lab, above]{puis} (nc);
+\draw[thick, gris] (nc.south) -- ++(0,-0.45) coordinate (bus);
+\draw[thick, gris] (bus) -- (bus -| va.north);
+\draw[fl] (bus -| va.north) -- (va.north);
+\draw[fl] (bus -| vw.north) -- (vw.north);
+\draw[fl] (bus) -- (api.north);
+\end{tikzpicture}

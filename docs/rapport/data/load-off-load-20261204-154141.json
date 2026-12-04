@@ -1,0 +1,58 @@
+{
+ "about": "background UDP load during a moving test: 4M per flow to hwan, 4 flows at once",
+ "seconds": 150,
+ "flows": {
+  "sta4": {
+   "port": 5202,
+   "raw": [
+    "[  7]   0.00-150.00 sec  71.5 MBytes  4.00 Mbits/sec  1.264 ms  0/51796 (0%)  receiver",
+    "",
+    "iperf Done."
+   ],
+   "mbps": 4.0,
+   "jitter_ms": 1.264,
+   "lost": 0,
+   "sent": 51796,
+   "loss_pct": 0.0
+  },
+  "sta8": {
+   "port": 5203,
+   "raw": [
+    "[  7]   0.00-150.01 sec  71.5 MBytes  4.00 Mbits/sec  1.384 ms  0/51796 (0%)  receiver",
+    "",
+    "iperf Done."
+   ],
+   "mbps": 4.0,
+   "jitter_ms": 1.384,
+   "lost": 0,
+   "sent": 51796,
+   "loss_pct": 0.0
+  },
+  "sta6": {
+   "port": 5204,
+   "raw": [
+    "[  7]   0.00-150.01 sec  71.5 MBytes  4.00 Mbits/sec  0.832 ms  0/51796 (0%)  receiver",
+    "",
+    "iperf Done."
+   ],
+   "mbps": 4.0,
+   "jitter_ms": 0.832,
+   "lost": 0,
+   "sent": 51796,
+   "loss_pct": 0.0
+  },
+  "sta5": {
+   "port": 5205,
+   "raw": [
+    "[  7]   0.00-150.02 sec  71.5 MBytes  4.00 Mbits/sec  0.378 ms  0/51796 (0%)  receiver",
+    "",
+    "iperf Done."
+   ],
+   "mbps": 4.0,
+   "jitter_ms": 0.378,
+   "lost": 0,
+   "sent": 51796,
+   "loss_pct": 0.0
+  }
+ }
+}
