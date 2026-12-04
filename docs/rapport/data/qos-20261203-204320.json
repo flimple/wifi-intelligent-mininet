@@ -1,0 +1,4207 @@
+{
+ "measures": [
+  {
+   "call_s": 0.065,
+   "device": "ap1",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta1"
+    ]
+   },
+   "wall_time": 1796330110.7593403
+  },
+  {
+   "call_s": 0.065,
+   "device": "ap1",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "5",
+    "channel": 36,
+    "freq_mhz": 5180
+   },
+   "wall_time": 1796330110.7790549
+  },
+  {
+   "call_s": 0.065,
+   "device": "ap1",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.11
+   },
+   "wall_time": 1796330110.8041346
+  },
+  {
+   "call_s": 0.065,
+   "device": "ap1",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330110.819929
+  },
+  {
+   "call_s": 0.058,
+   "device": "ap2",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta2",
+     "sta4"
+    ]
+   },
+   "wall_time": 1796330110.8241413
+  },
+  {
+   "call_s": 0.058,
+   "device": "ap2",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 6,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330110.8382707
+  },
+  {
+   "call_s": 0.058,
+   "device": "ap2",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330110.8512988
+  },
+  {
+   "call_s": 0.058,
+   "device": "ap2",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330110.878934
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap3",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta2"
+    ]
+   },
+   "wall_time": 1796330110.8814092
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap3",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 11,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330110.895954
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap3",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330110.9079375
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap3",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330110.9241252
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap4",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta1",
+     "sta10"
+    ]
+   },
+   "wall_time": 1796330110.9262304
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap4",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 1,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330110.9356444
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap4",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330110.9463422
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap4",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330110.9601178
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta5"
+    ]
+   },
+   "wall_time": 1796330110.9623146
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 6,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330110.973603
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330110.9853208
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330111.003444
+  },
+  {
+   "call_s": 0.09,
+   "device": "ap6",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta1",
+     "sta6"
+    ]
+   },
+   "wall_time": 1796330111.0074677
+  },
+  {
+   "call_s": 0.09,
+   "device": "ap6",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "5",
+    "channel": 44,
+    "freq_mhz": 5220
+   },
+   "wall_time": 1796330111.0224426
+  },
+  {
+   "call_s": 0.09,
+   "device": "ap6",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330111.034016
+  },
+  {
+   "call_s": 0.09,
+   "device": "ap6",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330111.0675642
+  },
+  {
+   "call_s": 0.119,
+   "device": "ap7",
+   "kind": "clients",
+   "round": 1,
+   "time": null,
+   "values": {
+    "count": 0,
+    "stations": []
+   },
+   "wall_time": 1796330111.1342258
+  },
+  {
+   "call_s": 0.119,
+   "device": "ap7",
+   "kind": "channel",
+   "round": 1,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 11,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330111.1552594
+  },
+  {
+   "call_s": 0.119,
+   "device": "ap7",
+   "kind": "airtime",
+   "round": 1,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330111.1871452
+  },
+  {
+   "call_s": 0.119,
+   "device": "ap7",
+   "kind": "noise",
+   "round": 1,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330111.2082138
+  },
+  {
+   "call_s": 0.097,
+   "device": "sta1",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:10:01",
+    "since": 1796330110.3,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330111.216795
+  },
+  {
+   "call_s": 0.097,
+   "device": "sta1",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:10:01",
+    "dbm": -79.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330111.299196
+  },
+  {
+   "call_s": 0.097,
+   "device": "sta1",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": null,
+    "tx_mbps": 6.0
+   },
+   "wall_time": 1796330111.3002272
+  },
+  {
+   "call_s": 0.097,
+   "device": "sta1",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330111.3002813
+  },
+  {
+   "call_s": 3.89,
+   "device": "sta1",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 5.975,
+    "max_ms": 66.129,
+    "min_ms": 1.91,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330111.3233051
+  },
+  {
+   "call_s": 3.89,
+   "device": "sta1",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330115.2002063
+  },
+  {
+   "call_s": 6.261,
+   "device": "sta1",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.040969,
+    "target": "192.0.2.2",
+    "tcp_mbps": 15.393
+   },
+   "wall_time": 1796330115.7470782
+  },
+  {
+   "call_s": 5.833,
+   "device": "sta1",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.781285628282956,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330121.7237396
+  },
+  {
+   "call_s": 0.305,
+   "device": "sta2",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "since": 1796330110.6,
+    "ssid": "Corp-Guest"
+   },
+   "wall_time": 1796330127.5581627
+  },
+  {
+   "call_s": 0.305,
+   "device": "sta2",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "dbm": -57.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330127.5985174
+  },
+  {
+   "call_s": 0.305,
+   "device": "sta2",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": null,
+    "tx_mbps": 24.0
+   },
+   "wall_time": 1796330127.5988152
+  },
+  {
+   "call_s": 0.305,
+   "device": "sta2",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330127.5988688
+  },
+  {
+   "call_s": 3.831,
+   "device": "sta2",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 6.791,
+    "max_ms": 25.625,
+    "min_ms": 1.844,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330127.6046937
+  },
+  {
+   "call_s": 3.831,
+   "device": "sta2",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330131.430606
+  },
+  {
+   "call_s": 5.836,
+   "device": "sta2",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.02056,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.588
+   },
+   "wall_time": 1796330131.63474
+  },
+  {
+   "call_s": 5.825,
+   "device": "sta2",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.9136804019098003,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330137.537803
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta3",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "since": 1796327871.3,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330143.2890048
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta3",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "dbm": -81.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330143.3082411
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta3",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330143.3086267
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta3",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 2
+   },
+   "wall_time": 1796330143.3086672
+  },
+  {
+   "call_s": 3.842,
+   "device": "sta3",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 3.298,
+    "max_ms": 10.617,
+    "min_ms": 1.806,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330143.3129892
+  },
+  {
+   "call_s": 3.842,
+   "device": "sta3",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330147.1505432
+  },
+  {
+   "call_s": 5.877,
+   "device": "sta3",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.036532,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.529
+   },
+   "wall_time": 1796330147.3660657
+  },
+  {
+   "call_s": 5.745,
+   "device": "sta3",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.5030058257291543,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330153.2341568
+  },
+  {
+   "call_s": 0.479,
+   "device": "sta4",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "since": 1796327772.2,
+    "ssid": "Corp-Guest"
+   },
+   "wall_time": 1796330159.209801
+  },
+  {
+   "call_s": 0.479,
+   "device": "sta4",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "dbm": -69.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330159.2429752
+  },
+  {
+   "call_s": 0.479,
+   "device": "sta4",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330159.2433655
+  },
+  {
+   "call_s": 0.479,
+   "device": "sta4",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330159.24345
+  },
+  {
+   "call_s": 3.858,
+   "device": "sta4",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 6.575,
+    "max_ms": 22.281,
+    "min_ms": 1.89,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330159.25895
+  },
+  {
+   "call_s": 3.858,
+   "device": "sta4",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330163.1060007
+  },
+  {
+   "call_s": 5.822,
+   "device": "sta4",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.024555,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.365
+   },
+   "wall_time": 1796330163.3405404
+  },
+  {
+   "call_s": 5.848,
+   "device": "sta4",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.7383107283543827,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330169.1990254
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta5",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap5",
+    "bssid": "02:00:00:00:0e:00",
+    "since": 1796327772.1,
+    "ssid": "Corp-Admin"
+   },
+   "wall_time": 1796330175.085236
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta5",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap5",
+    "bssid": "02:00:00:00:0e:00",
+    "dbm": -51.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330175.140913
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta5",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 54.0
+   },
+   "wall_time": 1796330175.141293
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta5",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330175.141367
+  },
+  {
+   "call_s": 3.841,
+   "device": "sta5",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 5.407,
+    "max_ms": 38.465,
+    "min_ms": 1.856,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330175.1730113
+  },
+  {
+   "call_s": 3.841,
+   "device": "sta5",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330179.0059388
+  },
+  {
+   "call_s": 5.87,
+   "device": "sta5",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.02351,
+    "target": "192.0.2.2",
+    "tcp_mbps": 16.49
+   },
+   "wall_time": 1796330179.2478917
+  },
+  {
+   "call_s": 5.83,
+   "device": "sta5",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.7097615458089074,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330185.145056
+  },
+  {
+   "call_s": 0.32,
+   "device": "sta6",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap6",
+    "bssid": "02:00:00:00:0f:00",
+    "since": 1796327772.0,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330190.9839525
+  },
+  {
+   "call_s": 0.32,
+   "device": "sta6",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap6",
+    "bssid": "02:00:00:00:0f:00",
+    "dbm": -51.0,
+    "freq_mhz": 5220
+   },
+   "wall_time": 1796330191.0067701
+  },
+  {
+   "call_s": 0.32,
+   "device": "sta6",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 54.0
+   },
+   "wall_time": 1796330191.007111
+  },
+  {
+   "call_s": 0.32,
+   "device": "sta6",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330191.007164
+  },
+  {
+   "call_s": 3.889,
+   "device": "sta6",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 14.787,
+    "max_ms": 57.384,
+    "min_ms": 1.894,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330191.030458
+  },
+  {
+   "call_s": 3.889,
+   "device": "sta6",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330194.914553
+  },
+  {
+   "call_s": 5.879,
+   "device": "sta6",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.044048,
+    "target": "192.0.2.2",
+    "tcp_mbps": 19.541
+   },
+   "wall_time": 1796330195.1461496
+  },
+  {
+   "call_s": 5.895,
+   "device": "sta6",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.34416291726216774,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330201.1543798
+  },
+  {
+   "call_s": 1.146,
+   "device": "sta7",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0b:01",
+    "since": 1796327771.8,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330207.8162215
+  },
+  {
+   "call_s": 1.146,
+   "device": "sta7",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0b:01",
+    "dbm": -59.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330207.8350477
+  },
+  {
+   "call_s": 1.146,
+   "device": "sta7",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330207.835192
+  },
+  {
+   "call_s": 1.146,
+   "device": "sta7",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330207.8352382
+  },
+  {
+   "call_s": 3.827,
+   "device": "sta7",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 3.146,
+    "max_ms": 21.317,
+    "min_ms": 1.903,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330207.8370228
+  },
+  {
+   "call_s": 3.827,
+   "device": "sta7",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330211.6619866
+  },
+  {
+   "call_s": 5.816,
+   "device": "sta7",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.035726,
+    "target": "192.0.2.2",
+    "tcp_mbps": 14.159
+   },
+   "wall_time": 1796330211.86938
+  },
+  {
+   "call_s": 5.794,
+   "device": "sta7",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 1.1951609051935084,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330217.7169502
+  },
+  {
+   "call_s": 0.332,
+   "device": "sta8",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "since": 1796327772.6,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330223.5810719
+  },
+  {
+   "call_s": 0.332,
+   "device": "sta8",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "dbm": -51.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330223.6036313
+  },
+  {
+   "call_s": 0.332,
+   "device": "sta8",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330223.6038
+  },
+  {
+   "call_s": 0.332,
+   "device": "sta8",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330223.6038563
+  },
+  {
+   "call_s": 3.843,
+   "device": "sta8",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 6.218,
+    "max_ms": 23.737,
+    "min_ms": 1.874,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330223.6187363
+  },
+  {
+   "call_s": 3.843,
+   "device": "sta8",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330227.4459698
+  },
+  {
+   "call_s": 6.182,
+   "device": "sta8",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.023156,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.787
+   },
+   "wall_time": 1796330227.9733562
+  },
+  {
+   "call_s": 5.735,
+   "device": "sta8",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.8080046607994517,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330233.818468
+  },
+  {
+   "call_s": 0.309,
+   "device": "sta9",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "since": 1796327772.7,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330239.6505153
+  },
+  {
+   "call_s": 0.309,
+   "device": "sta9",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "dbm": -58.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330239.6726472
+  },
+  {
+   "call_s": 0.309,
+   "device": "sta9",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330239.6728885
+  },
+  {
+   "call_s": 0.309,
+   "device": "sta9",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330239.6729374
+  },
+  {
+   "call_s": 3.847,
+   "device": "sta9",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 3.29,
+    "max_ms": 17.699,
+    "min_ms": 1.783,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330239.6842082
+  },
+  {
+   "call_s": 3.847,
+   "device": "sta9",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330243.5190358
+  },
+  {
+   "call_s": 5.828,
+   "device": "sta9",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.024087,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.366
+   },
+   "wall_time": 1796330243.733132
+  },
+  {
+   "call_s": 5.542,
+   "device": "sta9",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.825036630668568,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330249.3579834
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta10",
+   "kind": "association",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "since": 1796327773.1,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330255.085212
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta10",
+   "kind": "rssi",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "dbm": -59.0,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330255.1073995
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta10",
+   "kind": "bitrate",
+   "round": 1,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330255.1076832
+  },
+  {
+   "call_s": 0.217,
+   "device": "sta10",
+   "kind": "retries",
+   "round": 1,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330255.1077166
+  },
+  {
+   "call_s": 3.855,
+   "device": "sta10",
+   "kind": "ping",
+   "round": 1,
+   "time": null,
+   "values": {
+    "avg_ms": 5.234,
+    "max_ms": 16.656,
+    "min_ms": 1.824,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330255.1199005
+  },
+  {
+   "call_s": 3.855,
+   "device": "sta10",
+   "kind": "packet_loss",
+   "round": 1,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330258.963537
+  },
+  {
+   "call_s": 5.825,
+   "device": "sta10",
+   "kind": "throughput",
+   "round": 1,
+   "time": null,
+   "values": {
+    "duration_s": 5.039883,
+    "target": "192.0.2.2",
+    "tcp_mbps": 19.349
+   },
+   "wall_time": 1796330259.1580234
+  },
+  {
+   "call_s": 5.762,
+   "device": "sta10",
+   "kind": "jitter",
+   "round": 1,
+   "time": null,
+   "values": {
+    "ms": 0.702218880841057,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330264.9983308
+  },
+  {
+   "call_s": 0.234,
+   "device": "ap1",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta1"
+    ]
+   },
+   "wall_time": 1796330270.7531164
+  },
+  {
+   "call_s": 0.234,
+   "device": "ap1",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "5",
+    "channel": 36,
+    "freq_mhz": 5180
+   },
+   "wall_time": 1796330270.7631617
+  },
+  {
+   "call_s": 0.234,
+   "device": "ap1",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.11
+   },
+   "wall_time": 1796330270.7718034
+  },
+  {
+   "call_s": 0.234,
+   "device": "ap1",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330270.7838705
+  },
+  {
+   "call_s": 0.043,
+   "device": "ap2",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta2",
+     "sta4"
+    ]
+   },
+   "wall_time": 1796330270.7938967
+  },
+  {
+   "call_s": 0.043,
+   "device": "ap2",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 6,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330270.8059323
+  },
+  {
+   "call_s": 0.043,
+   "device": "ap2",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330270.8159258
+  },
+  {
+   "call_s": 0.043,
+   "device": "ap2",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330270.827165
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap3",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta2"
+    ]
+   },
+   "wall_time": 1796330270.8295245
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap3",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 11,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330270.8417754
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap3",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330270.849561
+  },
+  {
+   "call_s": 0.036,
+   "device": "ap3",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330270.8624845
+  },
+  {
+   "call_s": 0.04,
+   "device": "ap4",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta1",
+     "sta10"
+    ]
+   },
+   "wall_time": 1796330270.8717518
+  },
+  {
+   "call_s": 0.04,
+   "device": "ap4",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 1,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330270.8813944
+  },
+  {
+   "call_s": 0.04,
+   "device": "ap4",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330270.8900123
+  },
+  {
+   "call_s": 0.04,
+   "device": "ap4",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330270.9026418
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta5"
+    ]
+   },
+   "wall_time": 1796330270.9137738
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 6,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330270.9222984
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330270.9332898
+  },
+  {
+   "call_s": 0.044,
+   "device": "ap5",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330270.946209
+  },
+  {
+   "call_s": 0.039,
+   "device": "ap6",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta1",
+     "sta6"
+    ]
+   },
+   "wall_time": 1796330270.960078
+  },
+  {
+   "call_s": 0.039,
+   "device": "ap6",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "5",
+    "channel": 44,
+    "freq_mhz": 5220
+   },
+   "wall_time": 1796330270.969353
+  },
+  {
+   "call_s": 0.039,
+   "device": "ap6",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330270.9768388
+  },
+  {
+   "call_s": 0.039,
+   "device": "ap6",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330270.9863987
+  },
+  {
+   "call_s": 0.063,
+   "device": "ap7",
+   "kind": "clients",
+   "round": 2,
+   "time": null,
+   "values": {
+    "count": 0,
+    "stations": []
+   },
+   "wall_time": 1796330270.9883394
+  },
+  {
+   "call_s": 0.063,
+   "device": "ap7",
+   "kind": "channel",
+   "round": 2,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 11,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330270.999056
+  },
+  {
+   "call_s": 0.063,
+   "device": "ap7",
+   "kind": "airtime",
+   "round": 2,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330271.0137608
+  },
+  {
+   "call_s": 0.063,
+   "device": "ap7",
+   "kind": "noise",
+   "round": 2,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330271.0486724
+  },
+  {
+   "call_s": 0.058,
+   "device": "sta1",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "since": 1796330207.1,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330271.0734022
+  },
+  {
+   "call_s": 0.058,
+   "device": "sta1",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "dbm": -87.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330271.1029599
+  },
+  {
+   "call_s": 0.058,
+   "device": "sta1",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": null,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330271.1032124
+  },
+  {
+   "call_s": 0.058,
+   "device": "sta1",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330271.1032557
+  },
+  {
+   "call_s": 3.858,
+   "device": "sta1",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 6.266,
+    "max_ms": 40.195,
+    "min_ms": 1.986,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330271.111941
+  },
+  {
+   "call_s": 3.858,
+   "device": "sta1",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330274.9653385
+  },
+  {
+   "call_s": 4.16,
+   "device": "sta1",
+   "error": "iperf3: unable to connect to server - server may have stopped running or use a different port, firewall issue, etc.: No route to host",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": null,
+   "wall_time": 1796330275.5167744
+  },
+  {
+   "call_s": 3.776,
+   "device": "sta1",
+   "error": "iperf3: unable to connect to server - server may have stopped running or use a different port, firewall issue, etc.: No route to host",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": null,
+   "wall_time": 1796330279.3219504
+  },
+  {
+   "call_s": 0.283,
+   "device": "sta2",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap3",
+    "bssid": "02:00:00:00:0c:00",
+    "since": 1796330159.2,
+    "ssid": "Corp-Guest"
+   },
+   "wall_time": 1796330283.1635203
+  },
+  {
+   "call_s": 0.283,
+   "device": "sta2",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap3",
+    "bssid": "02:00:00:00:0c:00",
+    "dbm": -78.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330283.184455
+  },
+  {
+   "call_s": 0.283,
+   "device": "sta2",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": null,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330283.1846988
+  },
+  {
+   "call_s": 0.283,
+   "device": "sta2",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330283.1847403
+  },
+  {
+   "call_s": 3.845,
+   "device": "sta2",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 3.638,
+    "max_ms": 12.69,
+    "min_ms": 1.824,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330283.189465
+  },
+  {
+   "call_s": 3.845,
+   "device": "sta2",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330287.0292993
+  },
+  {
+   "call_s": 5.806,
+   "device": "sta2",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.031172,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.966
+   },
+   "wall_time": 1796330287.21137
+  },
+  {
+   "call_s": 5.777,
+   "device": "sta2",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 0.8723181448705665,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330293.0709853
+  },
+  {
+   "call_s": 0.222,
+   "device": "sta3",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "since": 1796327870.8,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330298.8131142
+  },
+  {
+   "call_s": 0.222,
+   "device": "sta3",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "dbm": -81.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330298.8349023
+  },
+  {
+   "call_s": 0.222,
+   "device": "sta3",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330298.8350632
+  },
+  {
+   "call_s": 0.222,
+   "device": "sta3",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 13
+   },
+   "wall_time": 1796330298.8351376
+  },
+  {
+   "call_s": 3.845,
+   "device": "sta3",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 6.399,
+    "max_ms": 25.212,
+    "min_ms": 1.864,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330298.8486283
+  },
+  {
+   "call_s": 3.845,
+   "device": "sta3",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330302.6821003
+  },
+  {
+   "call_s": 5.828,
+   "device": "sta3",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.02306,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.788
+   },
+   "wall_time": 1796330302.8979108
+  },
+  {
+   "call_s": 5.993,
+   "device": "sta3",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 0.8192963767017984,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330308.9382508
+  },
+  {
+   "call_s": 0.422,
+   "device": "sta4",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "since": 1796327771.9,
+    "ssid": "Corp-Guest"
+   },
+   "wall_time": 1796330314.889684
+  },
+  {
+   "call_s": 0.422,
+   "device": "sta4",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "dbm": -69.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330314.924741
+  },
+  {
+   "call_s": 0.422,
+   "device": "sta4",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330314.9249983
+  },
+  {
+   "call_s": 0.422,
+   "device": "sta4",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330314.925079
+  },
+  {
+   "call_s": 3.849,
+   "device": "sta4",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 3.169,
+    "max_ms": 22.755,
+    "min_ms": 1.822,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330314.9421012
+  },
+  {
+   "call_s": 3.849,
+   "device": "sta4",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330318.7759554
+  },
+  {
+   "call_s": 6.003,
+   "device": "sta4",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.024404,
+    "target": "192.0.2.2",
+    "tcp_mbps": 16.696
+   },
+   "wall_time": 1796330319.1775467
+  },
+  {
+   "call_s": 5.782,
+   "device": "sta4",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 0.8155067893466285,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330325.005856
+  },
+  {
+   "call_s": 0.027,
+   "device": "sta5",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap5",
+    "bssid": "02:00:00:00:0e:00",
+    "since": 1796327772.6,
+    "ssid": "Corp-Admin"
+   },
+   "wall_time": 1796330330.5690591
+  },
+  {
+   "call_s": 0.027,
+   "device": "sta5",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap5",
+    "bssid": "02:00:00:00:0e:00",
+    "dbm": -51.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330330.5862367
+  },
+  {
+   "call_s": 0.027,
+   "device": "sta5",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330330.5865407
+  },
+  {
+   "call_s": 0.027,
+   "device": "sta5",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330330.5866394
+  },
+  {
+   "call_s": 4.158,
+   "device": "sta5",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 3.345,
+    "max_ms": 11.455,
+    "min_ms": 1.83,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330330.9041364
+  },
+  {
+   "call_s": 4.158,
+   "device": "sta5",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330334.745441
+  },
+  {
+   "call_s": 5.816,
+   "device": "sta5",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.037609,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.942
+   },
+   "wall_time": 1796330334.9462168
+  },
+  {
+   "call_s": 5.813,
+   "device": "sta5",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 0.86082038784139,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330340.8262339
+  },
+  {
+   "call_s": 0.437,
+   "device": "sta6",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap6",
+    "bssid": "02:00:00:00:0f:00",
+    "since": 1796327771.8,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330346.7887235
+  },
+  {
+   "call_s": 0.437,
+   "device": "sta6",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap6",
+    "bssid": "02:00:00:00:0f:00",
+    "dbm": -51.0,
+    "freq_mhz": 5220
+   },
+   "wall_time": 1796330346.8099658
+  },
+  {
+   "call_s": 0.437,
+   "device": "sta6",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 6.0
+   },
+   "wall_time": 1796330346.8102853
+  },
+  {
+   "call_s": 0.437,
+   "device": "sta6",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330346.8103495
+  },
+  {
+   "call_s": 3.84,
+   "device": "sta6",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 11.05,
+    "max_ms": 63.932,
+    "min_ms": 1.818,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330346.8265333
+  },
+  {
+   "call_s": 3.84,
+   "device": "sta6",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330350.652199
+  },
+  {
+   "call_s": 6.091,
+   "device": "sta6",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.03441,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.537
+   },
+   "wall_time": 1796330351.0892851
+  },
+  {
+   "call_s": 5.772,
+   "device": "sta6",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 1.2134271176520268,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330356.9627197
+  },
+  {
+   "call_s": 0.449,
+   "device": "sta7",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0b:01",
+    "since": 1796327772.0,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330362.9309087
+  },
+  {
+   "call_s": 0.449,
+   "device": "sta7",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0b:01",
+    "dbm": -59.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330362.9576204
+  },
+  {
+   "call_s": 0.449,
+   "device": "sta7",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330362.957917
+  },
+  {
+   "call_s": 0.449,
+   "device": "sta7",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330362.9579833
+  },
+  {
+   "call_s": 3.88,
+   "device": "sta7",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 6.162,
+    "max_ms": 39.328,
+    "min_ms": 1.857,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330362.9698327
+  },
+  {
+   "call_s": 3.88,
+   "device": "sta7",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330366.839155
+  },
+  {
+   "call_s": 6.857,
+   "device": "sta7",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.027479,
+    "target": "192.0.2.2",
+    "tcp_mbps": 14.808
+   },
+   "wall_time": 1796330367.5091796
+  },
+  {
+   "call_s": 5.761,
+   "device": "sta7",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 0.8317144113583217,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330373.9246883
+  },
+  {
+   "call_s": 0.247,
+   "device": "sta8",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "since": 1796327772.7,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330379.6771948
+  },
+  {
+   "call_s": 0.247,
+   "device": "sta8",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "dbm": -51.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330379.7070909
+  },
+  {
+   "call_s": 0.247,
+   "device": "sta8",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330379.707476
+  },
+  {
+   "call_s": 0.247,
+   "device": "sta8",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330379.707552
+  },
+  {
+   "call_s": 3.834,
+   "device": "sta8",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 7.438,
+    "max_ms": 29.589,
+    "min_ms": 1.858,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330379.714419
+  },
+  {
+   "call_s": 3.834,
+   "device": "sta8",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330383.5404665
+  },
+  {
+   "call_s": 5.932,
+   "device": "sta8",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.037508,
+    "target": "192.0.2.2",
+    "tcp_mbps": 15.82
+   },
+   "wall_time": 1796330383.8034163
+  },
+  {
+   "call_s": 5.756,
+   "device": "sta8",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 0.14889825719024066,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330389.6983957
+  },
+  {
+   "call_s": 0.28,
+   "device": "sta9",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "since": 1796327772.5,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330395.4821758
+  },
+  {
+   "call_s": 0.28,
+   "device": "sta9",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "dbm": -58.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330395.5104904
+  },
+  {
+   "call_s": 0.28,
+   "device": "sta9",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330395.5109136
+  },
+  {
+   "call_s": 0.28,
+   "device": "sta9",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330395.510969
+  },
+  {
+   "call_s": 3.865,
+   "device": "sta9",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 5.832,
+    "max_ms": 31.297,
+    "min_ms": 1.828,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330395.5208287
+  },
+  {
+   "call_s": 3.865,
+   "device": "sta9",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330399.3768146
+  },
+  {
+   "call_s": 5.918,
+   "device": "sta9",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.035348,
+    "target": "192.0.2.2",
+    "tcp_mbps": 17.076
+   },
+   "wall_time": 1796330399.6443067
+  },
+  {
+   "call_s": 5.787,
+   "device": "sta9",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 1.3116170733862411,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330405.5099726
+  },
+  {
+   "call_s": 0.316,
+   "device": "sta10",
+   "kind": "association",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "since": 1796327773.4,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330411.3779662
+  },
+  {
+   "call_s": 0.316,
+   "device": "sta10",
+   "kind": "rssi",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "dbm": -59.0,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330411.3977888
+  },
+  {
+   "call_s": 0.316,
+   "device": "sta10",
+   "kind": "bitrate",
+   "round": 2,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330411.3980136
+  },
+  {
+   "call_s": 0.316,
+   "device": "sta10",
+   "kind": "retries",
+   "round": 2,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330411.3980584
+  },
+  {
+   "call_s": 3.838,
+   "device": "sta10",
+   "kind": "ping",
+   "round": 2,
+   "time": null,
+   "values": {
+    "avg_ms": 2.95,
+    "max_ms": 16.396,
+    "min_ms": 1.825,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330411.408673
+  },
+  {
+   "call_s": 3.838,
+   "device": "sta10",
+   "kind": "packet_loss",
+   "round": 2,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330415.2357554
+  },
+  {
+   "call_s": 5.861,
+   "device": "sta10",
+   "kind": "throughput",
+   "round": 2,
+   "time": null,
+   "values": {
+    "duration_s": 5.033978,
+    "target": "192.0.2.2",
+    "tcp_mbps": 18.747
+   },
+   "wall_time": 1796330415.457832
+  },
+  {
+   "call_s": 5.745,
+   "device": "sta10",
+   "kind": "jitter",
+   "round": 2,
+   "time": null,
+   "values": {
+    "ms": 1.1864487224985583,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330421.303697
+  },
+  {
+   "call_s": 0.253,
+   "device": "ap1",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta1"
+    ]
+   },
+   "wall_time": 1796330427.0462644
+  },
+  {
+   "call_s": 0.253,
+   "device": "ap1",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "5",
+    "channel": 36,
+    "freq_mhz": 5180
+   },
+   "wall_time": 1796330427.06114
+  },
+  {
+   "call_s": 0.253,
+   "device": "ap1",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.11
+   },
+   "wall_time": 1796330427.0703921
+  },
+  {
+   "call_s": 0.253,
+   "device": "ap1",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.0902164
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap2",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta2",
+     "sta4"
+    ]
+   },
+   "wall_time": 1796330427.117038
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap2",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 6,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330427.1298516
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap2",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330427.1410856
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap2",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.155241
+  },
+  {
+   "call_s": 0.06,
+   "device": "ap3",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta2"
+    ]
+   },
+   "wall_time": 1796330427.1689115
+  },
+  {
+   "call_s": 0.06,
+   "device": "ap3",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 11,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330427.1832805
+  },
+  {
+   "call_s": 0.06,
+   "device": "ap3",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330427.1965373
+  },
+  {
+   "call_s": 0.06,
+   "device": "ap3",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.213259
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap4",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta1",
+     "sta10"
+    ]
+   },
+   "wall_time": 1796330427.2186823
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap4",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 1,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330427.232672
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap4",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330427.2429485
+  },
+  {
+   "call_s": 0.045,
+   "device": "ap4",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.2599156
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap5",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 1,
+    "stations": [
+     "sta5"
+    ]
+   },
+   "wall_time": 1796330427.273278
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap5",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 6,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330427.2900841
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap5",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330427.3013878
+  },
+  {
+   "call_s": 0.061,
+   "device": "ap5",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.3216789
+  },
+  {
+   "call_s": 0.051,
+   "device": "ap6",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 2,
+    "stations": [
+     "sta1",
+     "sta6"
+    ]
+   },
+   "wall_time": 1796330427.3248725
+  },
+  {
+   "call_s": 0.051,
+   "device": "ap6",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "5",
+    "channel": 44,
+    "freq_mhz": 5220
+   },
+   "wall_time": 1796330427.3411922
+  },
+  {
+   "call_s": 0.051,
+   "device": "ap6",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330427.354021
+  },
+  {
+   "call_s": 0.051,
+   "device": "ap6",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.37239
+  },
+  {
+   "call_s": 0.054,
+   "device": "ap7",
+   "kind": "clients",
+   "round": 3,
+   "time": null,
+   "values": {
+    "count": 0,
+    "stations": []
+   },
+   "wall_time": 1796330427.386198
+  },
+  {
+   "call_s": 0.054,
+   "device": "ap7",
+   "kind": "channel",
+   "round": 3,
+   "time": null,
+   "values": {
+    "band": "2.4",
+    "channel": 11,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330427.3994966
+  },
+  {
+   "call_s": 0.054,
+   "device": "ap7",
+   "kind": "airtime",
+   "round": 3,
+   "time": null,
+   "values": {
+    "busy_pct": 11.29
+   },
+   "wall_time": 1796330427.410416
+  },
+  {
+   "call_s": 0.054,
+   "device": "ap7",
+   "kind": "noise",
+   "round": 3,
+   "time": null,
+   "values": {
+    "dbm": -92.0
+   },
+   "wall_time": 1796330427.4273221
+  },
+  {
+   "call_s": 0.02,
+   "device": "sta1",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "since": 1796330346.4,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330427.4292934
+  },
+  {
+   "call_s": 0.02,
+   "device": "sta1",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "dbm": -63.0,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330427.4469771
+  },
+  {
+   "call_s": 0.02,
+   "device": "sta1",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": null,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330427.4472187
+  },
+  {
+   "call_s": 0.02,
+   "device": "sta1",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330427.4472644
+  },
+  {
+   "call_s": 3.831,
+   "device": "sta1",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 7.489,
+    "max_ms": 29.687,
+    "min_ms": 1.841,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330427.4493093
+  },
+  {
+   "call_s": 3.831,
+   "device": "sta1",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330431.2771668
+  },
+  {
+   "call_s": 5.986,
+   "device": "sta1",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.034151,
+    "target": "192.0.2.2",
+    "tcp_mbps": 17.497
+   },
+   "wall_time": 1796330431.620161
+  },
+  {
+   "call_s": 6.068,
+   "device": "sta1",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 0.521546646136215,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330437.587789
+  },
+  {
+   "call_s": 1.836,
+   "device": "sta2",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap3",
+    "bssid": "02:00:00:00:0c:00",
+    "since": 1796330159.2,
+    "ssid": "Corp-Guest"
+   },
+   "wall_time": 1796330445.0900147
+  },
+  {
+   "call_s": 1.836,
+   "device": "sta2",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap3",
+    "bssid": "02:00:00:00:0c:00",
+    "dbm": -68.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330445.1605425
+  },
+  {
+   "call_s": 1.836,
+   "device": "sta2",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330445.1609242
+  },
+  {
+   "call_s": 1.836,
+   "device": "sta2",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330445.1609936
+  },
+  {
+   "call_s": 3.97,
+   "device": "sta2",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 29.47,
+    "max_ms": 217.33,
+    "min_ms": 1.987,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330445.1799798
+  },
+  {
+   "call_s": 3.97,
+   "device": "sta2",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330449.1361265
+  },
+  {
+   "call_s": 6.322,
+   "device": "sta2",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.062066,
+    "target": "192.0.2.2",
+    "tcp_mbps": 10.357
+   },
+   "wall_time": 1796330449.7398663
+  },
+  {
+   "call_s": 6.143,
+   "device": "sta2",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 1.5366196639544658,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330455.7778533
+  },
+  {
+   "call_s": 0.776,
+   "device": "sta3",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "since": 1796327871.4,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330462.2653468
+  },
+  {
+   "call_s": 0.776,
+   "device": "sta3",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0e:01",
+    "dbm": -81.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330462.3643718
+  },
+  {
+   "call_s": 0.776,
+   "device": "sta3",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330462.3646746
+  },
+  {
+   "call_s": 0.777,
+   "device": "sta3",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 26
+   },
+   "wall_time": 1796330462.364757
+  },
+  {
+   "call_s": 4.011,
+   "device": "sta3",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 12.836,
+    "max_ms": 58.792,
+    "min_ms": 2.127,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330462.439879
+  },
+  {
+   "call_s": 4.011,
+   "device": "sta3",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330466.385848
+  },
+  {
+   "call_s": 8.384,
+   "device": "sta3",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.497603,
+    "target": "192.0.2.2",
+    "tcp_mbps": 5.341
+   },
+   "wall_time": 1796330467.570975
+  },
+  {
+   "call_s": 6.65,
+   "device": "sta3",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 0.7938349788213206,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330475.6356592
+  },
+  {
+   "call_s": 2.157,
+   "device": "sta4",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "since": 1796327772.6,
+    "ssid": "Corp-Guest"
+   },
+   "wall_time": 1796330482.967521
+  },
+  {
+   "call_s": 2.157,
+   "device": "sta4",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap2",
+    "bssid": "02:00:00:00:0b:00",
+    "dbm": -69.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330483.5713863
+  },
+  {
+   "call_s": 2.157,
+   "device": "sta4",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 54.0
+   },
+   "wall_time": 1796330483.5717113
+  },
+  {
+   "call_s": 2.157,
+   "device": "sta4",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330483.571795
+  },
+  {
+   "call_s": 4.083,
+   "device": "sta4",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 351.626,
+    "max_ms": 828.084,
+    "min_ms": 3.977,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330483.602374
+  },
+  {
+   "call_s": 4.083,
+   "device": "sta4",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330487.6652958
+  },
+  {
+   "call_s": 6.184,
+   "device": "sta4",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.214265,
+    "target": "192.0.2.2",
+    "tcp_mbps": 8.446
+   },
+   "wall_time": 1796330487.7169974
+  },
+  {
+   "call_s": 6.553,
+   "device": "sta4",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 0.504831563480253,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330494.5642178
+  },
+  {
+   "call_s": 0.583,
+   "device": "sta5",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap5",
+    "bssid": "02:00:00:00:0e:00",
+    "since": 1796327772.0,
+    "ssid": "Corp-Admin"
+   },
+   "wall_time": 1796330500.8895612
+  },
+  {
+   "call_s": 0.583,
+   "device": "sta5",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap5",
+    "bssid": "02:00:00:00:0e:00",
+    "dbm": -51.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330500.984328
+  },
+  {
+   "call_s": 0.583,
+   "device": "sta5",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330500.9846985
+  },
+  {
+   "call_s": 0.583,
+   "device": "sta5",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330500.9847724
+  },
+  {
+   "call_s": 4.199,
+   "device": "sta5",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 48.697,
+    "max_ms": 349.1,
+    "min_ms": 2.118,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330501.0109713
+  },
+  {
+   "call_s": 4.199,
+   "device": "sta5",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330505.179556
+  },
+  {
+   "call_s": 6.4,
+   "device": "sta5",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.05172,
+    "target": "192.0.2.2",
+    "tcp_mbps": 8.718
+   },
+   "wall_time": 1796330505.8978193
+  },
+  {
+   "call_s": 6.207,
+   "device": "sta5",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 2.561858459896182,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330512.127786
+  },
+  {
+   "call_s": 0.349,
+   "device": "sta6",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap6",
+    "bssid": "02:00:00:00:0f:00",
+    "since": 1796327772.1,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330518.107361
+  },
+  {
+   "call_s": 0.349,
+   "device": "sta6",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap6",
+    "bssid": "02:00:00:00:0f:00",
+    "dbm": -51.0,
+    "freq_mhz": 5220
+   },
+   "wall_time": 1796330518.1375241
+  },
+  {
+   "call_s": 0.349,
+   "device": "sta6",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 6.0
+   },
+   "wall_time": 1796330518.1388357
+  },
+  {
+   "call_s": 0.349,
+   "device": "sta6",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330518.138898
+  },
+  {
+   "call_s": 4.043,
+   "device": "sta6",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 20.995,
+    "max_ms": 161.361,
+    "min_ms": 2.09,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330518.1823854
+  },
+  {
+   "call_s": 4.043,
+   "device": "sta6",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330522.1796336
+  },
+  {
+   "call_s": 6.496,
+   "device": "sta6",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.029072,
+    "target": "192.0.2.2",
+    "tcp_mbps": 13.136
+   },
+   "wall_time": 1796330522.9163988
+  },
+  {
+   "call_s": 5.893,
+   "device": "sta6",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 1.060227565871388,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330528.998201
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta7",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0b:01",
+    "since": 1796327772.0,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330534.9281785
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta7",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0b:01",
+    "dbm": -59.0,
+    "freq_mhz": 2437
+   },
+   "wall_time": 1796330534.9596999
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta7",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330534.9599977
+  },
+  {
+   "call_s": 0.385,
+   "device": "sta7",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330534.9600596
+  },
+  {
+   "call_s": 3.864,
+   "device": "sta7",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 22.999,
+    "max_ms": 71.293,
+    "min_ms": 2.022,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330534.9675436
+  },
+  {
+   "call_s": 3.864,
+   "device": "sta7",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330538.8238714
+  },
+  {
+   "call_s": 6.126,
+   "device": "sta7",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.054539,
+    "target": "192.0.2.2",
+    "tcp_mbps": 14.314
+   },
+   "wall_time": 1796330539.1326475
+  },
+  {
+   "call_s": 6.226,
+   "device": "sta7",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 1.4693566229870454,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330545.5515487
+  },
+  {
+   "call_s": 0.293,
+   "device": "sta8",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "since": 1796327772.5,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330551.44765
+  },
+  {
+   "call_s": 0.293,
+   "device": "sta8",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "dbm": -51.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330551.4699545
+  },
+  {
+   "call_s": 0.293,
+   "device": "sta8",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330551.4701943
+  },
+  {
+   "call_s": 0.293,
+   "device": "sta8",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330551.4702442
+  },
+  {
+   "call_s": 3.924,
+   "device": "sta8",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 31.564,
+    "max_ms": 85.578,
+    "min_ms": 2.048,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330551.486725
+  },
+  {
+   "call_s": 3.924,
+   "device": "sta8",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330555.3934388
+  },
+  {
+   "call_s": 6.103,
+   "device": "sta8",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.023343,
+    "target": "192.0.2.2",
+    "tcp_mbps": 10.646
+   },
+   "wall_time": 1796330555.7759726
+  },
+  {
+   "call_s": 5.753,
+   "device": "sta8",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 0.7112821351092672,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330561.5182147
+  },
+  {
+   "call_s": 0.498,
+   "device": "sta9",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "since": 1796327772.7,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330567.6744049
+  },
+  {
+   "call_s": 0.498,
+   "device": "sta9",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": null,
+    "bssid": "02:00:00:00:0c:01",
+    "dbm": -58.0,
+    "freq_mhz": 2462
+   },
+   "wall_time": 1796330567.7440822
+  },
+  {
+   "call_s": 0.498,
+   "device": "sta9",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330567.7443266
+  },
+  {
+   "call_s": 0.498,
+   "device": "sta9",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330567.7443757
+  },
+  {
+   "call_s": 3.889,
+   "device": "sta9",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 9.61,
+    "max_ms": 34.504,
+    "min_ms": 2.102,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330567.758516
+  },
+  {
+   "call_s": 3.89,
+   "device": "sta9",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330571.6363738
+  },
+  {
+   "call_s": 6.166,
+   "device": "sta9",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.027748,
+    "target": "192.0.2.2",
+    "tcp_mbps": 11.888
+   },
+   "wall_time": 1796330572.147052
+  },
+  {
+   "call_s": 5.903,
+   "device": "sta9",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 1.0100382872626021,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330578.1104052
+  },
+  {
+   "call_s": 0.412,
+   "device": "sta10",
+   "kind": "association",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "since": 1796327773.1,
+    "ssid": "Corp-Staff"
+   },
+   "wall_time": 1796330584.0581946
+  },
+  {
+   "call_s": 0.412,
+   "device": "sta10",
+   "kind": "rssi",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ap": "ap4",
+    "bssid": "02:00:00:00:0d:00",
+    "dbm": -59.0,
+    "freq_mhz": 2412
+   },
+   "wall_time": 1796330584.117498
+  },
+  {
+   "call_s": 0.412,
+   "device": "sta10",
+   "kind": "bitrate",
+   "round": 3,
+   "time": null,
+   "values": {
+    "rx_mbps": 54.0,
+    "tx_mbps": 1.0
+   },
+   "wall_time": 1796330584.1177964
+  },
+  {
+   "call_s": 0.412,
+   "device": "sta10",
+   "kind": "retries",
+   "round": 3,
+   "time": null,
+   "values": {
+    "tx_failed": 0,
+    "tx_retries": 0
+   },
+   "wall_time": 1796330584.1178555
+  },
+  {
+   "call_s": 3.878,
+   "device": "sta10",
+   "kind": "ping",
+   "round": 3,
+   "time": null,
+   "values": {
+    "avg_ms": 10.41,
+    "max_ms": 27.277,
+    "min_ms": 2.271,
+    "received": 20,
+    "sent": 20,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330584.1328888
+  },
+  {
+   "call_s": 3.878,
+   "device": "sta10",
+   "kind": "packet_loss",
+   "round": 3,
+   "time": null,
+   "values": {
+    "pct": 0.0,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330587.998272
+  },
+  {
+   "call_s": 6.092,
+   "device": "sta10",
+   "kind": "throughput",
+   "round": 3,
+   "time": null,
+   "values": {
+    "duration_s": 5.048414,
+    "target": "192.0.2.2",
+    "tcp_mbps": 11.424
+   },
+   "wall_time": 1796330588.3769314
+  },
+  {
+   "call_s": 5.961,
+   "device": "sta10",
+   "kind": "jitter",
+   "round": 3,
+   "time": null,
+   "values": {
+    "ms": 1.0879509987429923,
+    "target": "192.0.2.2"
+   },
+   "wall_time": 1796330594.467193
+  }
+ ],
+ "meta": {
+  "finished": "2026-12-03T20:43:20",
+  "git_commit": "86a1efb",
+  "iperf_seconds": 5,
+  "note": "run 06d022b0, 802.11r on, patched wmediumd, routines running (sta1-sta3 walk), auto-pilot on at the last report",
+  "pings": 20,
+  "rounds": 3,
+  "simulation": {
+   "name": "connectivity-office-dmz",
+   "topology": "connectivity-office-dmz.json"
+  },
+  "started": "2026-12-03T20:35:06",
+  "target": "hwan"
+ },
+ "ssid": {
+  "sta1": "Corp-Staff",
+  "sta10": "Corp-Staff",
+  "sta2": "Corp-Guest",
+  "sta3": "Corp-Staff",
+  "sta4": "Corp-Guest",
+  "sta5": "Corp-Admin",
+  "sta6": "Corp-Staff",
+  "sta7": "Corp-Staff",
+  "sta8": "Corp-Staff",
+  "sta9": "Corp-Staff"
+ }
+}

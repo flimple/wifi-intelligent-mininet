@@ -1,9 +1,9 @@
 {
   "format": "mininet-wifi-topology",
   "schema": "normalized",
-  "version": 1,
+  "version": 2,
   "generator": "custom_edit.py",
-  "created": "2026-10-04T21:54:07",
+  "created": "2026-11-29T13:04:59",
   "network": {
     "mininet_wifi": {
       "ipBase": "10.0.0.0/8",
@@ -30,52 +30,8 @@
         "antennaHeight": 1,
         "wlans": 1,
         "cls": "OVSKernelAP",
-        "position": "61.61,98.53,0"
-      },
-      "band": "2.4"
-    },
-    {
-      "name": "ap2",
-      "params": {
-        "ssid": "ap2-ssid",
-        "mode": "g",
-        "channel": "1",
-        "range": 40,
-        "antennaGain": 5,
-        "antennaHeight": 1,
-        "wlans": 1,
-        "cls": "OVSKernelAP",
-        "position": "26.88,107.64,0"
-      },
-      "band": "2.4"
-    },
-    {
-      "name": "ap3",
-      "params": {
-        "ssid": "ap3-ssid",
-        "mode": "g",
-        "channel": "1",
-        "range": 40,
-        "antennaGain": 5,
-        "antennaHeight": 1,
-        "wlans": 1,
-        "cls": "OVSKernelAP",
-        "position": "107.02,105.26,0"
-      },
-      "band": "2.4"
-    },
-    {
-      "name": "ap4",
-      "params": {
-        "ssid": "ap4-ssid",
-        "mode": "g",
-        "channel": "1",
-        "range": 40,
-        "antennaGain": 5,
-        "antennaHeight": 1,
-        "wlans": 1,
-        "cls": "OVSKernelAP",
-        "position": "23.7,69.64,0"
+        "position": "33.73,54.37,0",
+        "failMode": "standalone"
       },
       "band": "2.4"
     }
@@ -89,7 +45,7 @@
         "antennaHeight": 1,
         "wlans": 1,
         "ip": "10.0.0.1/8",
-        "position": "78.36,70.74,0"
+        "position": "25.22,40.36,0"
       }
     },
     {
@@ -100,18 +56,7 @@
         "antennaHeight": 1,
         "wlans": 1,
         "ip": "10.0.0.2/8",
-        "position": "53.27,65,0"
-      }
-    },
-    {
-      "name": "sta3",
-      "params": {
-        "range": 30,
-        "antennaGain": 5,
-        "antennaHeight": 1,
-        "wlans": 1,
-        "ip": "10.0.0.3/8",
-        "position": "33.22,105.69,0"
+        "position": "16.35,59.15,0"
       }
     }
   ],
@@ -120,8 +65,8 @@
     {
       "name": "h1",
       "params": {
-        "ip": "10.0.0.4/8",
-        "position": "37.29,75.5,0"
+        "ip": "10.0.0.3/8",
+        "position": "51.8,62.66,0"
       }
     }
   ],
@@ -130,336 +75,65 @@
       "name": "s1",
       "params": {
         "cls": "OVSKernelSwitch",
-        "position": "40.4,98.69,0",
-        "dpid": "0000000000000005"
+        "position": "43.04,59.05,0",
+        "dpid": "0000000000000002",
+        "failMode": "standalone"
       }
     }
   ],
-  "controllers": [
-    {
-      "name": "c0",
-      "params": {
-        "ip": "127.0.0.1",
-        "port": 6653,
-        "protocol": "tcp",
-        "position": "45,84.53,0",
-        "controller": "Controller"
-      }
-    }
-  ],
+  "controllers": [],
   "links": [
     {
-      "type": "wifi",
-      "node1": "sta2",
-      "node2": "ap4",
-      "params": {}
-    },
-    {
-      "type": "wifi",
-      "node1": "sta3",
-      "node2": "ap2",
-      "params": {}
-    },
-    {
-      "type": "wifi",
-      "node1": "sta1",
-      "node2": "ap3",
-      "params": {}
-    },
-    {
       "type": "wired",
-      "node1": "ap3",
+      "node1": "s1",
       "node2": "ap1",
       "cls": null,
       "params": {}
     },
     {
       "type": "wired",
-      "node1": "ap1",
+      "node1": "h1",
       "node2": "s1",
-      "params": {}
-    },
-    {
-      "type": "wired",
-      "node1": "ap2",
-      "node2": "s1",
-      "params": {}
-    },
-    {
-      "type": "wired",
-      "node1": "ap4",
-      "node2": "s1",
-      "params": {}
-    },
-    {
-      "type": "wired",
-      "node1": "s1",
-      "node2": "h1",
+      "cls": null,
       "params": {}
     }
   ],
   "start": {
-    "ap1": [
-      "c0"
-    ],
-    "ap2": [
-      "c0"
-    ],
-    "ap3": [
-      "c0"
-    ],
-    "ap4": [
-      "c0"
-    ],
-    "s1": [
-      "c0"
-    ]
+    "ap1": [],
+    "s1": []
   },
-  "walls": [
-    {
-      "name": "wall1",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 9.771,
-      "thickness": 2.54,
-      "rotation": 90.0,
-      "x": 110.18,
-      "y": 106.386,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall2",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 28.158,
-      "thickness": 1.64,
-      "rotation": 0.0,
-      "x": 72.603,
-      "y": 110.076,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall3",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 10.04,
-      "thickness": 0.39,
-      "rotation": 0.0,
-      "x": 103.89,
-      "y": 111.078,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall4",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 17.212,
-      "thickness": 1.3,
-      "rotation": 90.0,
-      "x": 75.678,
-      "y": 100.65,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall5",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 21.318,
-      "thickness": 0.6,
-      "rotation": 90.0,
-      "x": 58.826,
-      "y": 98.597,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall6",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 8.562,
-      "thickness": 0.02,
-      "rotation": 0.0,
-      "x": 70.747,
-      "y": 92.044,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall7",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 7.27,
-      "thickness": 0.14,
-      "rotation": 0.0,
-      "x": 71.393,
-      "y": 100.517,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall8",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 8.463,
-      "thickness": 1.01,
-      "rotation": 0.0,
-      "x": 24.546,
-      "y": 109.722,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall9",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 3.86,
-      "thickness": 1.48,
-      "rotation": 0.0,
-      "x": 56.594,
-      "y": 109.995,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall10",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 41.383,
-      "thickness": 2.93,
-      "rotation": 0.0,
-      "x": 89.947,
-      "y": 67.394,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    },
-    {
-      "name": "wall11",
-      "material": "concrete",
-      "loss": 12.0,
-      "thick_mult": 0.0,
-      "color": "#9c9a94",
-      "height": 3.0,
-      "z": 0.0,
-      "length": 20.171,
-      "thickness": 0.78,
-      "rotation": 90.0,
-      "x": 110.25,
-      "y": 78.945,
-      "locked": false,
-      "group": "",
-      "ref_thickness": 0.2,
-      "effective_loss": 12.0
-    }
-  ],
+  "walls": [],
   "editor": {
-    "pictures": [
-      {
-        "path": "top_img.png",
-        "x": 64.98,
-        "y": 86.77,
-        "z": 0.0,
-        "width": 103.5,
-        "rotation": 0.0,
-        "opacity": 100.0,
-        "visible": true,
-        "locked": false,
-        "rot90": "0",
-        "flip_h": false,
-        "flip_v": false,
-        "crop_l": 0.0,
-        "crop_r": 0.0,
-        "crop_t": 0.0,
-        "crop_b": 0.0,
-        "brightness": 100.0,
-        "contrast": 100.0,
-        "saturation": 100.0,
-        "grayscale": false,
-        "invert": false,
-        "key_white": false,
-        "key_level": 235.0
-      }
-    ]
+    "pictures": []
   },
   "view": {
     "last": {
-      "yaw": -0.0736,
-      "pitch": 0.0,
+      "yaw": -0.9836,
+      "pitch": 0.58353,
       "target": [
-        64.98,
-        86.765,
+        50.0,
+        50.0,
         0.0
       ],
-      "span": 167.4194,
+      "span": 43.8101,
       "pan": [
-        0.0,
-        0.0
+        0.5443,
+        14.0283
       ],
       "by": "editor",
-      "time": "2026-10-04T21:54:07"
+      "time": "2026-11-29T13:04:59"
     }
-  }
+  },
+  "dhcp": [
+    {
+      "name": "dhcp1",
+      "software": "dnsmasq",
+      "node": "h1",
+      "range": [
+        "192.168.10.100",
+        "192.168.10.199"
+      ],
+      "lease_s": 3600
+    }
+  ]
 }

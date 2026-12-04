@@ -898,7 +898,7 @@ def normalized_to_doc(d):
             nodes.append({'kind': kind, 'name': name, 'xyz': xyz, 'p': p,
                           'locked': bool(e.get('locked'))})
     links = []
-    aps = set(e.get('name') for e in d.get('accessPoints') or [])
+    kind_of = dict((n['name'], n['kind']) for n in nodes)
     for l in d.get('links') or []:
         t = l.get('type', 'wired')
         if t not in LINK_SCHEMA:
@@ -906,8 +906,12 @@ def normalized_to_doc(d):
         params = dict(l.get('params') or {})
         if t in ('wired', 'wifi'):
             a, b = l['node1'], l['node2']
-            if t == 'wifi' and a in aps and b not in aps:
-                a, b = b, a          # saved AP -> station: station first
+            # a Wi-Fi link is station -> AP everywhere (associations, check,
+            # build): a file with AP -> station drew the line but counted
+            # the station as unlinked (auto-joined to another AP)
+            if t == 'wifi' and kind_of.get(a) == 'ap' and \
+                    kind_of.get(b) in ('sta', 'car'):
+                a, b = b, a
         else:
             a, b = l['nodes'][:2]
             intf = l.get('intf') or {}
@@ -3205,6 +3209,15 @@ class Editor(object):
         m.add_command(label='\u2713 Internet / WAN  (remove)' if cloud else
                       'Internet / WAN (cloud)',
                       command=lambda: self.set_cloud(n, not cloud))
+        up = bool(node_x(n).get('uplink'))
+        if cloud or up:
+            m.add_command(label='\u2713 Real Internet via this computer  '
+                          '(remove)' if up else
+                          'Real Internet via this computer...',
+                          command=lambda: self.set_uplink(n, not up))
+        if up:
+            m.add_command(label='DNS servers for the real Internet...',
+                          command=lambda: self.set_uplink_dns(n))
         m.add_separator()
         m.add_command(label='All network settings...',
                       command=lambda: NetworkSettings(self))
@@ -3256,6 +3269,64 @@ class Editor(object):
             dlg.result.get('proto'), dlg.result.get('port'), nat.get('router'),
             name))
 
+    def set_uplink(self, n, on):
+        """The Internet host reaches the real Internet through this
+        computer while a simulation runs (custom_gui NetConfig.apply_uplink).
+        Asks first: it changes the computer's forwarding while it runs."""
+        if on and not self.mb.askyesno(
+                'Real Internet via this computer',
+                'While a simulation runs, %s will reach the real Internet '
+                'through this computer:\n\n'
+                '- a virtual cable from %s to this computer\n'
+                '- this computer forwards and translates that traffic out of '
+                'its own Internet connection (IP forwarding on, rules '
+                'before ufw)\n'
+                '- %s runs a DNS resolver; every simulated device uses it '
+                '(its own private resolv.conf, this computer\'s is not '
+                'touched)\n'
+                '- everything is undone when the simulation stops\n\n'
+                'Simulated devices then send real traffic on your network. '
+                'Add NAT / PAT on the router towards %s.\n\nTurn it on?'
+                % (n['name'], n['name'], n['name'], n['name'])):
+            return
+        self.push_undo()
+        set_node_x(n, 'uplink', True if on else None)
+        if not on:
+            set_node_x(n, 'uplink_dns', None)
+        if not n['p'].get('_x'):
+            n['p'].pop('_x', None)
+        self.changed()
+        self.redraw()
+        self.say('%s %s.' % (n['name'], 'reaches the real Internet in the '
+                             'simulation' if on else
+                             'is a simulated Internet only again'))
+
+    def set_uplink_dns(self, n):
+        """Upstream servers of the uplink host's resolver (x.uplink_dns);
+        empty = the default (custom_gui.UPLINK_DNS_DEFAULT)."""
+        import ipaddress
+        from tkinter import simpledialog
+        cur = node_x(n).get('uplink_dns') or []
+        text = simpledialog.askstring(
+            'DNS servers', 'Public DNS servers %s forwards names to\n'
+            '(comma separated; empty = 1.1.1.1, 9.9.9.9):' % n['name'],
+            initialvalue=', '.join(cur), parent=self.root)
+        if text is None:
+            return
+        servers = [s.strip() for s in text.replace(';', ',').split(',')
+                   if s.strip()]
+        try:
+            for s in servers:
+                ipaddress.ip_address(s)
+        except ValueError as e:
+            self.mb.showerror('DNS servers', 'Not an IP address: %s' % e)
+            return
+        self.push_undo()
+        set_node_x(n, 'uplink_dns', servers or None)
+        self.changed()
+        self.say('%s forwards DNS to %s.' % (
+            n['name'], ', '.join(servers) or 'the default servers'))
+
     def set_cloud(self, n, on):
         """A host as the Internet: cloud icon in the editor and the viewer,
         the outside of NAT / PAT (Network settings > NAT). Give it a
@@ -3269,6 +3340,8 @@ class Editor(object):
                 n['p']['ip'] = '203.0.113.10/24'
         else:
             x.pop('role', None)
+            x.pop('uplink', None)           # only the Internet host has it
+            x.pop('uplink_dns', None)
             if not x:
                 n['p'].pop('_x', None)
         self.changed()
@@ -8861,6 +8934,15 @@ DAYNIGHT_FIELDS = [
     UF('day_from', 'Day from', 'str', '07:00'),
     UF('night_from', 'Night from', 'str', '20:00'),
 ]
+# top-level "connectivity": the startup validator (custom_gui.parse_options)
+CONNECTIVITY_FIELDS = [
+    UF('enabled', 'Check the network at startup', 'bool', True),
+    UF('timeout', 'Time budget for the checks (s, max 120)', 'float', 20.0,
+       hint='after the wait for Wi-Fi and DHCP; more devices need more'),
+    UF('command_timeout', 'Per command (s)', 'float', 2.0),
+    UF('max_pairs', 'Ping pairs at most', 'int', 64,
+       hint='n endpoints make n x (n-1) pairs; e.g. 15 -> 210'),
+]
 ACCOUNT_FIELDS = [
     UF('identity', 'Identity', 'str', 'user@example.test',
        hint='e.g. alice@corp.test; one account per identity'),
@@ -9158,6 +9240,8 @@ NODE_X_TYPES = {'ssids': typing.List[Ssid],
                 'commands': DeviceCommands,
                 'firewall': Firewall,
                 'role': typing.Literal['cloud'],
+                'uplink': bool,             # real Internet via the computer
+                'uplink_dns': typing.List[str],   # its resolver's upstreams
                 'ports': typing.List[DevicePort]}
 
 
@@ -9911,7 +9995,14 @@ class NetworkSettings(object):
             extra_buttons=(('Random walk...', self.gen_random),
                            ('Pick on map...', self.pick_on_map),
                            ('Plan around walls', self.replan)))
+        ttk.Label(self.pages['routines'][0], foreground='gray', text=(
+            'No numbers needed: with no routine selected, Pick on map... '
+            'asks for the station, then click rooms on the map (walls are '
+            'avoided); Esc or right-click ends. Play = loop repeats it. '
+            'Random walk... makes a path inside the building.')
+            , wraplength=560, justify='left').pack(anchor='w', pady=(6, 0))
         self._daynight(nb)
+        self._validation(nb)
         self._accounts(nb)
         bar = ttk.Frame(top, padding=(8, 0, 8, 8))
         bar.pack(fill='x')
@@ -9965,6 +10056,43 @@ class NetworkSettings(object):
                 self.dn_label.config(text=self._dn_text(dlg.result))
                 self.ed.changed()
         ttk.Button(fr, text='Edit...', command=edit).pack(anchor='w', pady=6)
+
+    def _validation(self, nb):
+        """Startup validation options (top-level "connectivity")."""
+        tk, ttk, _, _ = _tk()
+        fr = ttk.Frame(nb, padding=8)
+        nb.add(fr, text='Validation')
+        cur = (self.ed.meta.get('top') or {}).get('connectivity') or {}
+        self.cv_label = ttk.Label(fr, text=self._cv_text(cur),
+                                  justify='left')
+        self.cv_label.pack(anchor='w')
+
+        def edit():
+            old = (self.ed.meta.get('top') or {}).get('connectivity') or {}
+            rec = dict(new_record(CONNECTIVITY_FIELDS), **old)
+            dlg = RecordForm(self.top, 'Startup validation',
+                             CONNECTIVITY_FIELDS, rec)
+            if dlg.result is None:
+                return
+            new = dict(old, **dlg.result)
+            try:                            # the same check the simulator runs
+                parse_options({'connectivity': new})
+            except ValueError as e:
+                self.mb.showerror('Startup validation', str(e))
+                return
+            set_section(self.ed, 'connectivity', new)
+            self.cv_label.config(text=self._cv_text(new))
+            self.ed.changed()
+        ttk.Button(fr, text='Edit...', command=edit).pack(anchor='w', pady=6)
+
+    @staticmethod
+    def _cv_text(cv):
+        if cv.get('enabled') is False:
+            return 'Startup validation: off'
+        return ('Startup validation: on. Budget %g s, %g s per command, '
+                'at most %d ping pairs.' % (
+                    cv.get('timeout', 20), cv.get('command_timeout', 2),
+                    cv.get('max_pairs', 64)))
 
     @staticmethod
     def _dn_text(dn):
@@ -10073,22 +10201,40 @@ class NetworkSettings(object):
         self.routines.rows[i] = dict(r, waypoints=wps[1:])
         self.routines.changed()
 
+    def _new_routine(self):
+        """Pick on map with no routine selected: make one for a station
+        (no numbers to type: the points come from clicks on the map)."""
+        names = [n['name'] for n in self.ed.nodes.values()
+                 if n['kind'] in ('sta', 'car')]
+        if not names:
+            self.mb.showinfo('Routines', 'Add a station first.',
+                             parent=self.top)
+            return None, None
+        have = set(r.get('station') for r in self.routines.rows)
+        free = [x for x in names if x not in have] or names
+        name = self.sd.askstring(
+            'Pick on map', 'Station that walks (%s):' % ', '.join(names),
+            initialvalue=free[0], parent=self.top)
+        if not name:
+            return None, None
+        name = name.strip()
+        if name not in names:
+            self.mb.showerror('Routines', 'No station named %r.' % name,
+                              parent=self.top)
+            return None, None
+        r = dict(new_record(ROUTINE_FIELDS), name='walk_%s' % name,
+                 station=name, speed_mps=1.0, play='loop', waypoints=[])
+        self.routines.rows.append(r)
+        self.routines.changed()
+        i = len(self.routines.rows) - 1
+        self.routines.tv.selection_set(str(i))
+        return i, r
+
     def pick_on_map(self):
-        ed = self.ed
-        if self.routines.index() is None and ed.sel and ed.sel[0] == 'node' \
-                and ed.nodes.get(ed.sel[1], {}).get('kind') in ('sta', 'car'):
-            # no routine selected: start one for the station picked on the map
-            st = ed.nodes[ed.sel[1]]
-            rec = new_record(ROUTINE_FIELDS)
-            taken = set(r.get('name') for r in self.routines.rows)
-            k = 1
-            while 'r%d' % k in taken:
-                k += 1
-            rec.update(name='r%d' % k, station=st['name'])
-            self.routines.rows.append(rec)
-            self.routines.changed()
-            self.routines.tv.selection_set(str(len(self.routines.rows) - 1))
-        i, r = self._routine()
+        if self.routines.index() is None:
+            i, r = self._new_routine()
+        else:
+            i, r = self._routine()
         n = r and self._station(r)
         if not n:
             return

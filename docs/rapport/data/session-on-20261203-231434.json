@@ -1,0 +1,40 @@
+{
+ "condition": "on",
+ "simulation": "c571ced1",
+ "started": "2026-12-03T23:12:05",
+ "moving": {
+  "sta1": {
+   "sent": 600,
+   "received": 543,
+   "loss_pct": 9.5,
+   "gaps": 51,
+   "longest_gap_s": 0.4,
+   "gap_total_s": 11.4,
+   "log_events": {
+    "CTRL-EVENT-CONNECTED": 6,
+    "FT: Failed to set PTK": 6
+   }
+  },
+  "sta2": {
+   "sent": 600,
+   "received": 580,
+   "loss_pct": 3.3,
+   "gaps": 6,
+   "longest_gap_s": 1.8,
+   "gap_total_s": 4.0,
+   "log_events": {
+    "CTRL-EVENT-CONNECTED": 9,
+    "FT: Failed to set PTK": 9
+   }
+  },
+  "sta3": {
+   "sent": 600,
+   "received": 600,
+   "loss_pct": 0.0,
+   "gaps": 0,
+   "longest_gap_s": 0.0,
+   "gap_total_s": 0,
+   "log_events": {}
+  }
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "about": "P(ping lost | signal dBm) = 1 / (1 + exp(-(a + b * (signal + 75)))); roam_cost_pings: pings lost per AP change. Fitted by src/ai/loss_model.py.",
+ "a": -3.1009,
+ "b": -0.2283,
+ "roam_cost_pings": 0.59,
+ "samples": 2398,
+ "changes_seen": 121,
+ "sources": [
+  "moving-off-20261204-112123.json",
+  "moving-off-v2-20261204-115322.json",
+  "moving-off-v2-20261204-115530.json",
+  "moving-off-v2-20261204-115739.json",
+  "moving-on-20261204-112509.json",
+  "moving-on-v2-20261204-120013.json",
+  "moving-on-v2-20261204-120221.json",
+  "moving-on-v2-20261204-120430.json"
+ ]
+}

@@ -1,0 +1,34 @@
+{
+ "when": "2026-12-04T00:31:06",
+ "simulation": "c571ced1",
+ "tests": {
+  "wired r1 -> hwan": {
+   "mbps": 7451.5,
+   "wmediumd_cpu_pct": 20.0
+  },
+  "wifi sta8 -> hwan": {
+   "mbps": 24.0,
+   "wmediumd_cpu_pct": 59.80000000000001
+  },
+  "wifi sta8 -> gateway r1": {
+   "mbps": -1.0,
+   "wmediumd_cpu_pct": 48.8
+  },
+  "wifi sta8 -> hwan, UDP 100M offered": {
+   "mbps": 31.5,
+   "wmediumd_cpu_pct": 60.199999999999996
+  },
+  "parallel sta8 (ap3)": {
+   "mbps": 11.0,
+   "wmediumd_cpu_pct": 60.4
+  },
+  "parallel sta5 (ap5)": {
+   "mbps": 9.8,
+   "wmediumd_cpu_pct": 53.800000000000004
+  },
+  "parallel sum": {
+   "mbps": 20.8,
+   "wmediumd_cpu_pct": null
+  }
+ }
+}

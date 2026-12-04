@@ -1,0 +1,46 @@
+% Rapport de projet — Réseau Wi-Fi intelligent (ENSAM Rabat)
+% Compilation : latexmk -pdf rapport.tex
+\documentclass[11pt,a4paper,twoside,openright]{report}
+\usepackage{wifi}
+\input{data/macros}
+
+% ---------------------------------------------------------------- réglages --
+% Filière (laisser vide pour ne pas l'afficher sur la page de garde)
+\newcommand{\filiere}{}
+% Répartition des tâches (annexe C) : décommenter et compléter pour l'inclure
+% \newcommand{\repartition}{%
+%   Hassan OUBELKAS & ... \\
+%   Akif MAHDI & ... \\
+% }
+
+\hypersetup{pdftitle={Réseau Wi-Fi intelligent — Rapport de projet},
+            pdfauthor={H. Oubelkas, A. Mahdi, Y. Bencheikh, Y. Kahlaouinate,
+                       A. Arfii, Y. Draii, M. Sehrani}}
+
+\begin{document}
+\pagenumbering{roman}
+\input{chapitres/garde}
+\input{chapitres/liminaires}
+
+\cleardoublepage
+\pagestyle{plain}
+\tableofcontents
+\cleardoublepage
+\listoffigures
+\listoftables
+\input{chapitres/abreviations}
+
+\cleardoublepage
+\pagenumbering{arabic}
+\pagestyle{fancy}
+\input{chapitres/introduction}
+\input{chapitres/ch1}
+\input{chapitres/ch2}
+\input{chapitres/ch3}
+\input{chapitres/ch4}
+\input{chapitres/ch5}
+\input{chapitres/conclusion}
+\input{chapitres/bibliographie}
+\appendix
+\input{chapitres/annexes}
+\end{document}
