@@ -942,6 +942,8 @@ def main():
             p = found[-1] if found else None
         if p:
             out.append(RM.qos_doc(p, COVER))
+    if '--ab' in sys.argv:
+        out.append(RM.ab_doc(COVER))
     for o in out:
         print(o)
 
