@@ -1,0 +1,24 @@
+\begin{tikzpicture}[font=\footnotesize, >={Stealth[length=2.2mm]},
+  bloc/.style={draw=#1, fill=#1!12, rounded corners=3pt, align=center, thick, inner sep=4pt},
+  lab/.style={font=\scriptsize, text=gris, fill=white, inner sep=1pt}]
+\node[bloc=gris, minimum width=3.4cm] (hwan) at (0,0) {hwan --- \enquote{Internet}\\192.0.2.2};
+\node[bloc=orange, minimum width=6.2cm] (r1) at (0,-1.8) {\textbf{r1} --- routeur et pare-feu\\adresse publique 192.0.2.1 (PAT) · DHCP · DMZ};
+\node[bloc=bleu, minimum width=5.4cm] (s1) at (0,-3.9) {\textbf{s1} --- commutateur (VLAN 802.1Q)\\gestion : 192.168.50.110};
+\node[bloc=serie2, minimum width=3.6cm] (rad) at (-6.0,-2.7) {h\_radius --- FreeRADIUS\\192.168.30.20 (VLAN 30)};
+\node[bloc=serie2, minimum width=3.6cm] (h1) at (-6.0,-4.1) {h1 --- serveur interne\\192.168.30.10 (VLAN 30)};
+\node[bloc=orange, minimum width=3.6cm] (web) at (6.0,-3.3) {web1 --- serveur DMZ\\192.168.60.10 (VLAN 60)};
+\draw[<->, thick, gris] (hwan) -- node[lab, right]{lien WAN} (r1);
+\draw[<->, thick, gris] (r1) -- node[lab, right]{tous les VLAN} (s1);
+\draw[thick, gris] (rad.east) -- (s1.west);
+\draw[thick, gris] (h1.east) -- (s1.west);
+\draw[thick, gris] (web.west) -- (s1.east);
+\foreach \i in {1,...,7} {
+  \node[bloc=vert, minimum width=1.75cm] (ap\i) at ({(\i-4)*2.05},-6.1) {ap\i\\3 SSID\\gestion .10\i};
+  \draw[thick, gris!70] (s1.south) -- (ap\i.north);
+}
+\node[bloc=vert, minimum width=4.2cm] (st) at (-4.6,-8.2) {\textbf{Corp-Staff} --- WPA2-Enterprise\\VLAN 10 · 192.168.10.0/24};
+\node[bloc=vert, minimum width=4.2cm] (gu) at (0,-8.2) {\textbf{Corp-Guest} --- WPA2-PSK\\VLAN 20 · 192.168.20.0/24};
+\node[bloc=vert, minimum width=4.2cm] (ad) at (4.6,-8.2) {\textbf{Corp-Admin} --- WPA2-Enterprise\\VLAN 40 · 192.168.40.0/24};
+\node[lab, fill=none] at (0,-7.2) {chaque AP diffuse les trois SSID ; chaque SSID est placé dans son VLAN};
+\node[font=\scriptsize, text=gris] at (0,-9.25) {10 stations : sta1, 3, 6--10 $\rightarrow$ Corp-Staff · sta2, 4 $\rightarrow$ Corp-Guest · sta5 $\rightarrow$ Corp-Admin};
+\end{tikzpicture}

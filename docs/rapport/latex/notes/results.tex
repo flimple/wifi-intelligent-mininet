@@ -13,7 +13,8 @@ Moving stations (sta1, sta2), 2-minute runs, 600 pings each:
 \end{itemize}
 \testRunsOff{} runs without the auto-pilot (3 of them \emph{after} the AI
 runs, as a control: sta2 went straight back to 8.8--10.2~\%), \testRunsOn{}
-with the final AI. Data: \code{docs/rapport/data/moving-*-v5-*.json}.
+with the final AI. Data: \code{docs/rapport/data/moving-*-v5-*.json}
+(the report no longer names data files or dates).
 \end{resultat}
 
 \paragraph{How we got there (in the report as a story, section 5.6.2).}
@@ -52,3 +53,36 @@ that gain for the current AI.
   \item The loss model was \emph{not} refitted on the final runs: what was
         tested is exactly what is in the repository.
 \end{itemize}
+
+\section{Under load (added after the first version of these notes)}
+
+16 Mbit/s of background traffic (4 parked stations at 4 Mbit/s, about
+75~\% of the emulator's ceiling), 3 runs without and 3 with the AI
+(report section 5.6.3):
+\begin{itemize}
+  \item at the same signal, load adds only about 1 point of loss: the
+        signal is still what matters in this emulator;
+  \item sta2: 12.5~\% $\rightarrow$ 2.8~\%, better in every run;
+  \item sta1: one run at 25~\%: the AI chose ap2 (best signal, but carrying
+        sta4's 4 Mbit/s); the join got no answer for 28 s and the station
+        stayed on a dead link. Under load \joinsPctLoad~\% of AP changes
+        failed, against 1.5~\% without load;
+  \item overall \loadOff~\% $\rightarrow$ \loadOn~\%, \textbf{not
+        significant} ($p = \loadP$).
+\end{itemize}
+How to say it: \enquote{our significant result is under light load; under
+heavy load the AI still helps the weakest route, but it cannot see AP load
+and waits too long on a busy AP. Fix: abandon a join after a few seconds,
+then add AP load as a second input.}
+
+\section{Why logistic regression and not a random forest (report 4.3.3)}
+
+Tested offline on the same data: the forest predicts held-out runs
+slightly better (about \cmpGain~\% lower error), but its curve zig-zags
+(more loss at $-75$ than at $-76$ dBm, more at $-78$ than at $-80$) and
+stays flat below the data. The AI \emph{compares} APs, so it needs a curve
+that always rises as the signal weakens; with one input and a known
+physical direction, logistic regression gives that by construction, with
+two interpretable parameters. A (monotone-constrained) forest becomes
+relevant once several interacting inputs are measured (load, interference,
+traffic type).

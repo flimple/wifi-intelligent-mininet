@@ -31,10 +31,8 @@ latexmk -pdf notes_personnelles.tex
   \item \textbf{Dédicaces and Remerciements} are the generic texts of your
         group report, without the \enquote{[Texte à personnaliser]} notes.
         Change them if the group wants personal ones.
-  \item \textbf{Repository link}: the bibliography cites the repository
-        and says the December work is on branch
-        \code{fix/wifi-ssids-dmz-uplink}. If you merge into \code{main}
-        first, remove that remark (\code{chapitres/bibliographie.tex}).
+  \item \textbf{Repository link}: the bibliography cites only the
+        repository URL (no branch, no date).
   \item \textbf{Read chapter 4 and section 5.6} (the AI): they changed the
         most, and you must be able to defend them (Section~\ref{sec:defense}).
 \end{enumerate}
@@ -55,8 +53,14 @@ Jitter / latency & Reference values cited (ITU-T G.114, \SI{30}{ms} jitter for V
 QoS marking & New box: marking (DSCP/WMM) is control, the project does measured QoS\\
 Throughput & New section with the measured emulation ceiling (\SI{7451}{} vs \SI{\approx 21}{Mbit/s})\\
 Moving stations (old §4.6) & Replaced by the off/on AI measurements of 4 December\\
-Anomalies & 8 new rows (scan cost, stale scans, walls, keep-link, signal roaming, leak check, iperf wait, NM)\\
-Perspectives & Updated; wmediumd patch marked \emph{done} (\code{docs/patches})\\
+Anomalies section & Removed from the report (internal work; the fixes are in the code and below)\\
+SDN controller, OpenFlow, JSON-RPC, Netlink, uplink & Removed from chapters 2 and 3 (not elaborated, not used in the office lab)\\
+802.11r & Plain explanation and a new sequence figure (2.8); wimft0 and veth are no longer named\\
+Router-firewall & Figure 2.9 redrawn as the 3 steps a packet goes through; WIM-* chain names removed\\
+Dates & All calendar dates removed from the report\\
+Perspectives & Only items that improve the project (walls, abort join, AP load, 802.11v, bench\dots); WPA3, QoS marking, unit tests and code split removed\\
+Annex A & Report-building commands removed\\
+Explanations & See \code{explications.pdf} (802.11r, WPA2, firewall, figures)\\
 \bottomrule
 \end{tabularx}\par}
 
@@ -130,7 +134,7 @@ Perspectives & Updated; wmediumd patch marked \emph{done} (\code{docs/patches})\
   measured by the auto-pilot, \SI{143}{ms} at wpa\_supplicant level.
 \end{description}
 
-\section{State of the code (nothing committed today)}
+\section{State of the code}
 
 \begin{itemize}
   \item \textbf{AI}: \code{src/ai/loss\_model.py} + \code{loss\_model.json},
@@ -144,8 +148,9 @@ Perspectives & Updated; wmediumd patch marked \emph{done} (\code{docs/patches})\
   \item \textbf{Data}: \code{docs/rapport/data/} (moving-*, calib-*,
         coverage-*, scan-cost-*, sticky-*).
   \item \textbf{Report}: \code{docs/rapport/latex/}.
-  \item Tell me \enquote{commit and push} when you have read it; I will
-        not commit on my own.
+  \item The AI code and the first report are committed and pushed
+        (\code{3603906}, \code{0159660}); the load test, the model
+        comparison and the report restructuring are not yet committed.
 \end{itemize}
 
 \section{Still open}
@@ -158,7 +163,7 @@ Perspectives & Updated; wmediumd patch marked \emph{done} (\code{docs/patches})\
         their signals differ by 1--3 dB from the first SSID.
   \item The ap6 hostapd failure seen once on your colleague's machine was
         never reproduced; dependency versions were not compared.
-  \item The temporary sudo rule \code{/etc/sudoers.d/claude-temp} is
-        removed by the systemd timer you started. Check with
-        \code{ls /etc/sudoers.d/}. I did not use it.
+  \item The temporary sudo rule \code{/etc/sudoers.d/claude-temp} should
+        have been removed by the systemd timer you started. Check with
+        \code{ls /etc/sudoers.d/}.
 \end{itemize}

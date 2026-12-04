@@ -1,0 +1,70 @@
+{
+ "about": "loss model choice: leave-one-run-out log-loss per ping and fitted curves (forest: 100 trees, depth 6, leaf 20, bootstrap)",
+ "held_out_runs": 7,
+ "logloss": {
+  "logistic": [
+   0.07934643951633502,
+   0.20587271175306515,
+   0.023896328625094845,
+   0.12060361926545941,
+   0.02989617326960878,
+   0.10601905714516059,
+   0.10285208156573306
+  ],
+  "forest": [
+   0.0693964710351384,
+   0.18329480554870897,
+   0.023110010821606405,
+   0.10889145954805621,
+   0.02813384302358905,
+   0.09005600829058352,
+   0.10840912887232382
+  ]
+ },
+ "forest_better_runs": 6,
+ "mean_gain_pct": 8.6,
+ "curve": {
+  "-65": {
+   "logistic": 0.5,
+   "forest": 3.4
+  },
+  "-70": {
+   "logistic": 1.4,
+   "forest": 1.8
+  },
+  "-74": {
+   "logistic": 3.5,
+   "forest": 3.6
+  },
+  "-75": {
+   "logistic": 4.4,
+   "forest": 9.2
+  },
+  "-76": {
+   "logistic": 5.4,
+   "forest": 3.0
+  },
+  "-78": {
+   "logistic": 8.3,
+   "forest": 18.7
+  },
+  "-80": {
+   "logistic": 12.5,
+   "forest": 9.5
+  },
+  "-83": {
+   "logistic": 22.1,
+   "forest": 29.8
+  },
+  "-86": {
+   "logistic": 36.0,
+   "forest": 32.2
+  },
+  "-90": {
+   "logistic": 58.3,
+   "forest": 32.2
+  }
+ },
+ "min_dbm_seen": -86.0,
+ "seconds_below_82": 28
+}
