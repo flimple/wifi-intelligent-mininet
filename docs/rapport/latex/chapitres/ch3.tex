@@ -19,7 +19,6 @@ src/top/main.py & 49 & Charge la topologie, construit le réseau, démarre le vi
 src/top/libs/custom\_edit.py & \num{10908} & Éditeur Tkinter, formats de topologie, \code{build\_network}\\
 src/top/libs/custom\_gui.py & \num{17285} & Simulateur : configuration, vérification, mesures, itinérance, API, viewer 3D\\
 src/wifi/intelligent\_wifi.py & \num{1042} & Module Intelligent Wi-Fi : décision de handoff\\
-src/wifi/sdn\_controller.py & 92 & Contrôleur SDN optionnel\\
 src/ai/planner.py & 763 & IA hors ligne : jeux de données, forêts, cartes, canaux\\
 src/ai/forest.py & 221 & Forêt aléatoire en Python pur (CART, JSON)\\
 src/ai/loss\_model.py & 117 & Modèle de perte appris sur les mesures\\
@@ -29,8 +28,7 @@ src/ai/coverage.py & 324 & Calibration de la propagation, trous de couverture, p
 \end{table}
 
 Deux fichiers, \code{custom\_gui.py} et \code{custom\_edit.py}, portent
-l'essentiel du projet ; leur découpage est l'un des axes d'amélioration
-présentés au \cref{ch-resultats}.
+l'essentiel du projet.
 
 \section{Choix transversal : des fonctions Python plutôt que la console Mininet}
 
@@ -49,10 +47,10 @@ suivants :
         \code{nat\_plan}, \code{dmz\_rules}, \code{isolation\_flows},
         \code{policy\_verdict} prennent la topologie et rendent des listes de
         commandes ou un verdict, vérifiables sans droits root.
-  \item \textbf{Idempotence et réversibilité} : chaînes iptables dédiées
-        (WIM-FW, WIM-DMZ, WIM-NAT-*), test \code{-C} avant \code{-A}, règles
-        OpenFlow marquées par un cookie, liste de nettoyage rejouée par
-        \code{NetConfig.stop()}.
+  \item \textbf{Idempotence et réversibilité} : les règles de pare-feu sont
+        rangées à part et ajoutées seulement si elles n'existent pas déjà ;
+        tout ce qui est installé est noté et retiré à l'arrêt
+        (\code{NetConfig.stop()}).
   \item \textbf{Lire l'état réel} : l'association est vérifiée par le BSSID
         rapporté par \code{iw dev <intf> link}, la disponibilité d'un SSID
         par \code{hostapd\_cli status}.
@@ -63,8 +61,8 @@ suivants :
   \item \textbf{Agir là où aucune commande n'existe} :
         \code{install\_wmediumd\_bss} ajoute au médium radio les BSSID des
         SSID supplémentaires.
-  \item \textbf{Exposer les actions à d'autres programmes} par l'API
-        JSON-RPC.
+  \item \textbf{Exposer les actions à d'autres programmes} par une
+        interface de pilotage locale (API).
 \end{itemize}
 
 \begin{table}[htbp]\centering\small
@@ -104,14 +102,14 @@ de code :
 \begin{itemize}
   \item \textbf{Équipements} : points d'accès (un ou plusieurs SSID),
         stations, voitures (stations mobiles), hôtes (serveur, routeur, DHCP,
-        RADIUS), commutateurs et contrôleurs.
+        RADIUS) et commutateurs.
   \item \textbf{Liens} : câbles avec VLAN access ou trunk, liens Wi-Fi
         indicatifs, liens ad-hoc / mesh.
   \item \textbf{Environnement} : positions en mètres, portées dessinées en
         cercles, murs de matériau et d'épaisseur réglables sur un plan
         d'étage importé, trajets et routines des stations.
-  \item \textbf{Paramètres réseau} : SSID (open, WPA2, WPA3, mixte,
-        Enterprise), identifiants des stations, VLAN, serveurs DHCP,
+  \item \textbf{Paramètres réseau} : SSID (ouvert, WPA2-PSK,
+        WPA2-Enterprise), identifiants des stations, VLAN, serveurs DHCP,
         pare-feu, services d'authentification, comptes et règles d'accès.
   \item \textbf{Aide} : bandeau \enquote{étape suivante}, palette de
         commandes (Ctrl+K) qui comprend des demandes simples (\enquote{add 3
@@ -128,7 +126,7 @@ Python, jamais du code exécuté.
 
 Au lancement d'une simulation, le simulateur nettoie les restes d'exécutions
 précédentes, construit le réseau, puis \code{NetConfig} applique la
-configuration en 11 étapes ordonnées (\cref{tab-netconfig}).
+configuration en étapes ordonnées (\cref{tab-netconfig}).
 
 \begin{table}[htbp]\centering\small
 \caption{Étapes de configuration de NetConfig}\label{tab-netconfig}
@@ -140,13 +138,12 @@ configuration en 11 étapes ordonnées (\cref{tab-netconfig}).
 2 & Ports & Ports access / trunk des ponts Open vSwitch\\
 3 & Routeurs & Sous-interfaces VLAN, adresses, routage\\
 4 & DHCP & dnsmasq par VLAN\\
-5 & Pare-feu & Chaîne WIM-FW, politique par défaut « drop »\\
-6 & Isolation & ap\_isolate + règles OpenFlow des invités\\
-7 & DMZ & Chaîne WIM-DMZ\\
+5 & Pare-feu & Règles de r1, politique par défaut « drop »\\
+6 & Isolation & ap\_isolate + règles des commutateurs pour les invités\\
+7 & DMZ & Séparation de la DMZ et du réseau interne\\
 8 & NAT & PAT et redirections 80/443\\
-9 & Uplink & Lien vers l'extérieur (facultatif, désactivé par défaut)\\
-10 & Stations & wpa\_supplicant, clients DHCP\\
-11 & Commandes & Commandes préparées par l'utilisateur\\
+9 & Stations & wpa\_supplicant, clients DHCP\\
+10 & Commandes & Commandes préparées par l'utilisateur\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -168,8 +165,8 @@ station est connectée :
         est à moins de \SI{70}{\percent} ;
   \item \textbf{hors de portée} : elle rejoint un AP à portée s'il en existe
         un ; si aucun AP à portée n'est entendu, elle \emph{garde} son lien
-        plutôt que d'être déconnectée (correction d'une coupure de
-        \SI{14}{s}, \cref{sec-anomalies}) ;
+        plutôt que d'être déconnectée (ce qui provoquait des coupures de
+        \SI{14}{s}) ;
   \item \textbf{sur le signal mesuré} : sous \SI{-75}{dBm}, elle part vers
         un AP du même SSID entendu au moins \SI{8}{dB} plus fort, au plus une
         fois toutes les \SI{10}{s}.
@@ -182,7 +179,7 @@ dessinée tout en perdant un quart de ses paquets.
 
 Après la configuration, le Validator teste séparément les interfaces, les
 liens, les AP, les associations, les adresses IPv4, les passerelles, les pings
-entre toutes les paires et les contrôleurs. Il attend jusqu'à \SI{60}{s}
+entre toutes les paires. Il attend jusqu'à \SI{60}{s}
 lorsque des SSID Enterprise sont présents. Ses verdicts sont :
 \begin{itemize}
   \item \textbf{PASS} : le test a réussi et la politique l'autorise ;
@@ -207,34 +204,24 @@ pare-feu trop permissif serait passé inaperçu.
         FreeRADIUS pour Staff et Admin ; secrets générés à chaque exécution,
         stockés en 0600 dans un dossier 0700 et jamais enregistrés dans Git.
   \item \textbf{Isolation des invités} : l'option ap\_isolate n'agissant que
-        dans un même AP, des règles OpenFlow (\code{isolation\_flows})
-        appliquent la même isolation sur tous les ponts OVS.
+        dans un même AP, des règles de filtrage (\code{isolation\_flows})
+        appliquent la même isolation sur tous les commutateurs.
   \item \textbf{Pare-feu} : DMZ classique à trois pattes, chaînes dédiées,
         rejet des paquets INVALID, listes de bannissement placées en tête
         pour qu'une adresse bannie ne puisse pas atteindre web1 par la
         redirection.
 \end{itemize}
 
-\section{L'API JSON-RPC et les modules}
+\section{L'interface de pilotage et les modules}
 
-Le serveur SimServer expose les fonctions du simulateur à d'autres
-programmes : lecture des équipements et des mesures, déplacement de stations
-et de points d'accès, exécution de commandes dans un nœud, changement de canal
-ou de bande, bannissement d'adresses, forçage d'une association. Sa sécurité
-repose sur plusieurs mesures :
-\begin{itemize}
-  \item écoute sur 127.0.0.1 uniquement, ports 47800 à 47899 ;
-  \item clé par exécution, comparée en temps constant
-        (\code{hmac.compare\_digest}) ; le registre des simulations ne garde
-        que l'empreinte SHA-256 de la clé ;
-  \item paramètres de chaque requête vérifiés avec \code{inspect.signature}
-        avant l'appel ;
-  \item refus d'une action pendant qu'un terminal travaille sur le nœud.
-\end{itemize}
-Le simulateur charge des modules (add-ons) Python : ils ajoutent un panneau
-au viewer et parlent au réseau par l'API. Le module Intelligent Wi-Fi en est
-l'exemple principal. Toutes les mesures de ce rapport ont été réalisées par
-des scripts qui passent eux aussi par cette API.
+Le simulateur offre une interface de pilotage locale (API) : d'autres
+programmes peuvent lire les équipements et les mesures, déplacer une
+station, exécuter une commande dans un nœud ou forcer une association.
+Elle n'écoute que sur la machine elle-même et exige une clé propre à chaque
+exécution. Le simulateur charge aussi des modules (add-ons) Python, qui
+ajoutent un panneau au viewer et passent par cette interface ; le module
+Intelligent Wi-Fi en est l'exemple principal, et les scripts de mesure
+l'utilisent de la même façon.
 
 \section{Architecture d'itinérance rapide : deux plans}\label{sec-plans}
 
@@ -244,7 +231,7 @@ l'architecture d'itinérance). Deux architectures ont été étudiées
 (\cref{fig-plans,tab-plans}).
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=\linewidth]{figures/plans_ab.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/plans}}
 \caption{Plan A (distribué) et plan B (centralisé)}\label{fig-plans}
 \end{figure}
 
@@ -255,8 +242,8 @@ l'architecture d'itinérance). Deux architectures ont été étudiées
 \tete{Critère} & \tete{Plan A --- distribué} & \tete{Plan B --- centralisé}\\
 \midrule
 Équivalent réel & AP autonomes (OpenWrt, UniFi) & Contrôleur WLAN (Cisco, Aruba)\\
-Changement dans le simulateur & Moyen : options hostapd + réseau wimft0 & Important : un hostapd commun\\
-Risque technique & Échange RRB sur Open vSwitch non éprouvé & Faible pour les clés\\
+Changement dans le simulateur & Moyen : options hostapd + petit réseau entre AP & Important : un hostapd commun\\
+Risque technique & Échange des clés entre AP à travers les commutateurs, non éprouvé & Faible pour les clés\\
 Panne & Limitée à un AP & Un plantage arrête tous les AP\\
 Changement de canal & Un AP redémarre seul & Redémarrage commun à retravailler\\
 Décision & \textbf{Retenu, construit et mesuré} & Gardé en réserve\\
@@ -265,17 +252,11 @@ Décision & \textbf{Retenu, construit et mesuré} & Gardé en réserve\\
 \end{table}
 
 Le plan A a été essayé en premier parce qu'il modifie moins le simulateur et
-garde les AP indépendants. L'obstacle prévu s'est confirmé : les trunks Open
-vSwitch rejettent les trames non étiquetées, donc les trames RRB. Il a été
-levé par un réseau dédié (pont Linux wimft0 et une veth par AP), comme un
-réseau de gestion d'AP réel ; le plan B n'a donc pas été nécessaire.
-
-\section{Le contrôleur SDN}
-
-Un contrôleur SDN court (92 lignes) est fourni en option. Il n'est pas
-utilisé par la topologie de bureau, dont les ponts Open vSwitch fonctionnent
-en mode \emph{standalone} (commutateurs à apprentissage) ; les règles OpenFlow
-d'isolation y sont installées directement.
+garde les AP indépendants. L'obstacle prévu s'est confirmé : les commutateurs
+du réseau rejetaient les trames d'échange de clés entre AP. Il a été levé
+par un petit réseau dédié qui relie les AP entre eux, comme le réseau de
+gestion d'AP d'une installation réelle ; le plan B n'a donc pas été
+nécessaire.
 
 \section{Conclusion}
 

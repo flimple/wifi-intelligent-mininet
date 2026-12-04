@@ -63,7 +63,7 @@ Nous avons développé autour de cet émulateur une application complète en
 Python : un éditeur graphique de topologies, un simulateur qui construit,
 configure et vérifie automatiquement le réseau (SSID multiples, VLAN,
 802.1X/RADIUS, DHCP, pare-feu, DMZ, NAT), un visualiseur 3D en direct et une
-API JSON-RPC locale. Le module d'intelligence artificielle a évolué au fil
+interface de pilotage locale. Le module d'intelligence artificielle a évolué au fil
 des mesures : une première version, fondée sur deux forêts aléatoires
 entraînées sur un modèle de propagation, prédisait un débit que l'émulation
 ne peut pas offrir ; la version finale apprend sur les mesures du réseau
@@ -79,9 +79,11 @@ handoff ramené de \SI{12.9}{s} à \SI{0.7}{s}, des pertes nulles pour les
 stations immobiles après correction du médium radio émulé, 180 tests de
 validation réussis sans aucun échec et un modèle de propagation calibré avec
 une erreur moyenne de \SI{\covMae}{dB}. Mesurée contre des exécutions sans
-auto-pilote, l'IA réduit les pertes des stations mobiles de
-\SI{\testLossOff}{\percent} à \SI{\testLossOn}{\percent} et le temps passé
-à un signal faible de \SI{\testWeakOff}{\percent} à \SI{\testWeakOn}{\percent}.
+auto-pilote et sous faible charge, l'IA réduit les pertes des stations
+mobiles de \SI{\testLossOff}{\percent} à \SI{\testLossOn}{\percent} et le
+temps passé à un signal faible de \SI{\testWeakOff}{\percent} à
+\SI{\testWeakOn}{\percent} ; sous forte charge, le gain n'est plus
+significatif, car l'IA ne voit pas encore la charge des points d'accès.
 
 \medskip\noindent\textbf{Mots-clés :} Wi-Fi, Mininet-WiFi, émulation réseau,
 802.11r, 802.1X, RADIUS, VLAN, DMZ, qualité de service, itinérance,
@@ -101,7 +103,7 @@ dnsmasq, iptables, Open vSwitch) on a single computer.
 Around this emulator we built a complete Python application: a graphical
 topology editor, a simulator that automatically builds, configures and
 validates the network (multiple SSIDs, VLANs, 802.1X/RADIUS, DHCP, firewall,
-DMZ, NAT), a live 3D viewer and a local JSON-RPC API. The artificial
+DMZ, NAT), a live 3D viewer and a local control interface. The artificial
 intelligence module evolved with the measurements: a first version, based on
 two random forests trained on a propagation model, predicted a throughput
 the emulation cannot deliver; the final version learns, from the network's
@@ -116,9 +118,10 @@ On the studied office topology (7 access points broadcasting 3 SSIDs,
 12.9\,s to 0.7\,s, stationary stations reached zero packet loss after fixing
 the emulated radio medium, 180 validation tests passed with no failure, and
 the propagation model was calibrated with a mean error of 1.3\,dB. Measured
-against runs without the auto-pilot, the AI cut the packet loss of moving
-stations from 4.9\,\% to 1.7\,\% and the time spent at a weak signal from
-16\,\% to 4\,\%.
+against runs without the auto-pilot under light load, the AI cut the packet
+loss of moving stations from 4.9\,\% to 1.7\,\% and the time spent at a
+weak signal from 16\,\% to 4\,\%; under heavy load the gain is no longer
+significant, as the AI does not yet see access point load.
 
 \medskip\noindent\textbf{Keywords:} Wi-Fi, Mininet-WiFi, network emulation,
 802.11r, 802.1X, RADIUS, VLAN, DMZ, quality of service, roaming, machine
