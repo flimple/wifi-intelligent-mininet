@@ -12856,6 +12856,21 @@ def range_roam_target(scan, ssid, current, ratio, limit):
     return best[1] if best else None
 
 
+def heard_in_range(scan, ssid, ratio, limit=1.0):
+    """BSSIDs of `ssid` (any SSID when None) in wpa_supplicant's scan
+    results whose AP the station is within range of (distance / range
+    below limit)."""
+    out = []
+    for line in (scan or '').splitlines()[1:]:
+        cols = line.split('\t')
+        if len(cols) < 5 or (ssid and cols[4] != ssid):
+            continue
+        mac = cols[0].strip().lower()
+        if ratio.get(mac) is not None and ratio[mac] < limit:
+            out.append(mac)
+    return out
+
+
 def enforce_range(net, timeout=2):
     """No connection beyond the drawn range. With small ranges even the
     lowest transmit power (1 dBm) carries further in the simulated air than
@@ -12900,6 +12915,35 @@ def enforce_range(net, timeout=2):
             except Exception:
                 link, bssid = '', None
             manual = getattr(intf, 'wim_manual', False)
+            ssid = link_ssid(link) if bssid else None
+            if ssid:
+                intf.wim_last_ssid = ssid
+            # no AP within its range is heard (walls, 5 GHz: the drawn range
+            # can promise more than the radio gives): ignoring every AP
+            # heard left the station with nothing to join, and
+            # wpa_supplicant sat about 14 s before trying the ignored ones
+            # anyway. Then keep what works: ignore nothing until an AP in
+            # range is heard again.
+            if far and (not bssid or bssid in far):
+                try:
+                    if not heard_in_range(
+                            _wpa_cli(sta, intf.name, 'scan_results'),
+                            ssid or getattr(intf, 'wim_last_ssid', None),
+                            ratio):
+                        if bssid and not getattr(intf, 'wim_kept', False):
+                            print('*** range: %s out of range of %s, but no AP '
+                                  'in range is heard: keeping the link' % (
+                                      sta.name, bssid), flush=True)
+                        intf.wim_kept = True
+                        far = set()
+                        if time.monotonic() - getattr(
+                                intf, 'wim_scan_t', -1e9) > 5:
+                            intf.wim_scan_t = time.monotonic()
+                            _wpa_cli(sta, intf.name, 'scan')
+                    else:
+                        intf.wim_kept = False
+                except Exception:
+                    pass
             # a join asked through the API (auto-pilot, Connect) is under
             # way: roaming the station elsewhere made it fail after 28 s
             joining = time.monotonic() - (
