@@ -875,3 +875,255 @@ def qos_doc(path, cover):
     d.bullets([(a, fr(b)) for a, b in pts])
     name = os.path.splitext(os.path.basename(path))[0]
     return d.save(os.path.join(RAP, 'QoS_Mesuree_%s.docx' % name.replace('qos-', '')))
+
+
+# ==================================================== 5. IA : avant / après ====
+CAT7 = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2']
+
+
+def _latest(pattern):
+    import glob
+    found = sorted(glob.glob(os.path.join(DATA, pattern)))
+    return found[-1] if found else None
+
+
+def ab_data():
+    out = {}
+    for c in ('off', 'on'):
+        out[c] = {'session': json.load(open(_latest('session-%s-*.json' % c))),
+                  'heat': json.load(open(_latest('heatmap-%s-*.json' % c)))}
+        q = [p for p in sorted(__import__('glob').glob(os.path.join(DATA, 'qos-*.json')))
+             if ('auto-pilot %s,' % c) in json.load(open(p))['meta'].get('note', '')]
+        out[c]['qos'] = json.load(open(q[-1]))
+        out[c]['qos_path'] = os.path.basename(q[-1])
+    mg = _latest('model-grid-*.json')
+    out['model'] = json.load(open(mg)) if mg else None
+    return out
+
+
+def ab_figures(A):
+    plt = _plt()
+    import matplotlib.colors as mcolors
+    from matplotlib.patches import Rectangle, Patch
+    model = A['model']
+    walls = model['walls'] if model else []
+    apxy = dict((a[0], (a[1], a[2])) for a in model['aps']) if model else {}
+
+    def frame(ax, title):
+        for w in walls:
+            ax.plot([w[0], w[2]], [w[1], w[3]], color='#444444', lw=0.8, zorder=3)
+        for n, (x, y) in apxy.items():
+            ax.plot(x, y, marker='^', ms=7, color=INK, mec='white', mew=1, zorder=5)
+            ax.text(x + 0.6, y + 0.6, n, fontsize=6.5, color=INK, zorder=5)
+        ax.set_xlim(5, 51)
+        ax.set_ylim(-0.5, 25)
+        ax.set_aspect('equal')
+        ax.grid(False)
+        ax.set_title(title, fontsize=9, color=INK)
+        ax.tick_params(labelsize=7)
+
+    def cells(ax, pts, val, cmap, norm):
+        for p in pts:
+            v = val(p)
+            if v is None:
+                ax.add_patch(Rectangle((p['x'] - 2, p['y'] - 2), 4, 4, fc='white', ec='#dddddd', hatch='///', lw=0.5))
+                continue
+            ax.add_patch(Rectangle((p['x'] - 2, p['y'] - 2), 4, 4, fc=cmap(norm(v)), ec='white', lw=1.2))
+
+    figs = {}
+    seq = plt.get_cmap('Blues')
+    # RSSI off / on
+    fig, axs = plt.subplots(1, 2, figsize=(11, 3.6))
+    norm = mcolors.Normalize(-85, -25)
+    for ax, c, t in zip(axs, ('off', 'on'), ('Auto-pilote coupé', 'Auto-pilote actif')):
+        cells(ax, A[c]['heat']['points'], lambda p: p.get('rssi') if p.get('ap') else None, seq, norm)
+        frame(ax, t)
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=seq), ax=axs, fraction=0.025, pad=0.02)
+    cb.set_label('RSSI mesuré (dBm)', fontsize=8)
+    _save(fig, 'ab_rssi.png')
+    figs['rssi'] = 'ab_rssi.png'
+    # RSSI difference (diverging, grey midpoint)
+    fig, ax = plt.subplots(figsize=(6.6, 3.6))
+    off = dict(((p['x'], p['y']), p) for p in A['off']['heat']['points'])
+    div = mcolors.LinearSegmentedColormap.from_list('d', [ORANGE, '#e9e9e9', BLUE])
+    dn = mcolors.TwoSlopeNorm(vmin=-30, vcenter=0, vmax=30)
+
+    def diff(p):
+        o = off.get((p['x'], p['y'])) or {}
+        if p.get('ap') and o.get('ap') and p.get('rssi') is not None and o.get('rssi') is not None:
+            return p['rssi'] - o['rssi']
+        return None
+    cells(ax, A['on']['heat']['points'], diff, div, dn)
+    frame(ax, 'Gain de signal : actif − coupé (dB)')
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm=dn, cmap=div), ax=ax, fraction=0.035, pad=0.02)
+    cb.set_label('dB (bleu : meilleur avec l\'IA)', fontsize=8)
+    _save(fig, 'ab_rssi_diff.png')
+    figs['diff'] = 'ab_rssi_diff.png'
+    # AP choice off / on
+    names = sorted(set(p.get('ap') for c in ('off', 'on') for p in A[c]['heat']['points'] if p.get('ap')),
+                   key=lambda n: int(n[2:]))
+    col = dict((n, CAT7[(int(n[2:]) - 1) % 7]) for n in names)
+    fig, axs = plt.subplots(1, 2, figsize=(11, 3.9))
+    for ax, c, t in zip(axs, ('off', 'on'), ('AP choisi — coupé', 'AP choisi — actif')):
+        for p in A[c]['heat']['points']:
+            a = p.get('ap')
+            ax.add_patch(Rectangle((p['x'] - 2, p['y'] - 2), 4, 4, fc=col.get(a, 'white'), ec='white', lw=1.2,
+                                   hatch=None if a else '///', alpha=0.85))
+        frame(ax, t)
+    fig.legend(handles=[Patch(fc=col[n], label=n) for n in names] + [Patch(fc='white', ec='#999', hatch='///', label='non associé')],
+               loc='lower center', ncol=len(names) + 1, fontsize=7.5, frameon=False, bbox_to_anchor=(0.5, -0.04))
+    _save(fig, 'ab_ap.png')
+    figs['ap'] = 'ab_ap.png'
+    # throughput off / on / model
+    tn = mcolors.Normalize(0, 40)
+    panels = [('off', 'Mesuré — coupé'), ('on', 'Mesuré — actif')] + ([('model', 'Prédit par le modèle de l\'IA')] if model else [])
+    fig, axs = plt.subplots(1, len(panels), figsize=(5.3 * len(panels), 3.4))
+    for ax, (c, t) in zip(axs, panels):
+        pts = model['points'] if c == 'model' else A[c]['heat']['points']
+        cells(ax, pts, lambda p: p.get('tcp_mbps') if (c == 'model' or p.get('ap')) else None, seq, tn)
+        frame(ax, t)
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm=tn, cmap=seq), ax=list(axs), fraction=0.02, pad=0.01)
+    cb.set_label('TCP Mbit/s', fontsize=8)
+    _save(fig, 'ab_tcp.png')
+    figs['tcp'] = 'ab_tcp.png'
+    # parked stations: RSSI and retries
+    import qos_measure as Q
+    stas = ['sta%d' % i for i in range(4, 11)]
+    fig, axs = plt.subplots(1, 2, figsize=(10, 2.8))
+    w = 0.38
+    for ax, (k, fld, lab) in zip(axs, (('rssi', 'dbm', 'RSSI médian (dBm)'), ('retries', 'tx_retries', 'retransmissions (médiane)'))):
+        for i, (c, colr, nm) in enumerate((('off', ORANGE, 'coupé'), ('on', BLUE, 'actif'))):
+            vals = []
+            for s in stas:
+                v = Q._vals(A[c]['qos'], s, k, fld)
+                vals.append(statistics.median(v) if v else 0)
+            xs = [j + (i - 0.5) * w for j in range(len(stas))]
+            ax.bar(xs, vals, width=w, color=colr, edgecolor='white', linewidth=1.5, label=nm)
+        ax.set_xticks(range(len(stas)))
+        ax.set_xticklabels(stas, fontsize=7.5)
+        ax.set_title(lab, fontsize=8.5, color=INK)
+        ax.grid(axis='x', visible=False)
+    axs[0].invert_yaxis()
+    axs[0].legend(fontsize=7.5, frameon=False, loc='lower right')
+    _save(fig, 'ab_fixes.png')
+    figs['fixes'] = 'ab_fixes.png'
+    return figs
+
+
+def ab_doc(cover):
+    import qos_measure as Q
+    A = ab_data()
+    figs = ab_figures(A)
+    d = Doc('Apport de l\'IA : avant / après', 'Réseau Wi-Fi intelligent — IA avant / après')
+    d.cover('Dossier · Mesures', 'Apport de l\'IA : avant / après',
+            'Même simulation, mêmes trajets : auto-pilote coupé, puis actif',
+            cover + [('Simulation', A['off']['session']['simulation'] + ' (2026-12-03, 22:50 → 23:35)'),
+                     ('Données', 'docs/rapport/data/ (session-*, qos-*, heatmap-*, model-grid-*)')], 'Décembre 2026')
+    d.toc(levels='1-2')
+    d.h1('Protocole', new_page=False)
+    d.p('Une seule simulation, sans redémarrage ni modification. Les mêmes mesures ont été prises deux fois, dans le même '
+        'ordre et avec les mêmes réglages : d\'abord auto-pilote coupé (les modèles étaient chargés mais ne décidaient '
+        'rien), puis auto-pilote actif (toutes les 3 s). Dans les deux cas, la règle de portée du simulateur (itinérance '
+        'avant rupture) restait active : on compare l\'itinérance ordinaire à l\'itinérance plus l\'IA.', align='justify')
+    d.table(['Étape', 'Mesure', 'Durée'], [
+        ['1', 'Stations en mouvement sta1–sta3 : 600 pings à 0,2 s vers leur passerelle, événements wpa_supplicant', '2 min'],
+        ['2', 'QoS des 10 stations (qos_measure.py) : 3 tours, ping, iperf3 TCP et UDP vers hwan', '8 min'],
+        ['3', 'Carte mesurée : sta7 placée sur 66 points (grille de 4 m), 8 s d\'attente, puis AP, RSSI, ping, TCP 2 s', '20 min']],
+        'Mesures prises dans chaque condition', [1.2, 12.6, 2.8], size=8.5)
+    d.callout('Écarts de protocole signalés', 'Pendant la première minute de l\'étape 1 « actif », un calcul (entraînement '
+              'du modèle pour la carte prédite) tournait sur la même machine ; il a été arrêté. Première carte rejetée : '
+              'l\'API arrête une station devant un mur (murs de 3 m), la sonde restait bloquée dans une ou deux pièces '
+              '(33 points sur 66 au même signal). Les cartes retenues font monter la sonde à 4 m, la déplacent au-dessus '
+              'des murs et la redescendent à 0 m sur le point (position vérifiée en chaque point). La carte « actif » a été '
+              'mesurée avant la carte « coupé », environ 20 min d\'écart, sans autre changement.')
+
+    d.h1('Résultats en bref', new_page=False)
+    hp = {}
+    for c in ('off', 'on'):
+        pts = A[c]['heat']['points']
+        con = [p for p in pts if p.get('ap')]
+        hp[c] = (len(con), len(pts), statistics.median([p['rssi'] for p in con if p.get('rssi') is not None]),
+                 statistics.median([p['tcp_mbps'] for p in con if p.get('tcp_mbps') is not None]))
+
+    def qmed(c, s, k, fld, fm='%.0f'):
+        v = Q._vals(A[c]['qos'], s, k, fld)
+        return fm % statistics.median(v) if v else 'n/a'
+    rows = [['Points de la carte associés', '%d / %d' % hp['off'][:2], '%d / %d' % hp['on'][:2]],
+            ['RSSI médian de la sonde', '%.0f dBm' % hp['off'][2], '%.0f dBm' % hp['on'][2]],
+            ['Débit TCP médian de la sonde', fr('%.1f Mbit/s' % hp['off'][3]), fr('%.1f Mbit/s' % hp['on'][3])]]
+    for s in ('sta6', 'sta10'):
+        rows.append(['%s (immobile) : AP, RSSI, retransmissions' % s,
+                     '%s, %s dBm, %s' % (Q._assoc(A['off']['qos'], s), qmed('off', s, 'rssi', 'dbm'), qmed('off', s, 'retries', 'tx_retries')),
+                     '%s, %s dBm, %s' % (Q._assoc(A['on']['qos'], s), qmed('on', s, 'rssi', 'dbm'), qmed('on', s, 'retries', 'tx_retries'))])
+    for s in ('sta1', 'sta2', 'sta3'):
+        a, b = A['off']['session']['moving'][s], A['on']['session']['moving'][s]
+        rows.append(['%s (mobile) : pertes, déconnexions, trous (plus long / total)' % s,
+                     fr('%.1f %%, %d, %d (%.1f s / %.1f s)' % (a['loss_pct'], a['log_events'].get('CTRL-EVENT-DISCONNECTED', 0), a['gaps'], a['longest_gap_s'], a['gap_total_s'])),
+                     fr('%.1f %%, %d, %d (%.1f s / %.1f s)' % (b['loss_pct'], b['log_events'].get('CTRL-EVENT-DISCONNECTED', 0), b['gaps'], b['longest_gap_s'], b['gap_total_s']))])
+    d.table(['Mesure', 'Auto-pilote coupé', 'Auto-pilote actif'], rows, 'Avant / après, mêmes mesures', [6.6, 5.0, 5.0], size=8.5)
+
+    d.h1('Cartes mesurées', new_page=False)
+    d.figure(f(figs['rssi']), 'Signal reçu par la sonde en chaque point (carrés hachurés : non associée)', 16.5)
+    d.figure(f(figs['diff']), 'Différence de signal point par point', 11.5)
+    d.figure(f(figs['ap']), 'AP auquel la sonde était associée en chaque point', 16.5)
+    gains = [p['rssi'] - o['rssi'] for p in A['on']['heat']['points']
+             for o in [next((q for q in A['off']['heat']['points'] if q['x'] == p['x'] and q['y'] == p['y']), {})]
+             if p.get('ap') and o.get('ap') and p.get('rssi') is not None and o.get('rssi') is not None]
+    better = sum(1 for g in gains if g > 3)
+    worse = sum(1 for g in gains if g < -3)
+    con = dict((c, [p for p in A[c]['heat']['points'] if p.get('ap')]) for c in ('off', 'on'))
+    weak = dict((c, sum(1 for p in con[c] if p.get('rssi') is not None and p['rssi'] < -75)) for c in con)
+    d.p(fr('Avec l\'IA, la sonde est associée en %d points sur 66 au lieu de %d, et les points à moins de −75 dBm '
+           'passent de %d à %d. Sur les %d points associés dans les deux cas, le signal est meilleur (plus de 3 dB) en %d '
+           'points et moins bon en %d ; ailleurs l\'AP et le signal sont les mêmes (gain médian %.0f dB). L\'IA agit donc '
+           'aux endroits difficiles — bords de couverture, AP lointain conservé — et laisse le reste tel quel.' % (
+               len(con['on']), len(con['off']), weak['off'], weak['on'], len(gains), better, worse,
+               statistics.median(gains))), align='justify')
+    d.figure(f(figs['tcp']), 'Débit TCP mesuré (coupé, actif) et prédit par le modèle de l\'IA', 16.5)
+    mt = sorted(p['tcp_mbps'] for p in A['model']['points']) if A['model'] else [0]
+    d.p(fr('Le débit mesuré ne suit pas le signal : médiane %.1f Mbit/s sans IA et %.1f avec (test TCP de 2 s par point, '
+           'mesuré à 20 min d\'écart). L\'écart va même dans le mauvais sens, mais reste dans la variation de '
+           'l\'émulation, qui plafonne vers 18–23 Mbit/s quel que soit le signal. Le modèle de l\'IA prédit %.0f Mbit/s '
+           'en médiane (de %.0f à %.0f) : il surestime le débit d\'environ deux fois, ce qui confirme qu\'il faut '
+           'l\'entraîner sur des mesures.' % (hp['off'][3], hp['on'][3], statistics.median(mt), mt[0], mt[-1])),
+        align='justify')
+
+    d.h1('Stations immobiles et mobiles', new_page=False)
+    d.figure(f(figs['fixes']), 'Stations immobiles : signal et retransmissions, coupé puis actif', 16)
+    d.p('Sans IA, sta6 et sta10 restaient sur un AP lointain (−78 et −79 dBm) avec des centaines à des milliers de '
+        'retransmissions ; l\'auto-pilote les a ramenées sur l\'AP voisin (−51 et −59 dBm) et les retransmissions sont '
+        'tombées à zéro. Pour les stations mobiles, sta1 n\'est plus déconnectée (4 → 0) et son plus long trou passe '
+        'de 6 s à 0,4 s ; elle s\'est connectée autant de fois (7 puis 6 connexions), donc l\'IA ne la fait pas changer '
+        'd\'AP plus souvent. Ses pertes totales restent proches (8,6 puis 11,4 s) : 57 pings perdus en 40 s pendant que sta1 '
+        's\'éloignait d\'ap3 sans en sortir sur le plan (portée dessinée), avec un signal réel déjà faible à cause des '
+        'murs ; les pings reçus restaient rapides (médiane 2,1 ms), ce n\'est donc pas une surcharge de la machine. '
+        'L\'itinérance vers ap2 a fait cesser les pertes. Correctif prévu : itinérer aussi sur le signal mesuré. Le message « FT: Failed to set PTK » de chaque itinérance est sans effet : le '
+        'noyau refuse la clé avant l\'association, wpa_supplicant la pose 18 ms plus tard, itinérance complète en '
+        '143 ms.', align='justify')
+
+    d.h1('Pourquoi le débit et les pertes changent peu', new_page=False)
+    d.bullets([('Plafond de l\'émulation :', 'les liens filaires sont à 1000 Mbit/s et la topologie ne limite rien, '
+                'pourtant le TCP plafonne vers 18–23 Mbit/s quel que soit le signal (r = 0,09). Chaque trame Wi-Fi passe '
+                'par wmediumd, un programme ordinaire : la cause probable est le débit de ce relais et du processeur. Non '
+                'vérifié ; un iperf3 entre deux hôtes filaires le trancherait.'),
+               ('Une station à la fois :', 'en réel, un client à −79 dBm occupe l\'antenne plus longtemps et ralentit les '
+                'autres clients de l\'AP ; nos tests n\'émettent qu\'une station à la fois, donc cet effet n\'apparaît pas.'),
+               ('Pertes déjà nulles :', 'à l\'arrêt, 0 % dans les deux cas ; il n\'y avait rien à améliorer.'),
+               ('À faire ensuite :', 'itinérer aussi sur le signal mesuré (sous −75 dBm, vers un AP entendu 8 dB plus '
+                'fort), puis refaire 2 min de mesure des stations mobiles ; mesurer avec plusieurs stations qui émettent '
+                'ensemble.')])
+
+    d.h1('Conclusion', new_page=False)
+    d.bullets([('Ce que l\'IA apporte, mesuré :', fr('elle corrige les clients collants (signal +20 à +27 dB, plus de '
+                'retransmissions), associe la sonde en %d points de plus et réduit les points faibles de %d à %d, et '
+                'supprime les déconnexions de la station la plus mobile.' % (
+                    len(con['on']) - len(con['off']), weak['off'], weak['on']))),
+               ('Ce qu\'elle n\'apporte pas ici :', 'un débit plus élevé : le débit de l\'émulation ne dépend presque pas '
+                'du signal, donc un meilleur AP ne se voit pas en Mbit/s tant qu\'une seule station émet.'),
+               ('Une limite trouvée et corrigée :', 'sans IA, la règle de portée a déconnecté sta1 alors que le seul AP '
+                'dans sa portée dessinée (ap1, 5 GHz) n\'était pas entendu ; tous les AP entendus étant ignorés, la station '
+                'est restée 14 s sans rien tenter. Désormais, si aucun AP dans la portée n\'est entendu, la station garde '
+                'son lien (custom_gui.enforce_range, à valider par une nouvelle mesure).'),
+               ('Suite :', 'refaire la comparaison avec plusieurs stations qui émettent en même temps, où le meilleur '
+                'signal se traduira en temps d\'antenne et en débit.')])
+    return d.save(os.path.join(RAP, 'IA_Avant_Apres.docx'))
