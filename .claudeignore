@@ -1,0 +1,34 @@
+# Project exclusion reference. Claude Code reads the matching Read deny rules
+# in .claude/settings.local.json.
+
+# Local simulation data, profiles, add-ons, and runtime outputs
+/src/top/data/**
+/src/top/profile/**
+/src/top/libs/data/**
+/src/top/libs/profile/**
+/src/top/addons/**
+mn[0-9]*_*.apconf
+wifi_measurements.csv
+**/roaming-*/**
+*.log
+*.tmp
+*.bak
+
+# Credentials and private configuration
+.env
+.env.*
+/.aws/**
+
+# Downloaded dependencies, builds, and Python caches
+/src/top/libs/mininet-wifi/**
+/src/top/libs/mininet/**
+/src/top/libs/wmediumd/**
+/src/top/libs/mac80211_hwsim_mgmt/**
+/wmediumd/**
+/mac80211_hwsim_mgmt/**
+/build/**
+/src/top/mininet-launcher
+/src/top/libs/miniedit
+**/__pycache__/**
+*.py[cod]
+/.venv/**

@@ -1,0 +1,25 @@
+\begin{resultat}[title={Ce que l'IA apporte, mesuré}]
+Sur les stations mobiles, l'IA finale réduit les pertes de pings de
+\SI{\testLossOff}{\percent} à \SI{\testLossOn}{\percent} en moyenne
+(\SI{-\testLossGain}{\percent}, $p = \testLossP$), et le temps passé sous
+\SI{-75}{dBm} de \SI{\testWeakOff}{\percent} à \SI{\testWeakOn}{\percent}
+($p$ \testWeakP). Surtout, elle supprime les mauvaises exécutions : sans
+auto-pilote, deux exécutions sur trois dépassent \SI{3}{\percent} de pertes
+(jusqu'à \SI{\testLossOffMax}{\percent}) ; avec l'IA, la pire reste à
+\SI{\testLossOnMax}{\percent}. Le gain porte surtout sur sta2, dont le
+trajet traverse des zones de recouvrement faible : environ \SI{7.7}{\percent}
+de pertes sans auto-pilote, \SI{1.9}{\percent} avec l'IA. Les exécutions de
+contrôle mesurées juste après (sta2 : \SIrange{8.8}{10.2}{\percent}) montrent
+que ce gain n'est pas dû à une simulation devenue plus calme.
+\end{resultat}
+
+\begin{limite}[title=Portée du résultat]
+Deux stations mobiles, une simulation, \SI{2}{min} par exécution : le
+résultat est net mais local. Il vaut pour ce bâtiment, avec une règle
+d'itinérance déjà bonne dans le simulateur ; l'IA ajoute l'anticipation
+(signal à \SI{6}{s} sur le trajet) et le choix de l'AP par la perte
+attendue. Le modèle de perte n'a pas été réajusté sur ces exécutions : l'IA
+mesurée est celle livrée dans le dépôt. Pour les stations immobiles,
+l'apport n'est plus mesurable depuis que la règle du simulateur traite le
+client collant.
+\end{limite}

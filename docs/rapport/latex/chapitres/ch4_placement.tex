@@ -1,0 +1,45 @@
+\section{Placement des points d'accès et résilience}\label{sec-placement}
+
+Le modèle calibré prédit correctement un AP qu'il n'a jamais vu
+(\SI{\covUnseen}{dB} d'erreur) : il peut donc évaluer un AP déplacé, ajouté
+ou en panne, sans relancer la simulation. L'IA explore toutes les positions
+d'une grille de \SI{2}{m} (hors murs) et retient celle qui réduit le plus la
+perte attendue, pour moitié le long des trajets et pour moitié sur le
+bureau.
+
+\paragraph{Placement.} Le meilleur déplacement trouvé (\covMoveAp{} de
+\covMoveFrom{} vers \covMoveTo{}) ramènerait la perte attendue sur le bureau
+de \SI{\covFloorLoss}{\percent} à \SI{\covMoveFloorLoss}{\percent}, et
+l'ajout d'un huitième AP en \covAddAt{} à \SI{\covAddFloorLoss}{\percent}.
+Ces gains sont inférieurs à la précision des mesures : \textbf{l'IA ne
+recommande aucun changement} de l'emplacement des AP. Pour un réseau déjà
+bien dimensionné, c'est la bonne réponse --- et c'est une réponse chiffrée,
+là où la portée dessinée ne permettait pas de conclure.
+
+\paragraph{Résilience.} La même méthode indique ce que coûterait la panne
+de chaque AP (\cref{tab-panne}).
+
+\begin{table}[htbp]\centering\small
+\caption{Perte attendue si un AP tombe en panne (modèle calibré)}\label{tab-panne}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \multicolumn{2}{c}{\tete{Bureau}} & \multicolumn{2}{c}{\tete{Trajets}}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+\tete{AP en panne} & \tete{Perte} & \tete{Zones $>$ \SI{20}{\percent}} & \tete{Perte} & \tete{Zones $>$ \SI{20}{\percent}}\\
+\midrule
+\csname @@input\endcsname data/panne_rows.tex
+\bottomrule
+\end{tabular}
+
+\smallskip\footnotesize Perte attendue : moyenne de $P(\text{perte})$ sur
+les points, chacun servi par le meilleur AP restant. Sans panne :
+\SI{\covFloorLoss}{\percent} sur le bureau.
+\end{table}
+
+\begin{resultat}[title=Ce que l'analyse apporte]
+ap2 est le point d'accès critique pour la couverture : sa panne laisserait
+\SI{\panneHoleAp}{\percent} du bureau dans une zone où plus d'un ping sur
+cinq serait perdu. ap3 est le plus important pour les trajets des stations
+mobiles. Ce sont les deux AP à surveiller en priorité, ou à doubler si le
+bureau devait garantir un service sans interruption.
+\end{resultat}
