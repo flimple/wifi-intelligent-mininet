@@ -266,7 +266,7 @@ py print('\n'.join('%s -> %s %s %s' % (a.name, b.name, ip, 'OK' if ' 0% packet l
 * **Double-click** a device: its details. **D**: devices list. **T / 3 / F**: top view, 3D, fit. **F1**: help. **Ctrl+K**: search.
 * **Tools**: Devices list, Live config, **CLI terminal** (the Mininet prompt inside the viewer), Measure all, Wall cost, Roaming test, Output, Add-ons.
 
-The status line shows the simulation's **id and key** for the simulator API.
+The status line shows the simulation's **id and key** for the simulator API. **Y** (or F2) copies the key; **I** (or F3) copies the full command that starts the Intelligent Wi-Fi add-on on this simulation (paste it in a terminal, then **Allow**).
 
 ## 11. Step 7: measure, automate, analyse
 
@@ -288,7 +288,7 @@ The status line shows the simulation's **id and key** for the simulator API.
   python3 src/wifi/intelligent_wifi.py [<id> <key>]   # asks for them if left out
   ```
 
-  The viewer asks you to **Allow** or **Deny** the add-on. Allowed, it gets a panel with a button per function (its own colours and icons), an activity log and **Disconnect**; closing the panel or Ctrl+C in the script ends it. While connected it may read and change every device. *Intelligent Wi-Fi* optimizes connections (signal and load, with hysteresis), balances load, reconnects lost stations, fixes overlapping channels, runs as an auto-pilot and reports the network. Write your own with `custom_gui.Addon`:
+  The viewer asks you to **Allow** or **Deny** the add-on. Allowed, it gets a panel with a button per function (its own colours and icons), an activity log and **Disconnect**; closing the panel or Ctrl+C in the script ends it. While connected it may read and change every device. *Intelligent Wi-Fi* hands stations off to the AP where the AI predicts the best throughput per client (now and a few seconds ahead on their routine; signal headroom breaks ties; at once when the current AP is about to give poor service; with hysteresis; if a join fails, the next best AP is tried), balances load, reconnects lost stations, fixes overlapping channels, runs as an auto-pilot and reports the network. The models are `src/top/data/ai/model_handoff.json` (risk) and `model_throughput.json` (Mbit/s); missing ones are trained in the background on the running topology, and the previous signal-and-load rule decides meanwhile (and whenever the AI fails). `--model PATH` uses another model, `--no-ai` keeps the rule only; the **AI model** button shows which one decides and retrains. Write your own with `custom_gui.Addon`:
 
   ```python
   addon = Addon(sim_id, key, 'My add-on', 'What it does', icon='wifi')

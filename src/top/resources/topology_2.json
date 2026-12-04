@@ -1,0 +1,157 @@
+{
+  "format": "mininet-wifi-topology",
+  "schema": "normalized",
+  "version": 2,
+  "generator": "custom_edit.py",
+  "created": "2026-11-29T13:12:24",
+  "network": {
+    "mininet_wifi": {
+      "ipBase": "10.0.0.0/8",
+      "autoAssociation": true,
+      "noise_th": -91,
+      "fading_cof": 0
+    },
+    "wmediumd": true,
+    "interference": true,
+    "propagation": {
+      "model": "logDistance",
+      "exp": 4
+    }
+  },
+  "accessPoints": [
+    {
+      "name": "ap1",
+      "params": {
+        "ssid": "ap1-ssid",
+        "mode": "g",
+        "channel": "1",
+        "range": 40,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "position": "33.73,54.37,0",
+        "failMode": "standalone"
+      },
+      "band": "2.4"
+    }
+  ],
+  "stations": [
+    {
+      "name": "sta1",
+      "params": {
+        "mode": "g",
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "position": "25.22,40.36,0"
+      }
+    },
+    {
+      "name": "sta2",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "position": "16.35,59.15,0",
+        "mode": "g"
+      }
+    }
+  ],
+  "cars": [],
+  "hosts": [
+    {
+      "name": "h1",
+      "params": {
+        "ip": "10.0.0.3/8",
+        "position": "51.8,62.66,0"
+      }
+    }
+  ],
+  "switches": [
+    {
+      "name": "s1",
+      "params": {
+        "cls": "OVSKernelSwitch",
+        "position": "43.04,59.05,0",
+        "dpid": "0000000000000002",
+        "failMode": "standalone"
+      }
+    }
+  ],
+  "controllers": [],
+  "links": [
+    {
+      "type": "wired",
+      "node1": "s1",
+      "node2": "ap1",
+      "cls": null,
+      "params": {}
+    },
+    {
+      "type": "wired",
+      "node1": "h1",
+      "node2": "s1",
+      "cls": null,
+      "params": {}
+    },
+    {
+      "type": "wifi",
+      "node1": "sta1",
+      "node2": "ap1",
+      "cls": null,
+      "params": {}
+    },
+    {
+      "type": "wifi",
+      "node1": "sta2",
+      "node2": "ap1",
+      "cls": null,
+      "params": {}
+    }
+  ],
+  "start": {
+    "ap1": [],
+    "s1": []
+  },
+  "walls": [],
+  "editor": {
+    "pictures": []
+  },
+  "view": {
+    "last": {
+      "yaw": -0.9636,
+      "pitch": 0.57353,
+      "target": [
+        50.0,
+        50.0,
+        0.0
+      ],
+      "span": 43.8101,
+      "pan": [
+        0.5443,
+        14.0283
+      ],
+      "by": "editor",
+      "time": "2026-11-29T13:12:24"
+    }
+  },
+  "dhcp": [
+    {
+      "name": "dhcp1",
+      "software": "dnsmasq",
+      "node": "h1",
+      "range": [
+        "192.168.10.100",
+        "192.168.10.199"
+      ],
+      "lease_s": 3600
+    }
+  ],
+  "vlans": [],
+  "firewalls": [],
+  "auth": [],
+  "routines": []
+}
