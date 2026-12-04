@@ -11,7 +11,7 @@ Le projet s'est construit par étapes successives, chacune s'appuyant sur la
 précédente (\cref{fig-etapes,tab-etapes}).
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=\linewidth]{figures/etapes.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/etapes}}
 \caption{Étapes successives du projet}\label{fig-etapes}
 \end{figure}
 
@@ -24,7 +24,7 @@ précédente (\cref{fig-etapes,tab-etapes}).
 1. Prise en main & Comprendre Mininet-WiFi et ses limites & Premiers scripts de topologie ; constat des limites de la console\\
 2. Éditeur & Dessiner un réseau plutôt que l'écrire & Éditeur Tkinter, format JSON normalisé, export en script autonome\\
 3. Simulateur & Configurer automatiquement un vrai réseau & NetConfig : SSID, sécurité, VLAN, routage, DHCP, RADIUS, pare-feu\\
-4. Viewer et API & Observer et piloter le réseau en marche & Viewer 3D, API JSON-RPC locale, modules (add-ons)\\
+4. Viewer et API & Observer et piloter le réseau en marche & Viewer 3D, interface de pilotage locale, modules (add-ons)\\
 5. IA hors ligne & Modéliser le signal et la qualité de service & Forêts aléatoires, cartes de couverture, plan de canaux\\
 6. Intelligent Wi-Fi & Décider en ligne du meilleur AP & Auto-pilote de handoff avec garde-fous\\
 7. Topologie bureau & Un réseau d'entreprise réaliste & 7 AP, 3 SSID, 6 VLAN, DMZ, NAT, pare-feu par défaut « drop »\\
@@ -47,7 +47,7 @@ partagent un modèle de données unique, la topologie JSON, qui sert à
 dessiner, à vérifier, à construire, à exporter et à piloter le réseau.
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=0.92\linewidth]{figures/architecture.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/architecture}}
 \caption{Architecture globale du système en quatre couches}\label{fig-archi}
 \end{figure}
 
@@ -56,7 +56,7 @@ dessiner, à vérifier, à construire, à exporter et à piloter le réseau.
         vérification du système), l'éditeur graphique, le viewer 3D et le
         terminal Mininet intégré.
   \item \textbf{Couche application} : la construction du réseau
-        (\code{build\_network}), sa configuration en 11 étapes
+        (\code{build\_network}), sa configuration en étapes ordonnées
         (\code{NetConfig}), la vérification de démarrage (\code{Validator})
         et le serveur API (\code{SimServer}).
   \item \textbf{Couche intelligence} : le module Intelligent Wi-Fi qui décide
@@ -79,7 +79,7 @@ les services, \code{Validator} vérifie le résultat, et le viewer et l'API
 prennent le relais.
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=0.92\linewidth]{figures/chaine_app.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/chaine}}
 \caption{De l'éditeur au réseau émulé : la chaîne de l'application}\label{fig-chaine}
 \end{figure}
 
@@ -97,7 +97,7 @@ routeur-pare-feu r1, un serveur interne h1, un serveur RADIUS, un serveur web
 en DMZ et un hôte qui joue le rôle d'Internet (\cref{fig-topo}).
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=\linewidth]{figures/topologie.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/topologie}}
 \caption{Topologie de bureau avec DMZ}\label{fig-topo}
 \end{figure}
 
@@ -111,12 +111,12 @@ en DMZ et un hôte qui joue le rôle d'Internet (\cref{fig-topo}).
 Un VLAN par SSID & Isoler les populations et filtrer entre elles sur r1 & 802.1Q, ports access des ponts OVS\\
 WPA2-Enterprise (Staff, Admin) & Un compte par personne, révocable, clés propres à chaque session & 802.1X, EAP (PEAP/TTLS), RADIUS\\
 WPA2-PSK (Guest) & Accès simple pour les visiteurs & PSK + poignée de main en 4 temps\\
-Isolation des invités & Un invité ne voit pas les autres & ap\_isolate + règles OpenFlow sur OVS\\
+Isolation des invités & Un invité ne voit pas les autres & ap\_isolate + règles de filtrage sur les commutateurs\\
 VLAN de gestion 50 & Administrer AP et commutateur hors des VLAN clients & Ports internes OVS, arp\_ignore\\
-DMZ (VLAN 60) & Exposer web1 sans ouvrir le réseau interne & iptables : WIM-DMZ, DNAT 80/443\\
+DMZ (VLAN 60) & Exposer web1 sans ouvrir le réseau interne & Pare-feu de r1 : redirection 80/443 vers web1, DMZ isolée du réseau interne\\
 PAT vers Internet & Une seule adresse publique pour tout le site & MASQUERADE / SNAT sur r1-wan\\
 Pare-feu par défaut « drop » & Tout ce qui n'est pas autorisé est bloqué & iptables + suivi de connexions\\
-802.11r sur tous les SSID & Changer d'AP sans couper les flux & FT-EAP / FT-PSK, trames RRB sur wimft0\\
+802.11r sur tous les SSID & Changer d'AP sans couper les flux & Clés transmises d'un AP à l'autre (\cref{sec-ft})\\
 Portée \SI{15}{m}, ap6 en canal 44 & Couvrir les trajets avec recouvrement & Calcul de couverture (\cref{fig-portee})\\
 \bottomrule
 \end{tabularx}
@@ -180,8 +180,7 @@ mesuré et à l'analyse de couverture par l'IA.
 50 & gestion & 192.168.50.0/24 & 192.168.50.1 & ap1--ap7 .101--.107, s1 .110 & statique\\
 60 & DMZ & 192.168.60.0/24 & 192.168.60.1 & web1 .10 & statique\\
 --- & WAN & 192.0.2.0/24 & --- & r1-wan .1, hwan .2 & statique\\
---- & RADIUS & 10.254.254.1 $\leftrightarrow$ .2 & --- & hostapd $\leftrightarrow$ FreeRADIUS & veth\\
---- & 802.11r & pont wimft0 (sans IP) & --- & apN-ft de chaque AP & couche 2\\
+--- & RADIUS & 10.254.254.1 $\leftrightarrow$ .2 & --- & hostapd $\leftrightarrow$ FreeRADIUS & lien virtuel\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -192,7 +191,7 @@ documentation, afin de ne jamais entrer en conflit avec un réseau réel.
 \section{Les protocoles et leur fonctionnement}
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=0.92\linewidth]{figures/pile.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/pile}}
 \caption{Protocoles utilisés, couche par couche}\label{fig-pile}
 \end{figure}
 
@@ -203,17 +202,14 @@ documentation, afin de ne jamais entrer en conflit avec un réseau réel.
 \tete{Protocole} & \tete{Où} & \tete{À quoi il sert ici}\\
 \midrule
 802.11 a/g/n & radios hwsim des AP et stations & association, trames de données, 3 BSS par AP\\
-802.11r (FT) & hostapd, wpa\_supplicant, wimft0 & itinérance sans refaire l'authentification\\
+802.11r (FT) & AP et stations & itinérance sans refaire l'authentification\\
 802.1X / EAP & station $\leftrightarrow$ AP & authentification par compte (Staff, Admin)\\
 RADIUS (UDP 1812) & AP $\leftrightarrow$ FreeRADIUS & vérifier le compte, fournir la clé maîtresse\\
 4-way handshake & station $\leftrightarrow$ AP & clés de session PTK et de groupe GTK\\
 802.1Q & trunks AP--s1--r1 & transporter les 6 VLAN sur un même lien\\
-OpenFlow (OVS) & ponts des AP, s1 & isolation des invités\\
 DHCP & dnsmasq sur r1 & adresses des stations Wi-Fi, par VLAN\\
 NAT / PAT & r1-wan & sortie vers Internet ; redirections 80/443 vers web1\\
 iptables + conntrack & r1 & pare-feu à états, DMZ, listes de bannissement\\
-Netlink (genl hwsim) & noyau $\leftrightarrow$ wmediumd & transport des trames radio émulées\\
-JSON-RPC sur TCP local & simulateur $\leftrightarrow$ modules & mesures et commandes (IA, scripts)\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -221,7 +217,7 @@ JSON-RPC sur TCP local & simulateur $\leftrightarrow$ modules & mesures et comma
 \subsection{Connexion d'une station : 802.11, 802.1X, RADIUS, clés, DHCP}
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=0.9\linewidth]{figures/connexion.png}
+\resizebox{\linewidth}{!}{\input{figures/tikz/connexion}}
 \caption{Connexion d'une station Corp-Staff}\label{fig-connexion}
 \end{figure}
 
@@ -233,42 +229,96 @@ passe et seule la poignée de main a lieu. La station demande ensuite son
 adresse en DHCP ; l'AP place ses trames dans le VLAN du SSID et r1 répond sur
 la sous-interface de ce VLAN.
 
-\subsection{Itinérance rapide : IEEE 802.11r}
+\subsection{Itinérance rapide : IEEE 802.11r}\label{sec-ft}
+
+Sans 802.11r, une station qui change d'AP refait toute sa connexion :
+authentification 802.1X auprès du serveur RADIUS, puis poignée de main en
+quatre temps. Sur Corp-Staff, cela coupait le trafic pendant
+\SI{12.9}{s}. Avec 802.11r (\emph{Fast BSS Transition}), la clé obtenue à
+la première connexion est réutilisée : le nouvel AP la récupère auprès de
+l'ancien, et la station n'a plus que deux échanges courts à faire avec lui
+(\cref{fig-ft}).
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=0.9\linewidth]{figures/ft.png}
-\caption{Itinérance 802.11r : clés transmises entre AP par le pont wimft0}\label{fig-ft}
+\begin{tikzpicture}[font=\small, >={Stealth[length=2.4mm]},
+  acteur/.style={draw=bleu, fill=bleuclair, rounded corners=2pt, minimum width=2.6cm, minimum height=7mm, font=\small\sffamily\bfseries},
+  msg/.style={->, thick, draw=gris},
+  lbl/.style={above, inner sep=1.5pt, font=\footnotesize}]
+\node[acteur] (S) at (0,0) {Station};
+\node[acteur] (A1) at (4.2,0) {Ancien AP};
+\node[acteur] (A2) at (8.4,0) {Nouvel AP};
+\node[acteur] (R) at (12.4,0) {RADIUS};
+\foreach \n in {S,A1,A2,R} \draw[gris!50, dashed] (\n.south) -- ++(0,-9.0);
+% phase 1
+\fill[bleuclair!50] (-1.4,-0.75) rectangle (13.8,-3.55);
+\node[anchor=north west, font=\footnotesize\sffamily\bfseries, text=bleu] at (-1.35,-0.8) {1. Première connexion (une seule fois)};
+\draw[msg, <->] (0,-1.75) -- node[lbl]{authentification 802.1X (compte, mot de passe)} (12.4,-1.6);
+\draw[msg] (12.4,-2.3) -- node[lbl]{clé maîtresse} (4.2,-2.3);
+\draw[msg, <->] (0,-3.0) -- node[lbl]{poignée de main en 4 temps} (4.2,-3.0);
+% phase 2
+\fill[vertclair!70] (-1.4,-3.85) rectangle (13.8,-8.75);
+\node[anchor=north west, font=\footnotesize\sffamily\bfseries, text=vert] at (-1.35,-3.9) {2. Changement d'AP avec 802.11r};
+\draw[msg] (0,-4.85) -- node[lbl]{\enquote{je viens de l'ancien AP}} (8.4,-4.7);
+\draw[msg] (8.4,-5.5) -- node[lbl]{demande la clé} (4.2,-5.5);
+\draw[msg] (4.2,-6.3) -- node[lbl]{clé dérivée} (8.4,-6.3);
+\draw[msg] (8.4,-7.1) -- node[lbl]{clés prêtes} (0,-7.1);
+\draw[msg, <->] (0,-7.9) -- node[lbl]{réassociation : trafic repris} (8.4,-7.9);
+\node[font=\footnotesize, text=vert, align=center] at (12.4,-6.3) {RADIUS\\non sollicité};
+\end{tikzpicture}
+\caption{Itinérance 802.11r : la clé de la première connexion est transmise au nouvel AP ; le changement passe de \SI{12.9}{s} à \SI{0.7}{s}}\label{fig-ft}
 \end{figure}
 
-\begin{itemize}
-  \item \textbf{Hiérarchie de clés} : à la première connexion, l'AP d'origine
-        (R0KH) garde une PMK-R0 ; chaque AP du même domaine de mobilité
-        (R1KH) peut en recevoir une PMK-R1.
-  \item \textbf{Domaine de mobilité} : un par SSID, identique sur les 7 AP,
-        calculé à partir du nom du SSID.
-  \item \textbf{Transport entre AP} : les trames RRB passent sur un pont Linux
-        dédié, wimft0, relié à chaque AP par une veth apN-ft ; les trunks OVS
-        ne transportent que des trames étiquetées et ne pouvaient pas servir.
-  \item \textbf{Compatibilité} : FT-EAP et FT-PSK coexistent avec WPA-EAP et
-        WPA-PSK ; une station sans 802.11r se connecte comme avant.
-\end{itemize}
+Les AP s'échangent ces clés par un petit réseau interne qui leur est
+réservé. Une station qui ne connaît pas 802.11r se connecte comme avant.
 
 \subsection{Routage, NAT et filtrage sur r1}
 
-Le routeur r1 fonctionne en routeur sur un bras (\emph{router-on-a-stick}) :
-une sous-interface par VLAN sur le trunk. Les réseaux internes sortent vers
-Internet avec l'adresse 192.0.2.1 (PAT), et les connexions TCP 80 et 443
-arrivant sur r1-wan sont redirigées vers web1 en DMZ. L'ordre des chaînes
-iptables traversées est donné par la \cref{fig-chaines}, et la politique de
-ping qui en résulte par le \cref{tab-politique}.
+Le routeur r1 relie tous les VLAN entre eux et à Internet. Il a une
+sous-interface par VLAN sur un même lien (\emph{router-on-a-stick}) et
+joue aussi le rôle de pare-feu. Chaque paquet qui le traverse passe par les
+étapes de la \cref{fig-chaines}.
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=0.92\linewidth]{figures/chaines_r1.png}
-\caption{Ordre des chaînes traversées sur r1}\label{fig-chaines}
+\begin{tikzpicture}[font=\small, >={Stealth[length=2.4mm]}, node distance=5mm,
+  etape/.style={draw=orange, fill=orangeclair, rounded corners=3pt, align=left, text width=10.2cm, inner sep=5pt, font=\footnotesize},
+  point/.style={draw=gris, fill=grisclair, rounded corners=3pt, align=center, minimum width=3cm, minimum height=7mm, font=\footnotesize}]
+\node[point] (in) {Paquet reçu par r1};
+\node[etape, below=of in] (dnat) {\textbf{1. Redirection} --- une connexion web (TCP 80 / 443) venant
+d'Internet est envoyée au serveur web1, en DMZ.};
+\node[etape, below=of dnat] (fw) {\textbf{2. Filtrage}, dans cet ordre :\\[2pt]
+\hspace*{6pt}a. adresse bannie $\rightarrow$ \textbf{bloqué}\\
+\hspace*{6pt}b. connexion web redirigée vers web1 (étape 1) $\rightarrow$ autorisé\\
+\hspace*{6pt}c. nouvelle connexion de la DMZ vers le réseau interne $\rightarrow$ \textbf{bloqué}\\
+\hspace*{6pt}d. réponse à une connexion déjà acceptée $\rightarrow$ autorisé\\
+\hspace*{6pt}e. flux prévu par la politique (\cref{tab-politique}) $\rightarrow$ autorisé\\
+\hspace*{6pt}f. tout le reste $\rightarrow$ \textbf{bloqué}};
+\node[etape, below=of fw] (nat) {\textbf{3. Traduction d'adresse} --- vers Internet, l'adresse interne
+est remplacée par l'adresse publique 192.0.2.1.};
+\node[point, below=of nat] (out) {Paquet envoyé};
+\foreach \a/\b in {in/dnat, dnat/fw, fw/nat, nat/out} \draw[->, thick, gris] (\a) -- (\b);
+\end{tikzpicture}
+\caption{Les étapes d'un paquet dans le routeur-pare-feu r1}\label{fig-chaines}
 \end{figure}
 
+\begin{itemize}
+  \item \textbf{Redirection} : une connexion web (TCP 80 ou 443) qui arrive
+        d'Internet sur l'adresse publique est envoyée au serveur web1, en
+        DMZ.
+  \item \textbf{Filtrage} : le principe est \enquote{tout ce qui n'est pas
+        autorisé est bloqué}. Les réponses à une connexion déjà acceptée
+        passent toujours (pare-feu \emph{à états}) ; les adresses bannies
+        sont bloquées en premier ; la DMZ ne peut pas ouvrir de connexion
+        vers le réseau interne. Les mêmes règles protègent r1 lui-même.
+  \item \textbf{Traduction d'adresse} : tout le site sort vers Internet avec
+        une seule adresse publique, 192.0.2.1 (PAT).
+\end{itemize}
+
+La politique qui en résulte pour le ping est donnée par le
+\cref{tab-politique} : chaque case indique si une station de la ligne peut
+joindre la machine de la colonne.
+
 \begin{table}[htbp]\centering\small
-\caption{Ping (ICMP) autorisé par la politique de r1, calculé par \code{policy\_verdict}}\label{tab-politique}
+\caption{Ping autorisé par la politique de r1 (ligne : source ; colonne : destination)}\label{tab-politique}
 \begin{tabular}{@{}lcccccccc@{}}
 \toprule
 \tete{De \textbackslash{} vers} & \tete{sta1} & \tete{sta6} & \tete{sta2} & \tete{sta4} & \tete{sta5} & \tete{h1} & \tete{web1} & \tete{hwan}\\

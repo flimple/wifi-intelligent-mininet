@@ -80,11 +80,20 @@ def moving_runs(cond):
     return out
 
 
+def loss_pct(m):
+    """Loss %, not counting pings not yet sent when the run was read (a
+    final missing block starting at >= 125 s: the ping started late)."""
+    gaps = m.get('gap_list') or []
+    late = gaps[-1]['lost'] if gaps and gaps[-1]['after_s'] >= 125 else 0
+    sent = m['sent'] - late
+    return 100.0 * (sent - m['received']) / sent
+
+
 def metrics(m):
     sig = m.get('signal') or []
     weak = sum(1 for _, _, v in sig if v <= -76)
     changes = sum(1 for a, b in zip(sig, sig[1:]) if a[1] != b[1])
-    return {'loss': m['loss_pct'], 'weak': 100.0 * weak / max(1, len(sig)),
+    return {'loss': loss_pct(m), 'weak': 100.0 * weak / max(1, len(sig)),
             'changes': changes, 'gap': m['longest_gap_s']}
 
 
@@ -359,6 +368,80 @@ def ai_test():
     print('test loss/weak', per_run(offp, 'loss'), per_run(onp, 'loss'))
 
 
+def load_test():
+    """Moving stations under 16 Mbit/s of background load, off vs on."""
+    off, on = moving_runs('off-load'), moving_runs('on-load')
+    if not off or not on:
+        return
+    rows = []
+    for s in ('sta1', 'sta2'):
+        a = [metrics(r['moving'][s])['loss'] for r in off]
+        b = [metrics(r['moving'][s])['loss'] for r in on]
+        rows.append('%s & %s & %s & %s & %s\\\\' % (
+            s, ' / '.join(num(x, 1) for x in a), num(st.mean(a), 1),
+            ' / '.join(num(x, 1) for x in b), num(st.mean(b), 1)))
+    per = lambda rs: [st.mean(metrics(r['moving'][s])['loss']
+                              for s in ('sta1', 'sta2')) for r in rs]
+    po, pn = per(off), per(on)
+    p, _ = perm_p(po, pn)
+    rows.append('\\midrule')
+    rows.append('Moyenne & & %s & & %s\\\\' % (num(st.mean(po), 1),
+                                                 num(st.mean(pn), 1)))
+    with open(os.path.join(OUT, 'load_rows.tex'), 'w') as f:
+        f.write('\n'.join(rows) + '\n')
+    macro('loadOff', num(st.mean(po), 1))
+    macro('loadOn', num(st.mean(pn), 1))
+    macro('loadP', ('%.2f' % p).replace('.', '{,}'))
+    gap = lambda rs: max(g['gap_s'] for r in rs for s in ('sta1', 'sta2')
+                         for g in (r['moving'][s]['gap_list'] or [{'gap_s': 0}])
+                         if g.get('after_s', 0) < 125)
+    macro('loadGapOff', num(gap(off), 1))
+    macro('loadGapOn', num(gap(on), 1))
+    d = json.load(open(os.path.join(DATA, 'load-summary-20261204.json')))
+    for k, name in (('final_ai_no_load', 'Calm'), ('final_ai_under_load', 'Load')):
+        macro('joins%s' % name, d[k]['moves'])
+        macro('joinsFail%s' % name, d[k]['failed_joins'])
+        macro('joinsPct%s' % name,
+              num(100.0 * d[k]['failed_joins'] / d[k]['moves'], 0))
+    # same-signal loss, with and without load
+    import loss_model as LM_
+    def bins(pats):
+        rs = []
+        for pat in pats:
+            for path in sorted(glob.glob(os.path.join(DATA, 'moving-%s-2*.json'
+                                                      % pat))):
+                rs += [r for r in LM_._samples(path) if not r[3]]
+        return rs
+    calm, load = bins(['off-v2', 'off-v3', 'off-v5', 'on-v5']), \
+        bins(['off-load', 'on-load'])
+    out = []
+    for lo, hi in ((-70, -60), (-75, -70), (-80, -75)):
+        cells = []
+        for rs in (calm, load):
+            sel = [r for r in rs if lo <= r[0] < hi]
+            cells.append(num(100.0 * sum(r[2] for r in sel)
+                             / sum(r[1] for r in sel), 1))
+        out.append('\\SIrange{%d}{%d}{dBm} & %s & %s\\\\' % (lo, hi, *cells))
+    with open(os.path.join(OUT, 'load_bins_rows.tex'), 'w') as f:
+        f.write('\n'.join(out) + '\n')
+
+
+def model_compare():
+    d = json.load(open(os.path.join(DATA, 'model-compare-20261204.json')))
+    shipped = LM.load()
+    rows = ['%s & %s & %s\\\\' % (q, num(100 * LM.loss_prob(shipped, float(q)), 1),
+                                    num(v['forest'], 1))
+            for q, v in d['curve'].items() if q in ('-70', '-74', '-75', '-76',
+                                                    '-78', '-80', '-86', '-90')]
+    with open(os.path.join(OUT, 'model_rows.tex'), 'w') as f:
+        f.write('\n'.join(rows) + '\n')
+    macro('cmpRuns', d['held_out_runs'])
+    macro('cmpForestBetter', d['forest_better_runs'])
+    macro('cmpGain', num(d['mean_gain_pct'], 0))
+    macro('cmpMinDbm', '%d' % round(d['min_dbm_seen']))
+    macro('cmpBelow', d['seconds_below_82'])
+
+
 def main():
     loss_figures()
     summary = offon_table()
@@ -366,6 +449,8 @@ def main():
         pass
     sticky_table()
     ai_test()
+    load_test()
+    model_compare()
     if len(sys.argv) > 1:
         coverage(sys.argv[1])
     extra = os.path.join(OUT, 'extra_macros.tex')

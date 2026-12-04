@@ -9,7 +9,7 @@ d'une bonne règle.
 
 C'est le cas classique du \emph{sticky client} : une station reste associée
 à un AP lointain alors qu'un AP proche est disponible. Lors de la première
-comparaison (3 décembre, première version de l'IA), deux stations
+comparaison (première version de l'IA), deux stations
 immobiles étaient dans ce cas sans auto-pilote : sta6 à \SI{-78}{dBm} et
 sta10 à \SI{-79}{dBm}, avec respectivement \num{1517} et \num{2942}
 retransmissions en trois tours de mesure. Avec l'auto-pilote, elles sont
@@ -18,10 +18,9 @@ retransmissions sont tombées à 0. La carte de la sonde est passée de 57 à
 65 points associés sur 66.
 
 Ce résultat a conduit à ajouter au simulateur une règle d'itinérance sur
-le signal (\cref{sec-regle-portee}). Le test a été refait le 4 décembre
-sans auto-pilote : sta6, imposée sur ap1, est revenue sur ap6
-(\SI{-52}{dBm}) en moins de \SI{5}{s}, sans aucune perte sur 200 pings
-(\code{sticky-off-*.json}). Le cas du client collant est donc désormais
+le signal (\cref{sec-regle-portee}). Le test a ensuite été refait sans
+auto-pilote : sta6, imposée sur ap1, est revenue sur ap6 (\SI{-52}{dBm})
+en moins de \SI{5}{s}, sans aucune perte sur 200 pings. Le cas du client collant est donc désormais
 traité par la règle elle-même ; l'IA n'y apporte plus de gain mesurable, et
 ce n'est plus là qu'il faut le chercher.
 
@@ -46,3 +45,72 @@ mesurées, encadrées par des exécutions sans auto-pilote avant et après.
 \end{table}
 
 \input{chapitres/ch5_ia_moving}
+
+\subsection{Stations en mouvement sous charge}\label{sec-ia-charge}
+
+Les mesures précédentes ont été faites sous faible charge : seules les deux
+stations mobiles envoyaient du trafic (des pings, quelques kbit/s). Pour
+voir si la charge change le résultat, le test a été repris avec un trafic
+de fond : quatre stations immobiles (sta4 sur ap2, sta8 sur ap3, sta6 sur
+ap6, sta5 sur ap5) envoient chacune \SI{4}{Mbit/s} en UDP vers l'hôte
+Internet, soit \SI{16}{Mbit/s}, environ \SI{75}{\percent} du plafond du
+médium émulé (\cref{tab-plafond}). Trois exécutions sans auto-pilote et
+trois avec l'IA finale, en alternance.
+
+\begin{table}[htbp]\centering\small
+\caption{Pertes des stations mobiles sous \SI{16}{Mbit/s} de trafic de fond (\%)}\label{tab-charge}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \multicolumn{2}{c}{\tete{Sans auto-pilote}} & \multicolumn{2}{c}{\tete{Avec l'IA}}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+\tete{Station} & \tete{Exécutions} & \tete{Moyenne} & \tete{Exécutions} & \tete{Moyenne}\\
+\midrule
+\csname @@input\endcsname data/load_rows.tex
+\bottomrule
+\end{tabular}
+
+\smallskip\footnotesize Les quatre flux de fond ont reçu
+\SI{4}{Mbit/s} chacun, sans perte.
+\end{table}
+
+\begin{table}[htbp]\centering\small
+\caption{Pertes de pings à signal égal, sans et avec charge (\%)}\label{tab-charge-signal}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\tete{Signal} & \tete{Faible charge} & \tete{Sous charge}\\
+\midrule
+\csname @@input\endcsname data/load_bins_rows.tex
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Lecture.}
+\begin{itemize}
+  \item \textbf{À signal égal}, la charge ajoute environ un point de pertes
+        aux bons signaux et presque rien aux signaux faibles
+        (\cref{tab-charge-signal}) : dans cet émulateur, le signal reste
+        le facteur principal, ce qui justifie a posteriori un modèle à une
+        variable.
+  \item \textbf{sta2} profite toujours nettement de l'IA : ses pertes sont
+        divisées par quatre environ, à chaque exécution.
+  \item \textbf{sta1} a subi un échec : son signal s'est effondré, l'IA a
+        choisi ap2 (\SI{-48}{dBm}), qui portait le flux de sta4 ; la
+        demande d'authentification est restée sans réponse \SI{28}{s}, et
+        la station est restée sur un lien mort (143 pings perdus). Sous
+        charge, \joinsFailLoad{} changements d'AP demandés sur
+        \joinsLoad{} ont échoué (\SI{\joinsPctLoad}{\percent}), contre
+        \joinsFailCalm{} sur \joinsCalm{} sans charge.
+  \item \textbf{Globalement}, la moyenne passe de \SI{\loadOff}{} à
+        \SI{\loadOn}{\percent}, mais l'écart n'est pas significatif
+        ($p = \loadP$, trois exécutions par condition).
+\end{itemize}
+
+\begin{limite}[title=Ce que montre le test sous charge]
+Le modèle de perte reste valable sous charge ; ce qui manque, c'est la
+connaissance de la charge au moment de \emph{choisir} et \emph{d'exécuter}
+un changement d'AP. L'IA ne voit pas qu'un AP est occupé et attend trop
+longtemps une association qui n'aboutit pas. Deux corrections sont
+identifiées : abandonner un changement après quelques secondes au profit
+de l'AP suivant ou de la règle du simulateur, puis ajouter la charge des
+AP comme seconde variable du modèle, mesurée sous différentes charges.
+\end{limite}
