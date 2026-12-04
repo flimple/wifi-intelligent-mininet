@@ -1,0 +1,87 @@
+\chapter{Installation et lancement}
+
+\paragraph{Installation (Ubuntu ou Arch Linux)}
+\begin{lstlisting}
+git clone https://github.com/flimple/wifi-intelligent-mininet
+cd wifi-intelligent-mininet && ./install_deps.sh
+\end{lstlisting}
+
+\paragraph{Lancement de l'application}
+\begin{lstlisting}
+sudo python3 src/top/launcher.py
+\end{lstlisting}
+
+\paragraph{Module Intelligent Wi-Fi} (identifiant et clé affichés par la
+simulation ; l'option \code{--every 3} fixe la période de l'auto-pilote)
+\begin{lstlisting}
+python3 src/wifi/intelligent_wifi.py --id=<ID> --key=<CLE> --every 3
+\end{lstlisting}
+
+\paragraph{IA hors ligne et analyses}
+\begin{lstlisting}
+python3 src/ai/planner.py report <topologie.json>
+python3 src/ai/loss_model.py fit 'docs/rapport/data/moving-*.json'
+python3 src/ai/coverage.py <plan.json> docs/rapport/data/calib-*.json
+\end{lstlisting}
+
+\paragraph{Ce rapport}
+\begin{lstlisting}
+python3 docs/rapport/latex/build_data.py <couverture.json>
+cd docs/rapport/latex && latexmk -pdf rapport.tex
+\end{lstlisting}
+
+\chapter{Commandes utiles dans la console Mininet-WiFi}
+
+\begin{table}[htbp]\centering\small
+\caption{Commandes de diagnostic}\label{tab-commandes}
+\begin{tabularx}{\linewidth}{@{}p{6.4cm}L@{}}
+\toprule
+\tete{Commande} & \tete{Ce qu'elle montre}\\
+\midrule
+\code{sta1 iw dev sta1-wlan0 link} & AP (BSSID), SSID et signal de sta1, ou \enquote{Not connected}\\
+\code{sta1 iw dev sta1-wlan0 scan dump} & AP entendus par sta1, avec l'âge de chaque entrée\\
+\code{ap1 iw dev} & Interfaces de l'AP (une par SSID)\\
+\code{sta1 ip -br -4 addr} & Adresse de sta1 (obtenue par DHCP)\\
+\code{sta1 ping -c 3 192.168.10.1} & Joignabilité de la passerelle\\
+\code{nmcli device status | grep ap} & Interfaces d'AP prises par NetworkManager (doit être vide)\\
+\code{exit} & Arrête la simulation\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\chapter{Données de mesure}
+
+\begin{table}[htbp]\centering\small
+\caption{Fichiers de mesure utilisés dans ce rapport (\code{docs/rapport/data})}\label{tab-fichiers}
+\begin{tabularx}{\linewidth}{@{}p{6.2cm}L@{}}
+\toprule
+\tete{Fichier} & \tete{Contenu}\\
+\midrule
+roaming-20261203.json & Handoffs, validation, pertes avant / après corrections\\
+qos-20261203-204320.json & QoS par station (\cref{tab-qos})\\
+qos-20261203-230133 / -232232.json & QoS sans / avec auto-pilote (première version)\\
+heatmap-off / -on-*.json & Cartes de la sonde sans / avec auto-pilote\\
+ceiling-20261204-003106.json & Plafond de débit (\cref{tab-plafond})\\
+moving-*.json & Tests de mobilité ; données du modèle de perte\\
+moving-off-v5 / -on-v5-*.json & Contrôle et IA finale (\cref{tab-test-ia})\\
+scan-cost-*.json & Coût d'un balayage complet / d'un seul canal\\
+sticky-*.json & Stations immobiles forcées sur un AP lointain\\
+calib-*.json & Campagne de calibration de la couverture\\
+coverage-20261204.json & Carte radio, placement, pannes d'AP (\cref{sec-calibration})\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\ifdefined\repartition
+\chapter{Répartition des tâches}
+\begin{table}[htbp]\centering\small
+\caption{Répartition des tâches au sein du groupe}\label{tab-taches}
+\begin{tabularx}{\linewidth}{@{}p{4.5cm}L@{}}
+\toprule
+\tete{Membre} & \tete{Tâches principales}\\
+\midrule
+\repartition
+\bottomrule
+\end{tabularx}
+\end{table}
+\fi
