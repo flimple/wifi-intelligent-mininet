@@ -1,0 +1,363 @@
+\chapter{L'intelligence artificielle : de la prédiction de débit à la perte mesurée}\label{ch-ia}
+
+Ce chapitre présente le module Intelligent Wi-Fi. Il suit l'ordre dans
+lequel le travail s'est fait : une première version fondée sur un modèle de
+propagation, les mesures qui l'ont invalidée, puis la version finale, qui
+apprend sur le réseau lui-même. Le module agit par l'API du simulateur
+(\cref{sec-plans}) ; il fonctionne comme un \emph{auto-pilote} qui, toutes
+les \SI{3}{s}, observe le réseau, décide et exécute.
+
+\section{Première version : deux forêts aléatoires}\label{sec-ia-v1}
+
+\subsection{Entraînement des modèles}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\linewidth]{figures/entrainement.png}
+\caption{Chaîne d'entraînement des deux modèles de la première version}\label{fig-entrainement}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Terrain} : la topologie fournit positions, puissance et canal
+        des AP, murs et leur atténuation, modèle de propagation.
+  \item \textbf{Échantillonnage} : une grille de points (\SI{2}{m}), sans les
+        points situés dans les murs.
+  \item \textbf{Variables} : 7 variables par point et par AP entendu
+        (\cref{tab-variables}), une ligne par AP, pour que le modèle apprenne
+        aussi ce qu'un AP plus faible donnerait.
+  \item \textbf{Étiquetage} : bruit d'ombrage gaussien
+        ($\sigma = \SI{3}{dB}$), conversion du SINR en débit PHY 802.11
+        (\SIrange{6}{65}{Mbit/s}) multiplié par 0,6 (efficacité MAC/TCP) ;
+        un point est \enquote{mauvais} sous \SI{10}{Mbit/s}.
+  \item \textbf{Modèles} : deux forêts aléatoires \cite{breiman2001} de
+        25 arbres : risque de mauvais service (classification) et débit
+        (régression), enregistrées en JSON (charger un modèle ne peut pas
+        exécuter de code, contrairement à \code{pickle}).
+\end{itemize}
+
+\begin{table}[htbp]\centering\small
+\caption{Les 7 variables d'entrée des modèles de la première version}\label{tab-variables}
+\begin{tabularx}{\linewidth}{@{}p{3.6cm}L@{}}
+\toprule
+\tete{Variable} & \tete{Définition}\\
+\midrule
+best\_rssi\_dbm & Signal de l'AP considéré (log-distance + murs)\\
+second\_rssi\_dbm & Meilleur signal d'un autre AP\\
+best\_wall\_db & Pertes des murs entre l'AP et le point\\
+best\_distance\_m & Distance à l'AP\\
+audible\_aps & Nombre d'AP entendus à $\geq \SI{-82}{dBm}$\\
+cochannel\_dbm & Puissance cumulée des AP du même canal (interférence)\\
+best\_5ghz & 1 si l'AP est en \SI{5}{GHz}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Évaluation hors ligne}
+
+Deux scénarios ont été construits : A, un bureau de référence (1144 lignes
+d'entraînement, dont 59 mauvaises), et B, un bureau dégradé (1118 lignes, dont
+767 mauvaises). Le \cref{tab-modeles} compare la détection des zones
+mauvaises sur le scénario B, sur des points tenus à l'écart, en moyenne sur
+plusieurs graines.
+
+\begin{table}[htbp]\centering\small
+\caption{Détection des zones de mauvais service (scénario B, données modélisées)}\label{tab-modeles}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\tete{Modèle} & \tete{Exactitude} & \tete{F1 (mauvais)} & \tete{AUC}\\
+\midrule
+Seuil RSSI $< \SI{-72}{dBm}$ (référence) & 0,405 & 0,395 & 0,548\\
+Arbre de décision (prof.\ 3) & 0,825 & 0,881 & 0,815\\
+Régression logistique & 0,849 & 0,894 & 0,919\\
+k-NN ($k = 5$) & 0,835 & 0,881 & 0,887\\
+Gradient boosting & 0,841 & 0,886 & 0,917\\
+Random forest (projet) & 0,837 & 0,884 & 0,914\\
+Random forest pondérée & 0,844 & 0,883 & 0,915\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.95\linewidth]{figures/modeles_b.png}
+\caption{Comparaison des modèles, scénario B (données modélisées)}\label{fig-modeles}
+\end{figure}
+
+Tous les modèles appris dépassent largement le simple seuil de signal. Mais
+les variables et les étiquettes proviennent du \emph{même} modèle de
+propagation : la forêt apprend une formule plus un bruit, et ces scores
+mesurent sa capacité à imiter ce modèle, pas la réalité. La décision en
+ligne choisissait l'AP au meilleur débit prédit par client, et changeait
+d'AP pour un gain de \SI{20}{\percent} et \SI{3}{Mbit/s}.
+
+\section{Ce que les mesures ont montré}\label{sec-ia-mesures}
+
+Les mesures du \cref{ch-resultats} ont invalidé l'hypothèse centrale de
+cette première version, à savoir que le débit d'une station dépend de son
+signal.
+
+\begin{enumerate}
+  \item \textbf{Le débit radio émulé est plafonné.} Le lien filaire r1
+        $\rightarrow$ hwan atteint \SI{7451}{Mbit/s}, mais une station Wi-Fi
+        seule n'obtient que \SI{24}{Mbit/s} en TCP (\SI{31.5}{Mbit/s} en
+        UDP), et deux stations sur deux AP de \emph{canaux différents}
+        obtiennent ensemble \SI{20.8}{Mbit/s} (\cref{sec-plafond}). Le
+        plafond est commun à tout le médium émulé : c'est une limite de
+        l'émulateur (wmediumd traite toutes les trames dans un seul
+        processus), pas du réseau conçu.
+  \item \textbf{Le débit ne suit pas le signal.} Sur 29 couples mesurés,
+        la corrélation entre débit et RSSI est de $r = 0{,}09$ entre
+        \SI{-81}{} et \SI{-51}{dBm}.
+  \item \textbf{Ce qui varie avec le signal, ce sont les pertes}, et
+        brutalement : quasiment aucune au-dessus de \SI{-70}{dBm}, de plus
+        en plus au-dessous de \SI{-75}{dBm} (\cref{fig-perte}).
+  \item \textbf{La première version déplaçait des stations bien servies.}
+        Sur 19 décisions mesurées, 13 visaient un gain de débit prédit
+        (jusqu'à \SI{39}{Mbit/s}, un débit que l'émulation ne peut pas
+        donner), et chaque déplacement coûte quelques paquets.
+\end{enumerate}
+
+\begin{cadre}[title=Conséquence]
+L'objectif de l'IA ne pouvait pas rester \enquote{maximiser le débit
+prédit} : dans ce réseau, le débit ne dépend pas du choix de l'AP. La grandeur
+qui en dépend, et que l'utilisateur ressent (coupures de la voix, de la
+vidéo), est la \emph{perte de paquets}. La version finale optimise donc la
+perte, avec un modèle appris sur les mesures elles-mêmes.
+\end{cadre}
+
+\section{Version finale : un modèle de perte appris sur les mesures}\label{sec-modele-perte}
+
+\subsection{Les données}
+
+Les données proviennent de tests de mobilité : pendant que sta1 et sta2
+suivent leur trajet, chacune envoie 600 pings à \SI{0.2}{s} d'intervalle vers
+sa passerelle, et un échantillonneur relève chaque seconde l'AP et le signal
+(\code{iw dev <intf> link}). Chaque seconde donne un échantillon
+(signal, pings envoyés, pings perdus). Les secondes qui encadrent un
+changement d'AP sont mises à part : elles servent à mesurer le coût d'un
+changement.
+
+\subsection{Le modèle}
+
+La probabilité qu'un ping soit perdu est modélisée par une régression
+logistique sur le signal $s$ (en dBm), ajustée par maximum de vraisemblance
+sur les comptes binomiaux :
+\begin{equation}
+  P(\text{perte} \mid s) = \frac{1}{1 + e^{-\left(a + b\,(s + 75)\right)}},
+  \qquad a = \lossA,\quad b = \lossB .
+\end{equation}
+Le modèle s'appuie sur \lossSamples{} secondes mesurées et \lossChanges{}
+changements d'AP. Il donne \SI{\lossAtSeventy}{\percent} de pings perdus à
+\SI{-70}{dBm}, \SI{\lossAtSeventyFive}{\percent} à \SI{-75}{dBm},
+\SI{\lossAtSeventyEight}{\percent} à \SI{-78}{dBm} et
+\SI{\lossAtEighty}{\percent} à \SI{-80}{dBm}. Un changement d'AP en 802.11r
+coûte en moyenne \lossRoamCost{} ping : changer d'AP est bon marché, rester
+sur un signal faible ne l'est pas.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.86\linewidth, height=6.2cm,
+  xlabel={Signal de l'AP courant (dBm)}, ylabel={Pings perdus (\%)},
+  xmin=-87, xmax=-40, ymin=0, ymax=45,
+  grid=major, grid style={gray!20},
+  legend style={at={(0.97,0.95)}, anchor=north east, font=\small,
+                draw=none, fill=white, fill opacity=0.85, text opacity=1},
+  tick label style={font=\small}, label style={font=\small},
+  x dir=reverse]
+\addplot[only marks, mark=*, mark size=1.6pt, color=serie2,
+  visualization depends on={\thisrow{seconds} \as \w},
+  scatter/@pre marker code/.append style={/tikz/mark size={0.8+0.15*sqrt(\w)}}]
+  table[x=dbm, y=loss]{data/loss_bins.dat};
+\addlegendentry{mesures (tranches de \SI{2}{dB})}
+\addplot[thick, color=serie1, smooth] table[x=dbm, y=loss]{data/loss_curve.dat};
+\addlegendentry{modèle logistique}
+\draw[gris, dashed] (axis cs:-75,0) -- (axis cs:-75,45)
+  node[pos=0.93, anchor=east, font=\scriptsize, color=gris] {\SI{-75}{dBm}};
+\end{axis}
+\end{tikzpicture}
+\caption{Perte de pings selon le signal, mesurée en mouvement, et modèle
+ajusté (la taille d'un point croît avec le nombre de secondes mesurées)}\label{fig-perte}
+\end{figure}
+
+\subsection{La décision en ligne}\label{sec-ia-decision}
+
+À chaque cycle, pour chaque station connectée :
+\begin{enumerate}
+  \item \textbf{Historique et trajet} : le signal de l'AP courant est
+        mémorisé ; si la station suit un trajet, sa pente (dB/s) est donnée
+        par la carte entre la position actuelle et la position dans $H$
+        secondes, ou à défaut par moindres carrés sur les \SI{12}{s}
+        précédentes.
+  \item \textbf{Tri} : une station forte maintenant et dans l'horizon
+        (au-dessus de \SI{-68}{dBm}) est laissée tranquille, sans balayage.
+  \item \textbf{Confirmation} : pour une station à risque, le signal
+        courant est relu sur la radio elle-même (\code{iw dev <intf> link}) ;
+        la valeur rapportée par l'API peut avoir plusieurs secondes de
+        retard.
+  \item \textbf{Signal des candidats} : il est lu sur la \emph{carte radio
+        calibrée} (\cref{sec-calibration}), à la position actuelle de la
+        station et à sa position dans $H$ secondes sur son trajet ; la
+        différence donne la pente de chaque AP. Aucun balayage complet
+        n'est nécessaire (voir l'encadré ci-dessous) ; juste avant un
+        changement, la station balaie le seul canal de l'AP visé, pour que
+        wpa\_supplicant le connaisse. Sans carte, l'IA utilise les
+        balayages de la station, au plus une fois toutes les \SI{30}{s}.
+  \item \textbf{Prédiction} : pertes attendues sur l'horizon $H$ (\SI{6}{s}
+        si la station se déplace, \SI{60}{s} si elle est arrêtée), sur l'AP
+        courant et sur chaque candidat, en intégrant le modèle de perte le
+        long de la pente ; on ajoute au candidat le coût d'un changement :
+        \begin{equation}
+          L_{\text{AP}} = 5\,H \cdot \frac{1}{H}\!\int_0^{H}
+            P\!\left(\text{perte} \mid s_{\text{AP}} + \dot{s}_{\text{AP}}\,t\right)\mathrm{d}t
+            \;+\; \mathbb{1}_{\text{AP} \neq \text{courant}}\, c_{\text{changement}} .
+        \end{equation}
+  \item \textbf{Décision} : changer seulement si le gain dépasse
+        \num{1} ping \emph{et} \SI{25}{\percent} des pertes prévues ; une
+        station arrêtée doit en plus gagner \SI{10}{dB} (comme ClientMatch
+        \cite{aruba-clientmatch}) ; un AP où la perte dépasserait
+        \SI{20}{\percent} n'est jamais visé (dans une zone mal couverte,
+        passer d'un AP mauvais à un autre AP mauvais ne sert à rien).
+  \item \textbf{Garde-fous} hérités de la première version : pas de nouveau
+        changement dans les \SI{10}{s}, pas de retour vers l'AP quitté avant
+        \SI{60}{s}, attente croissante après un échec. Exécution en 802.11r.
+\end{enumerate}
+
+Chaque décision est journalisée avec sa justification chiffrée, par exemple :
+\begin{lstlisting}
+sta1: ap5 -> ap3 (AI: 28 -> 4 pings lost in 6 s (ap5 -88 dBm, ap3 -76 dBm))
+\end{lstlisting}
+
+\begin{table}[htbp]\centering\small
+\caption{Paramètres de la décision et leur origine}\label{tab-params}
+\begin{tabularx}{\linewidth}{@{}p{5cm}p{2.2cm}L@{}}
+\toprule
+\tete{Paramètre} & \tete{Valeur} & \tete{Origine}\\
+\midrule
+Modèle de perte, coût d'un changement & appris & Mesures de mobilité (\cref{fig-perte})\\
+Horizon (en mouvement / arrêtée) & \SI{6}{s} / \SI{60}{s} & Vitesse des trajets (\SIrange{1}{1.2}{m/s})\\
+Gain minimal & 1 ping et \SI{25}{\percent} & Éviter les changements inutiles\\
+Gain de signal (station arrêtée) & \SI{10}{dB} & Aruba ClientMatch \cite{aruba-clientmatch}\\
+Perte maximale de l'AP visé & \SI{20}{\percent} & Pas de déplacement d'un trou à un autre\\
+Balayages (sans carte) & au plus 1 / \SI{30}{s} & Coût mesuré d'un balayage (\SI{43}{\percent} de pertes à 1 / \SI{6}{s})\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Deux différences avec la première version sont essentielles. D'abord, les
+signaux des candidats viennent d'une carte \emph{calibrée sur des mesures}
+(erreur moyenne de \SI{\covMae}{dB}) et non d'un modèle théorique. Ensuite, l'IA ne touche plus aux stations bien
+servies : dans un réseau sain, elle ne fait rien, ce qui est le comportement
+attendu d'un bon pilote.
+
+\begin{limite}[title=Le coût d'un balayage]
+Une version intermédiaire lisait, pour chaque station à risque, un balayage
+frais toutes les \SI{6}{s}. Elle a fait \emph{augmenter} les pertes
+(\cref{sec-apport-ia}). Un test isolé l'explique : sur une station arrêtée au
+signal fort, 150 pings à \SI{0.2}{s} donnent \SI{0}{\percent} de pertes sans
+balayage et \SI{43}{\percent} avec un balayage toutes les \SI{6}{s} --- la
+radio quitte son canal pour écouter les autres. Les produits réels ont le
+même problème, ce qui a motivé IEEE 802.11k (listes de voisins). Ici, la
+carte calibrée joue ce rôle : elle donne le signal de chaque AP sans
+balayer. Un balayage limité au canal de l'AP visé, lui, ne coûte rien de
+mesurable (\SI{0}{\percent} de pertes à un toutes les \SI{6}{s}) : c'est
+le seul que l'IA déclenche, juste avant un changement. La règle d'itinérance du simulateur a aussi été corrigée : elle ne
+balaie plus qu'au plus une fois toutes les \SI{30}{s}, et seulement à partir
+d'entrées de balayage récentes (cache du noyau, moins de \SI{8}{s}), la liste
+de wpa\_supplicant pouvant contenir des AP entendus ailleurs.
+\end{limite}
+
+\section{Calibration de la couverture}\label{sec-calibration}
+
+Pour connaître la couverture réelle, et non la portée dessinée, une station
+sonde (sta7) a parcouru le bureau sur une grille de \SI{4}{m}
+(\num{66} points). À chaque point, elle a balayé les canaux deux fois et
+enregistré le signal de chaque AP entendu. Pour franchir les murs (que l'API
+fait respecter aux stations), la sonde passe au-dessus d'eux à $z = \SI{4}{m}$
+puis redescend ; elle est remise à sa place à la fin.
+
+\subsection{Le modèle de propagation mesuré}
+
+Un modèle log-distance a été ajusté par moindres carrés sur
+\covSamples{} mesures (\covDropped{} valeurs aberrantes, à plus de
+\SI{6}{dB}, écartées) :
+\begin{equation}
+  s = P_0(\text{bande}) + (P_{\text{tx}} - 15) - 10\,n\,\log_{10} d
+      \;-\; k \cdot A_{\text{murs}}(d),
+\end{equation}
+avec $A_{\text{murs}}$ l'atténuation des murs traversés calculée par la
+fonction du simulateur. Le résultat est sans ambiguïté :
+\begin{itemize}
+  \item exposant $n = \covN$ (le modèle configuré est log-distance
+        d'exposant 4) ; $P_0 = \SI{\covPzero}{dBm}$ en \SI{2.4}{GHz} et
+        \SI{\covPfive}{dBm} en \SI{5}{GHz} ;
+  \item erreur absolue moyenne de \SI{\covMae}{dB} (\SI{90}{\percent} des
+        points à moins de \SI{\covPninety}{dB}) ;
+  \item erreur de \SI{\covUnseen}{dB} sur un AP \emph{retiré de
+        l'apprentissage} : le modèle prédit correctement un AP qu'il n'a
+        jamais vu, ce qui le rend utilisable pour un AP déplacé ou ajouté ;
+  \item le coefficient des murs est nul : \textbf{les murs n'atténuent pas
+        le signal} dans cette exécution.
+\end{itemize}
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.62\linewidth, height=0.62\linewidth,
+  xlabel={Signal mesuré (dBm)}, ylabel={Signal prédit (dBm)},
+  xmin=-92, xmax=-40, ymin=-92, ymax=-40, grid=major, grid style={gray!20},
+  tick label style={font=\small}, label style={font=\small}]
+\addplot[only marks, mark=*, mark size=1.2pt, color=serie1, opacity=0.6]
+  table[x=measured, y=predicted]{data/calib_scatter.dat};
+\addplot[gris, dashed, domain=-92:-40] {x};
+\end{axis}
+\end{tikzpicture}
+\caption{Signal mesuré par la sonde et signal prédit par le modèle calibré}\label{fig-calib}
+\end{figure}
+
+Ce dernier point est une découverte importante : avec wmediumd en mode
+\enquote{interférences} (celui de la topologie), c'est wmediumd qui calcule
+les signaux, et l'atténuation des murs, appliquée par le simulateur dans le
+modèle de propagation de Mininet-WiFi, n'est pas prise en compte. Le code le
+signalait, mais pas l'interface : les murs dessinés dans l'éditeur ont un
+effet visuel et bloquent le déplacement des stations, sans effet radio. La
+mesure l'a rendu visible.
+
+\subsection{Carte de couverture et diagnostic}
+
+Le modèle calibré permet de calculer le meilleur signal en tout point du
+bureau (\cref{fig-carte}) et la perte attendue, avec le modèle de perte, en
+supposant chaque point servi par le meilleur AP.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\linewidth]{figures/couverture_now.pdf}
+\caption{Meilleur signal prédit par le modèle calibré ; points blancs :
+mesures de la sonde ; traits : trajets des stations mobiles}\label{fig-carte}
+\end{figure}
+
+\begin{resultat}[title=Diagnostic de l'IA]
+Avec le meilleur AP, la perte attendue serait de \SI{\covFloorLoss}{\percent}
+sur l'ensemble du bureau, et de \SI{\covRouteSone}{\percent},
+\SI{\covRouteStwo}{\percent} et \SI{\covRouteSthree}{\percent} le long des
+trajets de sta1, sta2 et sta3. Les pertes mesurées en mouvement sont plus
+élevées (\cref{ch-resultats}) : l'écart ne vient donc pas d'un manque de
+couverture, mais du \emph{choix} de l'AP et du moment du changement. C'est
+précisément ce que l'auto-pilote doit corriger.
+\end{resultat}
+
+\input{chapitres/ch4_placement}
+
+\section{Synthèse}
+
+\begin{table}[htbp]\centering\small
+\caption{Les deux versions de l'IA}\label{tab-versions}
+\begin{tabularx}{\linewidth}{@{}p{3.3cm}LL@{}}
+\toprule
+\tete{} & \tete{Première version} & \tete{Version finale}\\
+\midrule
+Objectif & Débit prédit & Pertes de paquets prévues\\
+Données d'apprentissage & Modèle de propagation (simulées) & Mesures du réseau (mobilité, sonde)\\
+Signal des candidats & Calculé, recalé sur l'AP courant & Carte calibrée sur mesures, sans balayage\\
+Anticipation & Position future sur le trajet & Pente du signal de chaque AP le long du trajet\\
+Stations bien servies & Déplacées pour un gain de débit prédit & Laissées tranquilles\\
+Couverture & Portée dessinée & Carte calibrée (erreur \SI{\covMae}{dB}), diagnostic\\
+Justification d'une décision & Gain de débit prédit & Pings perdus évités, signaux mesurés\\
+\bottomrule
+\end{tabularx}
+\end{table}

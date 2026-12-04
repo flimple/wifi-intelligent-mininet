@@ -1,0 +1,207 @@
+\chapter{Analyse et spécifications du projet}\label{ch-analyse}
+
+Ce premier chapitre situe le projet : le contexte dans lequel il s'inscrit,
+la problématique à laquelle il répond, l'étude des solutions existantes qui a
+guidé nos choix et les besoins que le système doit satisfaire.
+
+\section{Contexte du projet}
+
+Un réseau Wi-Fi d'entreprise doit répondre simultanément à trois exigences
+souvent contradictoires :
+\begin{itemize}
+  \item \textbf{la couverture} : chaque point du bâtiment doit recevoir un
+        signal suffisant, et les zones de chevauchement entre points d'accès
+        doivent être assez larges pour permettre l'itinérance ;
+  \item \textbf{la performance} : le débit, la latence, la gigue et le taux
+        de pertes doivent rester acceptables pour tous les usages, y compris
+        lorsque les stations se déplacent ;
+  \item \textbf{la sécurité} : employés, invités et administrateurs doivent
+        être séparés, authentifiés individuellement lorsque c'est nécessaire,
+        et les services exposés à Internet doivent être isolés du réseau
+        interne.
+\end{itemize}
+Les réseaux professionnels confient souvent ces arbitrages à un contrôleur
+WLAN propriétaire (Cisco, Aruba). Le projet vise à reconstruire ces fonctions
+avec des logiciels libres, à les rendre observables et mesurables, puis à y
+ajouter une couche de décision par apprentissage automatique.
+
+\section{Problématique}
+
+Le point de départ est un constat simple : dans un Wi-Fi classique, c'est la
+station elle-même qui décide quand changer de point d'accès, à partir de
+seuils de signal. Cette décision est tardive et locale ; et lorsqu'elle
+survient, la reconnexion complète (authentification 802.1X, échange RADIUS,
+poignée de main en quatre temps, DHCP) coupe les flux pendant plusieurs
+secondes. Dans nos premiers essais, un changement de point d'accès prenait
+\SI{12.9}{s}, et certains échouaient après \SI{26}{s}.
+
+\begin{cadre}[title=Problématique]
+Comment concevoir un réseau Wi-Fi d'entreprise sécurisé dont la couverture
+est dimensionnée par la mesure, et dans lequel une intelligence artificielle
+choisit en ligne le point d'accès de chaque station, tandis qu'un mécanisme
+d'itinérance rapide exécute ce choix sans coupure perceptible --- le tout dans
+un environnement reproductible, avec les vrais protocoles, et sans matériel ?
+\end{cadre}
+
+Cette question se décompose en sous-problèmes :
+\begin{itemize}
+  \item \textbf{décider} : quel point d'accès sert le mieux une station,
+        maintenant et quelques secondes plus tard sur son trajet ? et où la
+        couverture elle-même est-elle insuffisante ?
+  \item \textbf{exécuter} : comment changer de point d'accès en moins d'une
+        seconde sans refaire toute l'authentification ?
+  \item \textbf{vérifier} : comment s'assurer, à chaque démarrage, que le
+        réseau construit respecte bien la politique voulue (connectivité,
+        filtrage, isolation) ?
+  \item \textbf{mesurer} : comment chiffrer la qualité de service obtenue,
+        et l'apport réel de l'IA, sans estimer ni inventer de valeurs ?
+\end{itemize}
+
+\section{Analyse de l'existant}
+
+\subsection{Outils de simulation et d'émulation}
+
+Pour étudier un réseau sans fil, plusieurs familles d'outils existent. Nous
+les avons comparées selon les critères qui comptaient pour le projet :
+exécuter les vrais logiciels réseau, être pilotable par programme, intégrer
+la mobilité et la propagation, être reproductible et gratuit
+(\cref{tab-outils}).
+
+\begin{table}[htbp]\centering\small
+\caption{Comparaison des approches de simulation et d'émulation}\label{tab-outils}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{2.9cm}LLLLL@{}}
+\toprule
+\tete{Critère} & \tete{Mininet-WiFi} & \tete{ns-3 / OMNeT++} & \tete{GNS3 / EVE-NG} & \tete{Packet Tracer} & \tete{Banc physique}\\
+\midrule
+Pile réseau & noyau Linux réel & modèles du simulateur & images réelles & modèle propriétaire & réelle\\
+Wi-Fi 802.11 & mac80211\_hwsim + wmediumd & modèles détaillés & peu ou pas & simplifié & réel\\
+hostapd, wpa\_supplicant, FreeRADIUS, iptables & tels quels & non & dans des VM & non & oui\\
+Pilotage par programme & API Python native & C++ / scripts & API REST & limité & scripts SSH\\
+Mobilité, propagation & intégrées & intégrées & non & limitées & à mesurer\\
+Reproductible, coût & oui, gratuit & oui, gratuit & oui, gratuit & oui, gratuit & non, matériel\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Les simulateurs à événements (ns-3, OMNeT++) modélisent finement la radio,
+mais n'exécutent pas les vrais démons d'authentification ni le pare-feu
+Linux : les erreurs qu'on y rencontre ne sont pas celles d'un vrai réseau.
+Les émulateurs filaires (GNS3, EVE-NG) exécutent de vraies images mais
+ignorent presque le Wi-Fi. Packet Tracer est pédagogique mais fermé et peu
+programmable. Un banc physique est réaliste mais coûteux et difficile à
+reproduire à l'identique.
+
+Mininet-WiFi \cite{fontes2015} est le seul à réunir les trois conditions du
+projet sur un seul ordinateur : il exécute les vrais logiciels, il est
+reproductible (une topologie JSON redonne exactement le même réseau) et il est
+programmable (le réseau est un objet Python). Ses limites sont assumées et,
+surtout, mesurées dans ce rapport : le débit radio émulé plafonne
+(\cref{sec-plafond}) et, dans le mode de médium utilisé, la propagation suit
+une loi de distance sans atténuation par les murs (\cref{sec-calibration}).
+Nos comparaisons portent donc sur des écarts mesurés dans le même
+environnement.
+
+\subsection{Gestion de l'itinérance dans les produits existants}
+
+Sur le marché, deux architectures dominent : les points d'accès autonomes
+(OpenWrt, UniFi), où chaque équipement garde ses propres clés et les échange
+avec ses voisins, et les contrôleurs WLAN centralisés (Cisco WLC, Aruba
+Mobility Controller), qui connaissent toutes les clés et pilotent les points
+d'accès. Dans les deux cas, l'itinérance rapide repose sur la norme
+IEEE 802.11r \cite{ieee80211r} (Fast BSS Transition) et la suggestion de
+changement sur IEEE 802.11v (BSS Transition Management). Les contrôleurs
+ajoutent un pilotage des clients : la fonction ClientMatch d'Aruba, par
+exemple, ne déplace un client que si l'AP visé offre au moins \SI{10}{dB} de
+rapport signal/bruit de plus \cite{aruba-clientmatch}. Nous reprenons cette
+idée de seuil dans notre IA (\cref{sec-ia-decision}).
+
+\subsection{Limites de l'usage direct de Mininet-WiFi}
+
+Utilisé tel quel, Mininet-WiFi impose d'écrire un script Python par réseau ou
+de taper les commandes à la main dans sa console (\code{r1 iptables -A
+FORWARD ...}, \code{sta1 wpa\_cli reconnect}). Cette console présente des
+limites importantes pour un projet de cette taille :
+\begin{itemize}
+  \item une seule commande à la fois par nœud, sans code de retour fiable ni
+        délai maximal ;
+  \item des valeurs à protéger à la main (SSID avec espaces, commentaires
+        iptables) ;
+  \item aucune trace de ce qui a été fait, donc aucun retour arrière propre à
+        l'arrêt ;
+  \item aucune vérification automatique de la politique de sécurité ;
+  \item aucun moyen pour un programme externe (l'IA) de piloter le réseau.
+\end{itemize}
+Ce constat a orienté le projet vers la construction d'une application
+au-dessus de Mininet-WiFi plutôt que vers une collection de scripts.
+
+\section{Spécification des besoins}
+
+\subsection{Besoins fonctionnels}
+
+\begin{table}[htbp]\centering\small
+\caption{Besoins fonctionnels}\label{tab-bf}
+\begin{tabularx}{\linewidth}{@{}lp{3.6cm}L@{}}
+\toprule
+\tete{N°} & \tete{Besoin} & \tete{Description}\\
+\midrule
+BF1 & Concevoir une topologie & Dessiner AP, stations, commutateurs, hôtes, murs et trajets dans un éditeur graphique ; enregistrer au format JSON\\
+BF2 & Vérifier avant exécution & Lister tout ce qui ne peut pas fonctionner (portées, VLAN, adresses, identifiants) avant de lancer la simulation\\
+BF3 & Construire et configurer & Créer le réseau émulé et appliquer SSID, sécurité, VLAN, routage, DHCP, pare-feu, DMZ et NAT automatiquement\\
+BF4 & Valider au démarrage & Tester interfaces, associations, adresses, passerelles et pings, en distinguant échec et blocage voulu par la politique\\
+BF5 & Visualiser en direct & Afficher le réseau en 3D, déplacer les stations, voir les liens et leur signal\\
+BF6 & Mesurer la QoS & Mesurer RSSI, débit, latence, pertes et gigue de chaque station\\
+BF7 & Piloter par programme & Exposer une API locale sécurisée pour les modules externes et les scripts de mesure\\
+BF8 & Décider par IA & Choisir en ligne le meilleur AP de chaque station et signaler les défauts de couverture\\
+BF9 & Itinérance rapide & Changer d'AP en moins d'une seconde sans refaire l'authentification complète\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Besoins non fonctionnels}
+
+\begin{table}[htbp]\centering\small
+\caption{Besoins non fonctionnels}\label{tab-bnf}
+\begin{tabularx}{\linewidth}{@{}p{3.4cm}L@{}}
+\toprule
+\tete{Critère} & \tete{Exigence retenue}\\
+\midrule
+Réalisme & Utiliser les vrais logiciels : hostapd, wpa\_supplicant, FreeRADIUS, dnsmasq, iptables, Open vSwitch\\
+Reproductibilité & Une même topologie redonne le même réseau ; les mêmes tests sont rejoués avant et après chaque correction\\
+Sécurité & Séparation des populations par VLAN, 802.1X pour les comptes, secrets hors Git, API limitée à 127.0.0.1 avec clé\\
+Robustesse & Configuration idempotente et réversible ; arrêt propre qui défait tout ce qui a été fait\\
+Honnêteté des mesures & Aucune valeur estimée ni inventée : une mesure absente ou en échec est signalée comme telle\\
+Portabilité & Fonctionner sous Ubuntu et Arch Linux, avec ou sans scikit-learn\\
+Ergonomie & Une seule application : lanceur, éditeur, viewer ; aide contextuelle et palette de commandes\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Outils et technologies retenus}
+
+\begin{table}[htbp]\centering\small
+\caption{Bibliothèques Python et logiciels pilotés}\label{tab-outils-libs}
+\begin{tabularx}{\linewidth}{@{}p{4.6cm}L@{}}
+\toprule
+\tete{Bibliothèque / outil} & \tete{Rôle dans l'application}\\
+\midrule
+mn\_wifi, mininet & construction du réseau, nœuds, liens, propagation, mobilité\\
+tkinter (ttk) & interface : lanceur, éditeur, fenêtres de réglage, panneaux des modules\\
+PyOpenGL + pyopengltk & viewer 3D en direct (AP, stations, portées, trajets, liens)\\
+Pillow (PIL) & plans d'étage importés, captures, icônes\\
+numpy & cartes de couverture, géométrie, recherche de placement\\
+socket, threading, concurrent.futures & serveur API local, mesures en parallèle sans bloquer l'interface\\
+ipaddress, secrets, hashlib & plans d'adressage, clés par exécution (API, 802.11r)\\
+hostapd, wpa\_supplicant, FreeRADIUS, dnsmasq & Wi-Fi sécurisé, 802.1X, DHCP\\
+Open vSwitch, iproute2, iptables, iw & commutation 802.1Q, interfaces, pare-feu / NAT, état radio, balayages\\
+wmediumd (corrigé) & médium sans fil : signal et pertes selon la position\\
+scikit-learn (facultatif) & entraînement plus rapide des forêts ; sinon Python pur (forest.py)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Conclusion}
+
+L'analyse de l'existant a conduit à retenir Mininet-WiFi pour son réalisme et
+sa programmabilité, et à construire au-dessus une application qui comble les
+limites de sa console. Les besoins identifiés guident l'architecture
+présentée au chapitre suivant.
