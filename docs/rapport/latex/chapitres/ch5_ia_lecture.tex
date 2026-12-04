@@ -1,0 +1,41 @@
+\paragraph{Lecture.} Les versions se lisent comme une démarche, chacune
+corrigeant ce que la mesure a révélé dans la précédente.
+\begin{itemize}
+  \item \textbf{Liste de wpa\_supplicant} : l'IA décidait sur des entrées de
+        balayage parfois périmées et envoyait des stations vers des AP déjà
+        lointains (temps sous \SI{-75}{dBm} en hausse).
+  \item \textbf{Balayage toutes les \SI{6}{s}} : des signaux frais, mais au
+        prix d'environ \SI{18}{\percent} de pertes. Le test isolé
+        (\cref{ch-ia}) confirme que c'est le balayage lui-même qui perd les
+        paquets.
+  \item \textbf{Carte calibrée} : plus de balayage, la durée sous
+        \SI{-75}{dBm} baisse nettement. Il restait des changements refusés
+        (\enquote{did not join}) : l'AP visé n'était pas dans les résultats
+        de balayage de la station, qui restait alors sur un AP faible
+        (exécution à \SI{7.5}{} et \SI{11}{\percent}).
+  \item \textbf{Carte et balayage du seul canal visé} (version finale) : ce
+        balayage ciblé ne coûte rien de mesurable et rend le changement
+        possible. Toutes les exécutions restent entre \SI{\testLossOnMin}{}
+        et \SI{\testLossOnMax}{\percent}.
+\end{itemize}
+
+\begin{table}[htbp]\centering\small
+\caption{Version finale de l'IA contre toutes les exécutions sans auto-pilote (moyenne sta1--sta2 par exécution)}\label{tab-test-ia}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+& \multicolumn{2}{c}{\tete{Sans auto-pilote}} & \multicolumn{2}{c}{\tete{IA finale}} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\tete{Indicateur} & \tete{Moyenne} & \tete{Min--max} & \tete{Moyenne} & \tete{Min--max} & \tete{$p$}\\
+\midrule
+Pertes de pings (\%) & \testLossOff & \testLossOffMin--\testLossOffMax & \testLossOn & \testLossOnMin--\testLossOnMax & \testLossP\\
+Temps sous \SI{-75}{dBm} (\%) & \testWeakOff & \testWeakOffMin--\testWeakOffMax & \testWeakOn & \testWeakOnMin--\testWeakOnMax & \testWeakP\\
+\bottomrule
+\end{tabular}
+
+\smallskip\footnotesize \testRunsOff{} exécutions sans auto-pilote (dont 3
+de contrôle mesurées \emph{après} la version finale), \testRunsOn{} avec l'IA
+finale. $p$ : test de permutation unilatéral exact sur les \testPerms{}
+répartitions possibles des exécutions.
+\end{table}
+
+\input{chapitres/ch5_ia_verdict}

@@ -1,0 +1,286 @@
+\chapter{Réalisation des modules applicatifs}\label{ch-realisation}
+
+Ce chapitre présente la réalisation des différents modules : le choix
+transversal de fonctions Python plutôt que de commandes de console, puis le
+lanceur, l'éditeur, le simulateur et sa vérification, la sécurité, l'API et
+l'architecture d'itinérance. L'intelligence artificielle fait l'objet du
+chapitre suivant.
+
+\section{Organisation du code}
+
+\begin{table}[htbp]\centering\small
+\caption{Composants et taille (version courante du code)}\label{tab-code}
+\begin{tabularx}{\linewidth}{@{}p{5.2cm}rL@{}}
+\toprule
+\tete{Fichier} & \tete{Lignes} & \tete{Rôle}\\
+\midrule
+src/top/launcher.py & \num{1378} & Lanceur : choix de la topologie, éditeur ou simulation\\
+src/top/main.py & 49 & Charge la topologie, construit le réseau, démarre le viewer et l'API\\
+src/top/libs/custom\_edit.py & \num{10908} & Éditeur Tkinter, formats de topologie, \code{build\_network}\\
+src/top/libs/custom\_gui.py & \num{17285} & Simulateur : configuration, vérification, mesures, itinérance, API, viewer 3D\\
+src/wifi/intelligent\_wifi.py & \num{1042} & Module Intelligent Wi-Fi : décision de handoff\\
+src/wifi/sdn\_controller.py & 92 & Contrôleur SDN optionnel\\
+src/ai/planner.py & 763 & IA hors ligne : jeux de données, forêts, cartes, canaux\\
+src/ai/forest.py & 221 & Forêt aléatoire en Python pur (CART, JSON)\\
+src/ai/loss\_model.py & 117 & Modèle de perte appris sur les mesures\\
+src/ai/coverage.py & 324 & Calibration de la propagation, trous de couverture, placement\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Deux fichiers, \code{custom\_gui.py} et \code{custom\_edit.py}, portent
+l'essentiel du projet ; leur découpage est l'un des axes d'amélioration
+présentés au \cref{ch-resultats}.
+
+\section{Choix transversal : des fonctions Python plutôt que la console Mininet}
+
+Dans Mininet-WiFi, presque tout peut se faire à la main dans la console. Le
+projet fait le choix inverse : chaque action est une fonction Python qui
+calcule ou exécute les commandes nécessaires. Les principes retenus sont les
+suivants :
+\begin{itemize}
+  \item \textbf{Des listes d'arguments, pas des chaînes shell} :
+        \code{\_pexec(node, argv)} et \code{run\_command(argv, timeout, node)}
+        lancent les programmes avec \code{node.popen(argv)} : ni problème de
+        citation ni injection, un code de retour, un délai maximal, et le
+        shell du nœud reste libre.
+  \item \textbf{Une configuration calculée par des fonctions pures} :
+        \code{hostapd\_conf}, \code{router\_plan}, \code{firewall\_rules},
+        \code{nat\_plan}, \code{dmz\_rules}, \code{isolation\_flows},
+        \code{policy\_verdict} prennent la topologie et rendent des listes de
+        commandes ou un verdict, vérifiables sans droits root.
+  \item \textbf{Idempotence et réversibilité} : chaînes iptables dédiées
+        (WIM-FW, WIM-DMZ, WIM-NAT-*), test \code{-C} avant \code{-A}, règles
+        OpenFlow marquées par un cookie, liste de nettoyage rejouée par
+        \code{NetConfig.stop()}.
+  \item \textbf{Lire l'état réel} : l'association est vérifiée par le BSSID
+        rapporté par \code{iw dev <intf> link}, la disponibilité d'un SSID
+        par \code{hostapd\_cli status}.
+  \item \textbf{Sorties structurées} : \code{ip -j address},
+        \code{iperf3 -J} sont lus en JSON.
+  \item \textbf{Parallélisme} : jusqu'à 16 sondes ping simultanées,
+        impossible à travers le shell unique de chaque nœud.
+  \item \textbf{Agir là où aucune commande n'existe} :
+        \code{install\_wmediumd\_bss} ajoute au médium radio les BSSID des
+        SSID supplémentaires.
+  \item \textbf{Exposer les actions à d'autres programmes} par l'API
+        JSON-RPC.
+\end{itemize}
+
+\begin{table}[htbp]\centering\small
+\caption{Même tâche à la main et dans le code}\label{tab-main-code}
+\begin{tabularx}{\linewidth}{@{}p{2.6cm}p{3.6cm}p{3.4cm}L@{}}
+\toprule
+\tete{Tâche} & \tete{Dans la console} & \tete{Dans le code} & \tete{Apport de la fonction}\\
+\midrule
+VLAN sur le routeur & \code{ip link add ... type vlan id 10} & router\_plan, apply\_routers & Toutes les VLAN d'un coup\\
+SSID et sécurité & écrire un hostapd.conf & hostapd\_conf, apply\_security & 3 BSS par radio, BSSID dérivés, secrets en 0600\\
+Pare-feu & \code{r1 iptables -A FORWARD ...} & firewall\_rules, apply\_firewalls & Chaîne dédiée, retrait propre\\
+NAT / redirections & \code{iptables -t nat ...} & nat\_plan, apply\_nat & PAT, redirections et règle FORWARD associée\\
+Isolation des invités & \code{ovs-ofctl add-flow ...} & isolation\_flows & Mêmes règles sur tous les ponts OVS\\
+Forcer une association & \code{sta1 wpa\_cli reconnect} & force\_connect, \_ap\_bss & Choix du BSS exact, vérification par BSSID\\
+Tester la connectivité & \code{sta1 ping -c 2 h1} & Validator & Paires en parallèle, 2\textsuperscript{e} essai, verdict BLOCKED\\
+Mesurer le débit & \code{iperf3 -s} puis \code{-c} & get\_measures & Serveur lancé et arrêté automatiquement, JSON\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Le lanceur}
+
+Le lanceur (\code{launcher.py}) est le point d'entrée unique de
+l'application, exécuté avec \code{sudo python3 src/top/launcher.py}. Il
+permet de choisir la topologie à simuler, d'ouvrir l'éditeur, de lancer la
+simulation, et propose une vérification du système (touche F1) qui liste les
+dépendances manquantes avec la commande exacte pour les installer. Ses
+options règlent le thème, l'arrêt de NetworkManager pendant les simulations
+et le nettoyage avant chaque exécution. Un script \code{install\_deps.sh}
+installe les dépendances sous Ubuntu ou Arch Linux et peut être relancé sans
+risque.
+
+\section{L'éditeur de topologies}
+
+L'éditeur (\code{custom\_edit.py}) permet de concevoir un réseau sans écrire
+de code :
+\begin{itemize}
+  \item \textbf{Équipements} : points d'accès (un ou plusieurs SSID),
+        stations, voitures (stations mobiles), hôtes (serveur, routeur, DHCP,
+        RADIUS), commutateurs et contrôleurs.
+  \item \textbf{Liens} : câbles avec VLAN access ou trunk, liens Wi-Fi
+        indicatifs, liens ad-hoc / mesh.
+  \item \textbf{Environnement} : positions en mètres, portées dessinées en
+        cercles, murs de matériau et d'épaisseur réglables sur un plan
+        d'étage importé, trajets et routines des stations.
+  \item \textbf{Paramètres réseau} : SSID (open, WPA2, WPA3, mixte,
+        Enterprise), identifiants des stations, VLAN, serveurs DHCP,
+        pare-feu, services d'authentification, comptes et règles d'accès.
+  \item \textbf{Aide} : bandeau \enquote{étape suivante}, palette de
+        commandes (Ctrl+K) qui comprend des demandes simples (\enquote{add 3
+        stations}), et modèles prêts à l'emploi.
+\end{itemize}
+La fonction \emph{Check network} liste, avant toute exécution, tout ce qui ne
+pourra pas fonctionner : stations hors de portée, boucles, canaux qui se
+chevauchent, adresses invalides ou hors sous-réseau, mot de passe différent de
+la phrase de passe du SSID, noms trop longs pour Linux, etc. Les saisies
+\enquote{clé = valeur} sont lues avec \code{ast.literal\_eval} : des valeurs
+Python, jamais du code exécuté.
+
+\section{Le simulateur et la configuration réseau (NetConfig)}
+
+Au lancement d'une simulation, le simulateur nettoie les restes d'exécutions
+précédentes, construit le réseau, puis \code{NetConfig} applique la
+configuration en 11 étapes ordonnées (\cref{tab-netconfig}).
+
+\begin{table}[htbp]\centering\small
+\caption{Étapes de configuration de NetConfig}\label{tab-netconfig}
+\begin{tabularx}{\linewidth}{@{}rp{3.2cm}L@{}}
+\toprule
+\tete{N°} & \tete{Étape} & \tete{Ce qui est fait}\\
+\midrule
+1 & SSID et sécurité & hostapd : 3 BSS par radio, WPA2-PSK / Enterprise, 802.11r\\
+2 & Ports & Ports access / trunk des ponts Open vSwitch\\
+3 & Routeurs & Sous-interfaces VLAN, adresses, routage\\
+4 & DHCP & dnsmasq par VLAN\\
+5 & Pare-feu & Chaîne WIM-FW, politique par défaut « drop »\\
+6 & Isolation & ap\_isolate + règles OpenFlow des invités\\
+7 & DMZ & Chaîne WIM-DMZ\\
+8 & NAT & PAT et redirections 80/443\\
+9 & Uplink & Lien vers l'extérieur (facultatif, désactivé par défaut)\\
+10 & Stations & wpa\_supplicant, clients DHCP\\
+11 & Commandes & Commandes préparées par l'utilisateur\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Deux corrections système importantes y ont été intégrées : une règle udev
+posée avant la création des interfaces empêche NetworkManager de reprendre les
+radios émulées (cause de SSID muets), et les BSSID supplémentaires sont
+déclarés à wmediumd, qui ne relayait jusque-là que les adresses connues au
+démarrage.
+
+\subsection{La règle d'itinérance du simulateur}\label{sec-regle-portee}
+
+Le simulateur vérifie toutes les \SI{2}{s} le lien de chaque station et
+déclenche lui-même trois types d'itinérance, toutes en 802.11r lorsque la
+station est connectée :
+\begin{itemize}
+  \item \textbf{avant rupture} : une station qui dépasse \SI{85}{\percent} de
+        la portée dessinée de son AP part vers un AP du même SSID où elle
+        est à moins de \SI{70}{\percent} ;
+  \item \textbf{hors de portée} : elle rejoint un AP à portée s'il en existe
+        un ; si aucun AP à portée n'est entendu, elle \emph{garde} son lien
+        plutôt que d'être déconnectée (correction d'une coupure de
+        \SI{14}{s}, \cref{sec-anomalies}) ;
+  \item \textbf{sur le signal mesuré} : sous \SI{-75}{dBm}, elle part vers
+        un AP du même SSID entendu au moins \SI{8}{dB} plus fort, au plus une
+        fois toutes les \SI{10}{s}.
+\end{itemize}
+La troisième règle a été ajoutée après la découverte du \enquote{seuil de
+perte} décrit au \cref{ch-ia} : une station peut rester dans la portée
+dessinée tout en perdant un quart de ses paquets.
+
+\section{La vérification de démarrage (Validator)}
+
+Après la configuration, le Validator teste séparément les interfaces, les
+liens, les AP, les associations, les adresses IPv4, les passerelles, les pings
+entre toutes les paires et les contrôleurs. Il attend jusqu'à \SI{60}{s}
+lorsque des SSID Enterprise sont présents. Ses verdicts sont :
+\begin{itemize}
+  \item \textbf{PASS} : le test a réussi et la politique l'autorise ;
+  \item \textbf{BLOCKED} : le ping a échoué parce que la politique le veut
+        (calculé par \code{policy\_verdict}) --- ce n'est donc pas une
+        erreur ;
+  \item \textbf{FAIL} : le test a échoué alors qu'il aurait dû réussir, ou
+        bien il a réussi alors que la politique aurait dû le bloquer (fuite
+        du pare-feu) ;
+  \item \textbf{UNKNOWN / SKIP} : test sans objet (par exemple une source
+        sans adresse IPv4).
+\end{itemize}
+Un deuxième essai de 3 paquets évite les faux échecs dus à la résolution ARP
+du premier paquet. Le contrôle des \emph{fuites} (un ping qui passe alors que
+la politique l'interdit) a été ajouté en fin de projet : sans lui, un
+pare-feu trop permissif serait passé inaperçu.
+
+\section{Sécurité : Wi-Fi, pare-feu, DMZ et NAT}
+
+\begin{itemize}
+  \item \textbf{Wi-Fi} : un SSID par usage, chacun dans son VLAN ; 802.1X avec
+        FreeRADIUS pour Staff et Admin ; secrets générés à chaque exécution,
+        stockés en 0600 dans un dossier 0700 et jamais enregistrés dans Git.
+  \item \textbf{Isolation des invités} : l'option ap\_isolate n'agissant que
+        dans un même AP, des règles OpenFlow (\code{isolation\_flows})
+        appliquent la même isolation sur tous les ponts OVS.
+  \item \textbf{Pare-feu} : DMZ classique à trois pattes, chaînes dédiées,
+        rejet des paquets INVALID, listes de bannissement placées en tête
+        pour qu'une adresse bannie ne puisse pas atteindre web1 par la
+        redirection.
+\end{itemize}
+
+\section{L'API JSON-RPC et les modules}
+
+Le serveur SimServer expose les fonctions du simulateur à d'autres
+programmes : lecture des équipements et des mesures, déplacement de stations
+et de points d'accès, exécution de commandes dans un nœud, changement de canal
+ou de bande, bannissement d'adresses, forçage d'une association. Sa sécurité
+repose sur plusieurs mesures :
+\begin{itemize}
+  \item écoute sur 127.0.0.1 uniquement, ports 47800 à 47899 ;
+  \item clé par exécution, comparée en temps constant
+        (\code{hmac.compare\_digest}) ; le registre des simulations ne garde
+        que l'empreinte SHA-256 de la clé ;
+  \item paramètres de chaque requête vérifiés avec \code{inspect.signature}
+        avant l'appel ;
+  \item refus d'une action pendant qu'un terminal travaille sur le nœud.
+\end{itemize}
+Le simulateur charge des modules (add-ons) Python : ils ajoutent un panneau
+au viewer et parlent au réseau par l'API. Le module Intelligent Wi-Fi en est
+l'exemple principal. Toutes les mesures de ce rapport ont été réalisées par
+des scripts qui passent eux aussi par cette API.
+
+\section{Architecture d'itinérance rapide : deux plans}\label{sec-plans}
+
+Un Wi-Fi intelligent doit décider quel AP est le meilleur pour chaque station
+(rôle de l'IA, \cref{ch-ia}) et exécuter le changement assez vite (rôle de
+l'architecture d'itinérance). Deux architectures ont été étudiées
+(\cref{fig-plans,tab-plans}).
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\linewidth]{figures/plans_ab.png}
+\caption{Plan A (distribué) et plan B (centralisé)}\label{fig-plans}
+\end{figure}
+
+\begin{table}[htbp]\centering\small
+\caption{Comparaison du plan A et du plan B}\label{tab-plans}
+\begin{tabularx}{\linewidth}{@{}p{3.6cm}LL@{}}
+\toprule
+\tete{Critère} & \tete{Plan A --- distribué} & \tete{Plan B --- centralisé}\\
+\midrule
+Équivalent réel & AP autonomes (OpenWrt, UniFi) & Contrôleur WLAN (Cisco, Aruba)\\
+Changement dans le simulateur & Moyen : options hostapd + réseau wimft0 & Important : un hostapd commun\\
+Risque technique & Échange RRB sur Open vSwitch non éprouvé & Faible pour les clés\\
+Panne & Limitée à un AP & Un plantage arrête tous les AP\\
+Changement de canal & Un AP redémarre seul & Redémarrage commun à retravailler\\
+Décision & \textbf{Retenu, construit et mesuré} & Gardé en réserve\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Le plan A a été essayé en premier parce qu'il modifie moins le simulateur et
+garde les AP indépendants. L'obstacle prévu s'est confirmé : les trunks Open
+vSwitch rejettent les trames non étiquetées, donc les trames RRB. Il a été
+levé par un réseau dédié (pont Linux wimft0 et une veth par AP), comme un
+réseau de gestion d'AP réel ; le plan B n'a donc pas été nécessaire.
+
+\section{Le contrôleur SDN}
+
+Un contrôleur SDN court (92 lignes) est fourni en option. Il n'est pas
+utilisé par la topologie de bureau, dont les ponts Open vSwitch fonctionnent
+en mode \emph{standalone} (commutateurs à apprentissage) ; les règles OpenFlow
+d'isolation y sont installées directement.
+
+\section{Conclusion}
+
+Les modules réalisés couvrent toute la chaîne : conception, construction,
+configuration, vérification, visualisation et pilotage. Le choix de fonctions
+Python plutôt que de commandes de console a rendu possibles le parallélisme,
+la vérification automatique, l'arrêt propre et le pilotage par l'IA, que
+décrit le chapitre suivant.
