@@ -1,0 +1,2371 @@
+{
+  "format": "mininet-wifi-topology",
+  "schema": "normalized",
+  "version": 2,
+  "editor_version": "0.7.2",
+  "generator": "custom_edit.py",
+  "created": "2026-11-29T09:57:35",
+  "network": {
+    "mininet_wifi": {
+      "ipBase": "192.168.30.0/24",
+      "autoAssociation": true,
+      "noise_th": -91,
+      "fading_cof": 0
+    },
+    "wmediumd": true,
+    "interference": true,
+    "propagation": {
+      "model": "logDistance",
+      "exp": 4
+    }
+  },
+  "accessPoints": [
+    {
+      "name": "ap1",
+      "params": {
+        "ssid": "ap1-ssid",
+        "mode": "a",
+        "channel": "36",
+        "range": 15.0,
+        "txpower": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000002",
+        "position": "20.91,22.53,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          },
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap1 ap1-mgmt -- set Interface ap1-mgmt type=internal -- set Port ap1-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.101/24 dev ap1-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap1-mgmt.arp_ignore=1 net.ipv4.conf.ap1-mgmt.rp_filter=2",
+            "ip link set ap1-mgmt up"
+          ]
+        }
+      },
+      "band": "5"
+    },
+    {
+      "name": "ap2",
+      "params": {
+        "ssid": "ap2-ssid",
+        "mode": "g",
+        "channel": "6",
+        "range": 15.0,
+        "txpower": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000003",
+        "position": "7.09,1.72,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          },
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap2 ap2-mgmt -- set Interface ap2-mgmt type=internal -- set Port ap2-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.102/24 dev ap2-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap2-mgmt.arp_ignore=1 net.ipv4.conf.ap2-mgmt.rp_filter=2",
+            "ip link set ap2-mgmt up"
+          ]
+        }
+      },
+      "band": "2.4"
+    },
+    {
+      "name": "ap3",
+      "params": {
+        "ssid": "ap3-ssid",
+        "mode": "g",
+        "channel": "11",
+        "range": 15.0,
+        "txpower": 14,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "encrypt": "wpa2",
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000004",
+        "position": "28.87,6.58,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          },
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap3 ap3-mgmt -- set Interface ap3-mgmt type=internal -- set Port ap3-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.103/24 dev ap3-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap3-mgmt.arp_ignore=1 net.ipv4.conf.ap3-mgmt.rp_filter=2",
+            "ip link set ap3-mgmt up"
+          ]
+        }
+      },
+      "band": "2.4"
+    },
+    {
+      "name": "ap4",
+      "params": {
+        "ssid": "ap4-ssid",
+        "mode": "ax",
+        "channel": "1",
+        "range": 15.0,
+        "txpower": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000005",
+        "position": "47.83,21.89,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          },
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap4 ap4-mgmt -- set Interface ap4-mgmt type=internal -- set Port ap4-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.104/24 dev ap4-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap4-mgmt.arp_ignore=1 net.ipv4.conf.ap4-mgmt.rp_filter=2",
+            "ip link set ap4-mgmt up"
+          ]
+        }
+      },
+      "band": "2.4"
+    },
+    {
+      "name": "ap5",
+      "params": {
+        "ssid": "ap5-ssid",
+        "mode": "g",
+        "channel": "6",
+        "range": 15.0,
+        "txpower": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000006",
+        "position": "47.67,8.43,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap5 ap5-mgmt -- set Interface ap5-mgmt type=internal -- set Port ap5-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.105/24 dev ap5-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap5-mgmt.arp_ignore=1 net.ipv4.conf.ap5-mgmt.rp_filter=2",
+            "ip link set ap5-mgmt up"
+          ]
+        }
+      },
+      "band": "2.4"
+    },
+    {
+      "name": "ap6",
+      "params": {
+        "ssid": "ap6-ssid",
+        "mode": "a",
+        "channel": "44",
+        "range": 15.0,
+        "txpower": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000007",
+        "position": "9.11,22.67,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          },
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap6 ap6-mgmt -- set Interface ap6-mgmt type=internal -- set Port ap6-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.106/24 dev ap6-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap6-mgmt.arp_ignore=1 net.ipv4.conf.ap6-mgmt.rp_filter=2",
+            "ip link set ap6-mgmt up"
+          ]
+        }
+      },
+      "band": "5"
+    },
+    {
+      "name": "ap7",
+      "params": {
+        "ssid": "ap7-ssid",
+        "mode": "g",
+        "channel": "11",
+        "range": 15.0,
+        "txpower": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "cls": "OVSKernelAP",
+        "failMode": "standalone",
+        "dpid": "0000000000000008",
+        "position": "31.81,22.49,0"
+      },
+      "x": {
+        "ssids": [
+          {
+            "ssid": "Corp-Admin",
+            "vlan": "admin",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Staff",
+            "vlan": "staff",
+            "security": "wpa2-enterprise",
+            "auth": "office-radius",
+            "eap": "peap"
+          },
+          {
+            "ssid": "Corp-Guest",
+            "vlan": "guest",
+            "security": "wpa2-psk",
+            "passphrase": "demo-guest-2sOwoqKepqt540oZNS70"
+          }
+        ],
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port ap7 ap7-mgmt -- set Interface ap7-mgmt type=internal -- set Port ap7-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.107/24 dev ap7-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.ap7-mgmt.arp_ignore=1 net.ipv4.conf.ap7-mgmt.rp_filter=2",
+            "ip link set ap7-mgmt up"
+          ]
+        }
+      },
+      "band": "2.4"
+    }
+  ],
+  "stations": [
+    {
+      "name": "sta1",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:01",
+        "position": "19.43,19.78,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta1@example.test",
+          "password": "demo-wLTYct6jzbenu7O5hZsb"
+        }
+      }
+    },
+    {
+      "name": "sta2",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:02",
+        "position": "29.69,2.33,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Guest",
+          "identity": "sta2@example.test",
+          "password": "demo-guest-2sOwoqKepqt540oZNS70"
+        }
+      }
+    },
+    {
+      "name": "sta3",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:03",
+        "position": "35.91,18.29,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta3@example.test",
+          "password": "demo-B_klkDaUVgmFTFE6YGQs"
+        }
+      }
+    },
+    {
+      "name": "sta4",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:04",
+        "position": "16.15,6.91,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Guest",
+          "identity": "sta4@example.test",
+          "password": "demo-guest-2sOwoqKepqt540oZNS70"
+        }
+      }
+    },
+    {
+      "name": "sta5",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:05",
+        "position": "44.13,9.52,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Admin",
+          "identity": "admin@example.test",
+          "password": "demo-6-GXmQ3xiZBaxb7evjQg"
+        }
+      }
+    },
+    {
+      "name": "sta6",
+      "params": {
+        "range": 15,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:06",
+        "position": "9.22,20.03,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta6@example.test",
+          "password": "demo-NFimems2J1adNh4tPeGJ"
+        }
+      }
+    },
+    {
+      "name": "sta7",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:07",
+        "position": "9.8,6.92,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta7@example.test",
+          "password": "demo-jEYapO5RCzoXm8xX5LqN"
+        }
+      }
+    },
+    {
+      "name": "sta8",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:08",
+        "position": "25.18,6.28,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta8@example.test",
+          "password": "demo-igD2fSF-_9u4nEQM6Od8"
+        }
+      }
+    },
+    {
+      "name": "sta9",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:09",
+        "position": "33.03,2.86,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta9@example.test",
+          "password": "demo-UKLkxfMcsdccVo0TKmYE"
+        }
+      }
+    },
+    {
+      "name": "sta10",
+      "params": {
+        "range": 30,
+        "antennaGain": 5,
+        "antennaHeight": 1,
+        "wlans": 1,
+        "mac": "02:10:00:00:00:0a",
+        "position": "43,19,0"
+      },
+      "x": {
+        "credentials": {
+          "ssid": "Corp-Staff",
+          "identity": "sta10@example.test",
+          "password": "demo-w_ZS92R7SSAZSnR9WONI"
+        }
+      }
+    }
+  ],
+  "cars": [],
+  "hosts": [
+    {
+      "name": "h1",
+      "params": {
+        "ip": "192.168.30.10/24",
+        "defaultRoute": "via 192.168.30.1",
+        "position": "46.69,1.62,0"
+      }
+    },
+    {
+      "name": "r1",
+      "params": {
+        "position": "41.95,6.42,0"
+      },
+      "x": {
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ip addr replace 192.0.2.1/24 dev r1-wan",
+            "timeout 24s sh -c 'until [ \"$(awk \"\\$1 ~ /^[0-9]+$/ { print \\$2 }\" /tmp/wim-config-*/dhcp-dhcp-*.leases | sort -u | wc -l)\" -ge 10 ]; do sleep 1; done' && echo 'DHCP leases ready for all 10 stations' || echo 'DHCP leases pending; startup validator will continue waiting'"
+          ]
+        }
+      }
+    },
+    {
+      "name": "h_radius",
+      "params": {
+        "ip": "192.168.30.20/24",
+        "defaultRoute": "via 192.168.30.1",
+        "position": "40,8.2,0"
+      }
+    },
+    {
+      "name": "hwan",
+      "params": {
+        "ip": "192.0.2.2/24",
+        "defaultRoute": "via 192.0.2.1",
+        "position": "55.51,5.4,0"
+      }
+    },
+    {
+      "name": "web1",
+      "params": {
+        "ip": "192.168.60.10/24",
+        "defaultRoute": "via 192.168.60.1",
+        "position": "46.14,5.11,0"
+      },
+      "x": {
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "mkdir -p /tmp/web1 && echo 'web1 DMZ test page' > /tmp/web1/index.html",
+            "python3 -m http.server 80 --directory /tmp/web1 >/tmp/web1/http.log 2>&1 &"
+          ]
+        }
+      }
+    }
+  ],
+  "switches": [
+    {
+      "name": "s1",
+      "params": {
+        "cls": "OVSKernelSwitch",
+        "failMode": "standalone",
+        "dpid": "0000000000000001",
+        "position": "39.44,1.84,0"
+      },
+      "x": {
+        "commands": {
+          "when": "after_build",
+          "commands": [
+            "ovs-vsctl --timeout=3 -- --may-exist add-port s1 s1-mgmt -- set Interface s1-mgmt type=internal -- set Port s1-mgmt vlan_mode=access tag=50",
+            "ip addr replace 192.168.50.110/24 dev s1-mgmt noprefixroute",
+            "sysctl -w net.ipv4.conf.s1-mgmt.arp_ignore=1 net.ipv4.conf.s1-mgmt.rp_filter=2",
+            "ip link set s1-mgmt up",
+            "ip route replace 192.168.40.0/24 via 192.168.50.1 dev s1-mgmt onlink"
+          ]
+        }
+      }
+    }
+  ],
+  "controllers": [],
+  "links": [
+    {
+      "type": "wired",
+      "node1": "ap1",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 1
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "ap2",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 2
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "ap3",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 3
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "ap4",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 4
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "s1",
+      "node2": "h1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "access",
+            "vlan": 30
+          }
+        },
+        "port1": 5,
+        "port2": 0
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "ap5",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 6
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "ap7",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 7
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "ap6",
+      "node2": "s1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              40,
+              50
+            ]
+          }
+        },
+        "port1": 2,
+        "port2": 8
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "h_radius",
+      "node2": "s1",
+      "cls": null,
+      "params": {
+        "x": {
+          "vlan": {
+            "mode": "access",
+            "vlan": 30
+          }
+        },
+        "port1": 0,
+        "port2": 9
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "r1",
+      "node2": "s1",
+      "cls": null,
+      "params": {
+        "intfName1": "r1-lan",
+        "x": {
+          "vlan": {
+            "mode": "trunk",
+            "trunks": [
+              10,
+              20,
+              30,
+              40,
+              50,
+              60
+            ]
+          }
+        },
+        "port1": 0,
+        "port2": 10
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "r1",
+      "node2": "hwan",
+      "cls": null,
+      "params": {
+        "intfName1": "r1-wan",
+        "port1": 1,
+        "port2": 0
+      }
+    },
+    {
+      "type": "wired",
+      "node1": "s1",
+      "node2": "web1",
+      "cls": "TCLink",
+      "params": {
+        "bw": 1000,
+        "use_hfsc": true,
+        "delay": "1ms",
+        "x": {
+          "vlan": {
+            "mode": "access",
+            "vlan": 60
+          }
+        },
+        "port1": 11,
+        "port2": 0
+      }
+    }
+  ],
+  "start": {
+    "ap1": [],
+    "ap2": [],
+    "ap3": [],
+    "ap4": [],
+    "ap5": [],
+    "ap6": [],
+    "ap7": [],
+    "s1": []
+  },
+  "walls": [
+    {
+      "name": "north_wall_01",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 5.003,
+      "thickness": 0.4,
+      "rotation": 0.0,
+      "x": 3.028,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "north_window_02",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 5.365,
+      "thickness": 0.12,
+      "rotation": 0.0,
+      "x": 8.213,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "north_wall_03",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.917,
+      "thickness": 0.4,
+      "rotation": 0.0,
+      "x": 12.854,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "north_window_04",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 4.872,
+      "thickness": 0.12,
+      "rotation": 0.0,
+      "x": 17.248,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "north_wall_05",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 17.051,
+      "thickness": 0.4,
+      "rotation": 0.0,
+      "x": 28.209,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "north_window_06",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 6.221,
+      "thickness": 0.12,
+      "rotation": 0.0,
+      "x": 39.845,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "north_wall_07",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 6.485,
+      "thickness": 0.4,
+      "rotation": 0.0,
+      "x": 46.198,
+      "y": 23.931,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "west_wall_01",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 2.041,
+      "thickness": 0.4,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 22.91,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "west_window_02",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.785,
+      "thickness": 0.12,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 19.997,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "west_wall_03",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 2.732,
+      "thickness": 0.4,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 16.738,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "west_window_04",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 4.147,
+      "thickness": 0.12,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 13.299,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "west_wall_05",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.16,
+      "thickness": 0.4,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 9.645,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "west_window_06",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 4.082,
+      "thickness": 0.12,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 6.024,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "west_wall_07",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.456,
+      "thickness": 0.4,
+      "rotation": 90.0,
+      "x": 0.527,
+      "y": 2.255,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "east_wall_01",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 4.674,
+      "thickness": 0.4,
+      "rotation": 90.0,
+      "x": 49.44,
+      "y": 21.594,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "east_window_02",
+      "material": "glass",
+      "loss": 3.0,
+      "thick_mult": 0.0,
+      "color": "#86c5de",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 6.188,
+      "thickness": 0.12,
+      "rotation": 90.0,
+      "x": 49.44,
+      "y": 16.162,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.01,
+      "effective_loss": 3.0
+    },
+    {
+      "name": "east_wall_03",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 12.541,
+      "thickness": 0.4,
+      "rotation": 90.0,
+      "x": 49.44,
+      "y": 6.798,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "south_wall_01",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 21.922,
+      "thickness": 0.4,
+      "rotation": 0.0,
+      "x": 11.488,
+      "y": 0.527,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "south_wall_02",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 21.889,
+      "thickness": 0.4,
+      "rotation": 0.0,
+      "x": 38.496,
+      "y": 0.527,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "wall_offices_west_1",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.884,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 6.122,
+      "y": 21.989,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_offices_west_2",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 1.02,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 6.122,
+      "y": 17.594,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_offices_west_3",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 6.353,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 6.122,
+      "y": 12.163,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_offices_west_4",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 1.185,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 6.122,
+      "y": 6.485,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_offices_west_5",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.489,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 6.122,
+      "y": 2.272,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_office_divider_1",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 5.596,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 3.325,
+      "y": 17.644,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_office_divider_2",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 5.596,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 3.325,
+      "y": 11.982,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_office_divider_3",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 5.596,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 3.325,
+      "y": 6.32,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_bureaux_east",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 11.949,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 21.692,
+      "y": 17.956,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_bureaux_east_south",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 9.118,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 21.692,
+      "y": 5.086,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_conf_south",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 18.236,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 40.323,
+      "y": 10.336,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_conf_door_jamb",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 0.757,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 31.205,
+      "y": 10.715,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_reception_partition",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 2.666,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 27.107,
+      "y": 9.678,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_reception_door_jamb",
+      "material": "concrete",
+      "loss": 8.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 0.757,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 28.456,
+      "y": 10.106,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 8.0
+    },
+    {
+      "name": "wall_toilettes_south",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 2.107,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 22.745,
+      "y": 14.319,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_toilettes_south_east",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 5.497,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 28.456,
+      "y": 14.319,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_toilettes_east",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 10.533,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 31.205,
+      "y": 18.664,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_wc_divider_north",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 2.831,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 26.267,
+      "y": 22.515,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_wc_divider_middle",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 2.798,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 26.267,
+      "y": 17.956,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_wc_divider_south",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 0.592,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 26.267,
+      "y": 14.615,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_wc_divider_cross",
+      "material": "concrete",
+      "loss": 10.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 4.937,
+      "thickness": 0.2,
+      "rotation": 0.0,
+      "x": 28.736,
+      "y": 18.763,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 10.0
+    },
+    {
+      "name": "wall_tech_west",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 3.292,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 36.899,
+      "y": 8.69,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    },
+    {
+      "name": "wall_tech_west_south",
+      "material": "concrete",
+      "loss": 12.0,
+      "thick_mult": 0.0,
+      "color": "#9c9a94",
+      "height": 3.0,
+      "z": 0.0,
+      "length": 4.082,
+      "thickness": 0.2,
+      "rotation": 90.0,
+      "x": 36.899,
+      "y": 2.568,
+      "locked": false,
+      "group": "",
+      "ref_thickness": 0.2,
+      "effective_loss": 12.0
+    }
+  ],
+  "editor": {
+    "pictures": [
+      {
+        "path": "../../resources/top_img.png",
+        "x": 25.0,
+        "y": 11.41,
+        "z": 0.0,
+        "width": 55.86,
+        "rotation": 0.0,
+        "opacity": 100.0,
+        "visible": true,
+        "locked": false,
+        "rot90": "0",
+        "flip_h": false,
+        "flip_v": false,
+        "crop_l": 0.0,
+        "crop_r": 0.0,
+        "crop_t": 0.0,
+        "crop_b": 0.0,
+        "brightness": 100.0,
+        "contrast": 100.0,
+        "saturation": 100.0,
+        "grayscale": false,
+        "invert": false,
+        "key_white": false,
+        "key_level": 235.0
+      }
+    ]
+  },
+  "view": {
+    "last": {
+      "yaw": -6.27319,
+      "pitch": 0.0,
+      "target": [
+        26.53,
+        11.32,
+        0.0
+      ],
+      "span": 10.2887,
+      "pan": [
+        -6.4245,
+        8.8911
+      ],
+      "by": "editor",
+      "time": "2026-12-04T17:22:41"
+    }
+  },
+  "vlans": [
+    {
+      "id": 10,
+      "name": "staff",
+      "subnet": "192.168.10.0/24",
+      "gateway": "192.168.10.1",
+      "router": "r1",
+      "ssids": [
+        "Corp-Staff"
+      ],
+      "dhcp": "dhcp-staff"
+    },
+    {
+      "id": 20,
+      "name": "guest",
+      "subnet": "192.168.20.0/24",
+      "gateway": "192.168.20.1",
+      "router": "r1",
+      "ssids": [
+        "Corp-Guest"
+      ],
+      "dhcp": "dhcp-guest",
+      "isolated": true
+    },
+    {
+      "id": 30,
+      "name": "servers",
+      "subnet": "192.168.30.0/24",
+      "gateway": "192.168.30.1",
+      "router": "r1",
+      "ssids": []
+    },
+    {
+      "id": 40,
+      "name": "admin",
+      "subnet": "192.168.40.0/24",
+      "gateway": "192.168.40.1",
+      "router": "r1",
+      "ssids": [
+        "Corp-Admin"
+      ],
+      "dhcp": "dhcp-admin"
+    },
+    {
+      "id": 50,
+      "name": "management",
+      "subnet": "192.168.50.0/24",
+      "gateway": "192.168.50.1",
+      "router": "r1",
+      "ssids": []
+    },
+    {
+      "id": 60,
+      "name": "dmz",
+      "subnet": "192.168.60.0/24",
+      "gateway": "192.168.60.1",
+      "router": "r1",
+      "dmz": true
+    }
+  ],
+  "dhcp": [
+    {
+      "name": "dhcp-staff",
+      "software": "dnsmasq",
+      "node": "r1",
+      "vlan": "staff",
+      "range": [
+        "192.168.10.100",
+        "192.168.10.199"
+      ],
+      "lease_s": 3600,
+      "gateway": "192.168.10.1"
+    },
+    {
+      "name": "dhcp-guest",
+      "software": "dnsmasq",
+      "node": "r1",
+      "vlan": "guest",
+      "range": [
+        "192.168.20.100",
+        "192.168.20.199"
+      ],
+      "lease_s": 3600,
+      "gateway": "192.168.20.1"
+    },
+    {
+      "name": "dhcp-admin",
+      "software": "dnsmasq",
+      "node": "r1",
+      "vlan": "admin",
+      "range": [
+        "192.168.40.100",
+        "192.168.40.199"
+      ],
+      "lease_s": 3600,
+      "gateway": "192.168.40.1"
+    }
+  ],
+  "auth": [
+    {
+      "name": "office-radius",
+      "kind": "freeradius",
+      "node": "h_radius",
+      "database": "auth/connectivity-office-auth.json"
+    }
+  ],
+  "firewalls": [
+    {
+      "node": "r1",
+      "default": "drop",
+      "rules": [
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.168.10.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.168.20.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.168.30.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.168.40.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.168.50.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.168.60.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "192.0.2.1/32",
+          "proto": "icmp",
+          "comment": "ping your gateway"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "any",
+          "proto": "udp",
+          "port": "67",
+          "comment": "DHCP to the router"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:staff",
+          "dst": "h1",
+          "proto": "any",
+          "comment": "staff use h1"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:admin",
+          "dst": "any",
+          "proto": "any",
+          "comment": "admins reach everything"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "web1",
+          "proto": "tcp",
+          "port": "80",
+          "comment": "website"
+        },
+        {
+          "action": "accept",
+          "src": "any",
+          "dst": "web1",
+          "proto": "tcp",
+          "port": "443",
+          "comment": "website"
+        },
+        {
+          "action": "drop",
+          "src": "any",
+          "dst": "192.0.2.1/32",
+          "proto": "any",
+          "comment": "no other service on the public address"
+        },
+        {
+          "action": "drop",
+          "src": "any",
+          "dst": "10.0.0.0/8",
+          "proto": "any",
+          "comment": "no other internal or private destination (other VLANs, the host LAN behind the uplink)"
+        },
+        {
+          "action": "drop",
+          "src": "any",
+          "dst": "172.16.0.0/12",
+          "proto": "any",
+          "comment": "no other internal or private destination (other VLANs, the host LAN behind the uplink)"
+        },
+        {
+          "action": "drop",
+          "src": "any",
+          "dst": "192.168.0.0/16",
+          "proto": "any",
+          "comment": "no other internal or private destination (other VLANs, the host LAN behind the uplink)"
+        },
+        {
+          "action": "drop",
+          "src": "any",
+          "dst": "169.254.0.0/16",
+          "proto": "any",
+          "comment": "no other internal or private destination (other VLANs, the host LAN behind the uplink)"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:staff",
+          "dst": "any",
+          "proto": "any",
+          "comment": "staff: Internet"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:guest",
+          "dst": "any",
+          "proto": "any",
+          "comment": "guests: Internet"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:dmz",
+          "dst": "any",
+          "proto": "tcp",
+          "port": "80",
+          "comment": "DMZ server: updates, DNS, time only"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:dmz",
+          "dst": "any",
+          "proto": "tcp",
+          "port": "443",
+          "comment": "DMZ server: updates, DNS, time only"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:dmz",
+          "dst": "any",
+          "proto": "udp",
+          "port": "53",
+          "comment": "DMZ server: updates, DNS, time only"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:dmz",
+          "dst": "any",
+          "proto": "tcp",
+          "port": "53",
+          "comment": "DMZ server: updates, DNS, time only"
+        },
+        {
+          "action": "accept",
+          "src": "vlan:dmz",
+          "dst": "any",
+          "proto": "udp",
+          "port": "123",
+          "comment": "DMZ server: updates, DNS, time only"
+        }
+      ]
+    }
+  ],
+  "connectivity": {
+    "max_pairs": 210,
+    "timeout": 40.0,
+    "enabled": true,
+    "command_timeout": 2.0
+  },
+  "nat": [
+    {
+      "name": "internet",
+      "router": "r1",
+      "mode": "pat",
+      "inside": [
+        "vlan:staff",
+        "vlan:guest",
+        "vlan:admin",
+        "vlan:dmz"
+      ],
+      "outside": "r1-wan",
+      "public_ip": "",
+      "forwards": [
+        {
+          "proto": "tcp",
+          "port": "80",
+          "to": "web1",
+          "to_port": "",
+          "comment": "web1 HTTP"
+        },
+        {
+          "proto": "tcp",
+          "port": "443",
+          "to": "web1",
+          "to_port": "",
+          "comment": "web1 HTTPS"
+        }
+      ]
+    }
+  ],
+  "routines": [
+    {
+      "name": "routine1",
+      "station": "sta1",
+      "speed_mps": 1.2,
+      "play": "loop",
+      "after_s": 0.0,
+      "start_at": "08:00",
+      "repeat_days": true,
+      "generated": "manual",
+      "waypoints": [
+        {
+          "x": 21.893,
+          "y": 10.366,
+          "z": 0.0
+        },
+        {
+          "x": 24.62,
+          "y": 8.27,
+          "z": 0.0
+        },
+        {
+          "x": 25.893,
+          "y": 11.366,
+          "z": 0.0
+        },
+        {
+          "x": 27.78,
+          "y": 11.37,
+          "z": 0.0
+        },
+        {
+          "x": 33.83,
+          "y": 12.36,
+          "z": 0.0
+        },
+        {
+          "x": 32.41,
+          "y": 20.04,
+          "z": 0.0
+        },
+        {
+          "x": 42.6,
+          "y": 20.2,
+          "z": 0.0
+        },
+        {
+          "x": 46.63,
+          "y": 17.48,
+          "z": 0.0
+        },
+        {
+          "x": 46.36,
+          "y": 13.61,
+          "z": 0.0
+        },
+        {
+          "x": 33.45,
+          "y": 11.7,
+          "z": 0.0
+        },
+        {
+          "x": 29.53,
+          "y": 11.27,
+          "z": 0.0
+        },
+        {
+          "x": 30.29,
+          "y": 7.23,
+          "z": 0.0
+        },
+        {
+          "x": 37.894,
+          "y": 6.366,
+          "z": 0.0
+        },
+        {
+          "x": 37.26,
+          "y": 7.89,
+          "z": 0.0
+        },
+        {
+          "x": 42.11,
+          "y": 8.49,
+          "z": 0.0
+        },
+        {
+          "x": 41.62,
+          "y": 4.56,
+          "z": 0.0
+        },
+        {
+          "x": 34.05,
+          "y": 5.0,
+          "z": 0.0
+        },
+        {
+          "x": 27.78,
+          "y": 3.58,
+          "z": 0.0
+        },
+        {
+          "x": 22.77,
+          "y": 6.91,
+          "z": 0.0
+        },
+        {
+          "x": 21.74,
+          "y": 11.65,
+          "z": 0.0
+        },
+        {
+          "x": 18.3,
+          "y": 3.96,
+          "z": 0.0
+        },
+        {
+          "x": 9.8,
+          "y": 3.31,
+          "z": 0.0
+        },
+        {
+          "x": 6.7,
+          "y": 7.45,
+          "z": 0.0
+        },
+        {
+          "x": 7.73,
+          "y": 19.66,
+          "z": 0.0
+        }
+      ]
+    },
+    {
+      "name": "walk_sta2",
+      "station": "sta2",
+      "speed_mps": 1.0,
+      "play": "loop",
+      "after_s": 0.0,
+      "start_at": "",
+      "repeat_days": false,
+      "generated": "manual",
+      "waypoints": [
+        {
+          "x": 20.393,
+          "y": 13.366,
+          "z": 0.0
+        },
+        {
+          "x": 19.17,
+          "y": 16.06,
+          "z": 0.0
+        },
+        {
+          "x": 22.393,
+          "y": 10.366,
+          "z": 0.0
+        },
+        {
+          "x": 23.1,
+          "y": 9.9,
+          "z": 0.0
+        },
+        {
+          "x": 23.86,
+          "y": 10.83,
+          "z": 0.0
+        },
+        {
+          "x": 27.4,
+          "y": 13.06,
+          "z": 0.0
+        },
+        {
+          "x": 20.893,
+          "y": 11.366,
+          "z": 0.0
+        },
+        {
+          "x": 20.59,
+          "y": 17.86,
+          "z": 0.0
+        },
+        {
+          "x": 13.45,
+          "y": 18.35,
+          "z": 0.0
+        },
+        {
+          "x": 8.61,
+          "y": 17.91,
+          "z": 0.0
+        },
+        {
+          "x": 7.3,
+          "y": 7.72,
+          "z": 0.0
+        },
+        {
+          "x": 10.73,
+          "y": 4.35,
+          "z": 0.0
+        },
+        {
+          "x": 16.83,
+          "y": 3.09,
+          "z": 0.0
+        },
+        {
+          "x": 20.48,
+          "y": 7.02,
+          "z": 0.0
+        },
+        {
+          "x": 20.26,
+          "y": 7.18,
+          "z": 0.0
+        }
+      ]
+    },
+    {
+      "name": "r1",
+      "station": "sta3",
+      "speed_mps": 1.2,
+      "play": "start",
+      "after_s": 0.0,
+      "start_at": "08:00",
+      "repeat_days": false,
+      "generated": "manual",
+      "waypoints": [
+        {
+          "x": 34.21,
+          "y": 14.21,
+          "z": 0.0
+        },
+        {
+          "x": 30.07,
+          "y": 12.46,
+          "z": 0.0
+        },
+        {
+          "x": 26.91,
+          "y": 12.52,
+          "z": 0.0
+        },
+        {
+          "x": 24.62,
+          "y": 14.04,
+          "z": 0.0
+        },
+        {
+          "x": 24.13,
+          "y": 18.62,
+          "z": 0.0
+        },
+        {
+          "x": 23.7,
+          "y": 22.05,
+          "z": 0.0
+        },
+        {
+          "x": 23.42,
+          "y": 20.09,
+          "z": 0.0
+        },
+        {
+          "x": 22.06,
+          "y": 20.53,
+          "z": 0.0
+        },
+        {
+          "x": 25.0,
+          "y": 10.88,
+          "z": 0.0
+        },
+        {
+          "x": 23.48,
+          "y": 8.98,
+          "z": 0.0
+        },
+        {
+          "x": 23.81,
+          "y": 5.05,
+          "z": 0.0
+        },
+        {
+          "x": 24.62,
+          "y": 0.64,
+          "z": 0.0
+        },
+        {
+          "x": 25.06,
+          "y": -2.25,
+          "z": 0.0
+        },
+        {
+          "x": 31.49,
+          "y": -1.54,
+          "z": 0.0
+        },
+        {
+          "x": 38.35,
+          "y": -0.72,
+          "z": 0.0
+        },
+        {
+          "x": 42.66,
+          "y": -0.28,
+          "z": 0.0
+        }
+      ]
+    }
+  ],
+  "daynight": {
+    "enabled": false,
+    "start": "08:00",
+    "speed": 60.0,
+    "day_from": "07:00",
+    "night_from": "20:00"
+  },
+  "roaming": {
+    "ft": true
+  }
+}

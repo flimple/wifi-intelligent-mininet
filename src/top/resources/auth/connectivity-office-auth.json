@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "identity": "sta1@example.test",
+      "password": "demo-wLTYct6jzbenu7O5hZsb",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "Sales",
+        "job_level": "Employee"
+      }
+    },
+    {
+      "identity": "sta3@example.test",
+      "password": "demo-B_klkDaUVgmFTFE6YGQs",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "HR",
+        "job_level": "Employee"
+      }
+    },
+    {
+      "identity": "admin@example.test",
+      "password": "demo-6-GXmQ3xiZBaxb7evjQg",
+      "attributes": {
+        "wifi_role": "admin",
+        "department": "IT",
+        "job_level": "Administrator"
+      }
+    },
+    {
+      "identity": "sta6@example.test",
+      "password": "demo-NFimems2J1adNh4tPeGJ",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "Operations",
+        "job_level": "Manager"
+      }
+    },
+    {
+      "identity": "sta7@example.test",
+      "password": "demo-jEYapO5RCzoXm8xX5LqN",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "Sales",
+        "job_level": "Manager"
+      }
+    },
+    {
+      "identity": "sta8@example.test",
+      "password": "demo-igD2fSF-_9u4nEQM6Od8",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "Operations",
+        "job_level": "Employee"
+      }
+    },
+    {
+      "identity": "sta9@example.test",
+      "password": "demo-UKLkxfMcsdccVo0TKmYE",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "HR",
+        "job_level": "Manager"
+      }
+    },
+    {
+      "identity": "sta10@example.test",
+      "password": "demo-w_ZS92R7SSAZSnR9WONI",
+      "attributes": {
+        "wifi_role": "staff",
+        "department": "Sales",
+        "job_level": "Employee"
+      }
+    }
+  ],
+  "rules": [
+    {
+      "name": "staff",
+      "when": [
+        [
+          "wifi_role",
+          "==",
+          "staff"
+        ]
+      ],
+      "ssids": [
+        "Corp-Staff"
+      ],
+      "vlan": "staff",
+      "allow": true
+    },
+    {
+      "name": "admin",
+      "when": [
+        [
+          "wifi_role",
+          "==",
+          "admin"
+        ]
+      ],
+      "ssids": [
+        "Corp-Admin"
+      ],
+      "vlan": "admin",
+      "allow": true
+    }
+  ],
+  "default": {
+    "allow": false
+  }
+}
