@@ -1,9 +1,0 @@
-{
- "no_scan": "150 packets transmitted, 150 received, 0% packet loss, time 29874ms",
- "scan_every_6s": "150 packets transmitted, 85 received, 43.3333% packet loss, time 30313ms",
- "station": "sta9",
- "when": "2026-12-04T12:46:19",
- "simulation": "2402828d",
- "about": "150 pings at 0.2 s to the gateway, parked station, without and with wpa_cli scan every 6 s",
- "one_channel_scan_every_6s": "150 packets transmitted, 150 received, 0% packet loss, time 29881ms"
-}
