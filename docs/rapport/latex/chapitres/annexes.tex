@@ -20,14 +20,8 @@ python3 src/wifi/intelligent_wifi.py --id=<ID> --key=<CLE> --every 3
 \paragraph{IA hors ligne et analyses}
 \begin{lstlisting}
 python3 src/ai/planner.py report <topologie.json>
-python3 src/ai/loss_model.py fit 'docs/rapport/data/moving-*.json'
-python3 src/ai/coverage.py <plan.json> docs/rapport/data/calib-*.json
-\end{lstlisting}
-
-\paragraph{Ce rapport}
-\begin{lstlisting}
-python3 docs/rapport/latex/build_data.py <couverture.json>
-cd docs/rapport/latex && latexmk -pdf rapport.tex
+python3 src/ai/loss_model.py fit '<mesures de mobilité>.json'
+python3 src/ai/coverage.py <plan.json> <mesures de calibration>.json
 \end{lstlisting}
 
 \chapter{Commandes utiles dans la console Mininet-WiFi}
@@ -57,17 +51,16 @@ cd docs/rapport/latex && latexmk -pdf rapport.tex
 \toprule
 \tete{Fichier} & \tete{Contenu}\\
 \midrule
-roaming-20261203.json & Handoffs, validation, pertes avant / après corrections\\
-qos-20261203-204320.json & QoS par station (\cref{tab-qos})\\
-qos-20261203-230133 / -232232.json & QoS sans / avec auto-pilote (première version)\\
+roaming-*.json & Handoffs, validation, pertes avant / après corrections\\
+qos-*.json & QoS par station (\cref{tab-qos})\\
 heatmap-off / -on-*.json & Cartes de la sonde sans / avec auto-pilote\\
-ceiling-20261204-003106.json & Plafond de débit (\cref{tab-plafond})\\
+ceiling-*.json & Plafond de débit (\cref{tab-plafond})\\
 moving-*.json & Tests de mobilité ; données du modèle de perte\\
-moving-off-v5 / -on-v5-*.json & Contrôle et IA finale (\cref{tab-test-ia})\\
+moving-*-load-*.json, load-*.json & Tests sous charge (\cref{sec-ia-charge})\\
 scan-cost-*.json & Coût d'un balayage complet / d'un seul canal\\
 sticky-*.json & Stations immobiles forcées sur un AP lointain\\
 calib-*.json & Campagne de calibration de la couverture\\
-coverage-20261204.json & Carte radio, placement, pannes d'AP (\cref{sec-calibration})\\
+coverage-*.json & Carte radio, placement, pannes d'AP (\cref{sec-calibration})\\
 \bottomrule
 \end{tabularx}
 \end{table}

@@ -31,8 +31,8 @@ Plafond de débit & iperf3 filaire, Wi-Fi seul, Wi-Fi en parallèle sur deux can
 \toprule
 \tete{Exécution} & \tete{PASS} & \tete{BLOCKED} & \tete{SKIP} & \tete{FAIL}\\
 \midrule
-Avant les corrections (3 déc.) & 161 & --- & --- & 19\\
-Après les corrections (3 et 4 déc.) & 180 & 109 & 9 & \textbf{0}\\
+Avant les corrections & 161 & --- & --- & 19\\
+Après les corrections & 180 & 109 & 9 & \textbf{0}\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -41,8 +41,7 @@ Aucun chemin autorisé n'a échoué (0 échec), et les 109 pings bloqués
 concernent tous des chemins que la politique interdit
 (\cref{tab-politique}). Depuis l'ajout du contrôle des fuites, un ping qui
 passerait alors que la politique l'interdit serait lui aussi compté en
-échec : la vérification de la simulation du 4 décembre, avec ce contrôle,
-donne toujours 0 échec.
+échec : avec ce contrôle, la vérification donne toujours 0 échec.
 
 \section{Itinérance et stabilité du lien}
 
@@ -63,8 +62,8 @@ Station hors de portée & Déconnexion puis \SI{13.7}{s} sans recherche & Itiné
 \end{table}
 
 Le gain principal vient de 802.11r : une station connectée effectue un simple
-changement vers le nouvel AP, qui obtient sa clé auprès de l'AP d'origine par
-le pont wimft0, au lieu de refaire 802.1X, RADIUS et la poignée de main. Le
+changement vers le nouvel AP, qui obtient sa clé auprès de l'AP d'origine
+(\cref{sec-ft}), au lieu de refaire 802.1X, RADIUS et la poignée de main. Le
 temps de handoff est divisé par environ 18 (\cref{fig-handoffs}). Mesuré
 au niveau de wpa\_supplicant, un changement 802.11r prend \SI{143}{ms}, contre
 \SI{1.25}{s} pour une connexion EAP complète ; le reste du temps mesuré par
@@ -189,7 +188,7 @@ Pour expliquer pourquoi le débit ne dépend pas du signal, le débit a été
 mesuré sur différents chemins (\cref{tab-plafond}).
 
 \begin{table}[htbp]\centering\small
-\caption{Débit mesuré selon le chemin (simulation c571ced1, 4 déc.)}\label{tab-plafond}
+\caption{Débit mesuré selon le chemin}\label{tab-plafond}
 \begin{tabularx}{\linewidth}{@{}Lrr@{}}
 \toprule
 \tete{Test} & \tete{Débit (Mbit/s)} & \tete{CPU de wmediumd}\\
@@ -216,44 +215,6 @@ dans cet environnement (\cref{sec-ia-mesures}).
 
 \input{chapitres/ch5_ia}
 
-\section{Anomalies détectées et corrigées}\label{sec-anomalies}
-
-Les exécutions ont révélé plusieurs anomalies, classées par gravité :
-Bloquant (une fonction annoncée ne marche pas), Majeur (résultat faux ou
-trompeur, sécurité), Mineur (confort, lisibilité).
-
-\begin{center}\small
-\begin{longtable}{@{}p{3.6cm}p{3.9cm}p{3.9cm}p{1.4cm}@{}}
-\caption{Principales anomalies et corrections}\label{tab-anomalies}\\
-\toprule
-\tete{Symptôme observé} & \tete{Cause} & \tete{Correction} & \tete{Gravité}\\
-\midrule\endfirsthead
-\toprule
-\tete{Symptôme observé} & \tete{Cause} & \tete{Correction} & \tete{Gravité}\\
-\midrule\endhead
-Seul le 1\textsuperscript{er} SSID de chaque AP émet & NetworkManager reprenait les interfaces des SSID suivants & Règle udev \code{NM\_UNMANAGED} posée par le simulateur & Bloquant\\
-Échec de tout déplacement vers le 2\textsuperscript{e} ou 3\textsuperscript{e} SSID d'un AP & La recherche ne regardait que le 1\textsuperscript{er} SSID & \code{\_ap\_bss} trouve le BSSID de chaque SSID & Bloquant\\
-\enquote{did not join yet} avec le bon SSID & Reconnexion sans viser d'AP ; attente trop courte pour EAP & \code{wpa\_pin\_bssid}, attente de \SI{25}{s} & Majeur\\
-Stations associées sans adresse & Client DHCP en pause pendant l'EAP & 5 essais espacés de \SI{2}{s} & Majeur\\
-Invités joignables d'un AP à l'autre & ap\_isolate n'agit que dans un AP & \code{isolation\_flows} sur tous les ponts OVS & Majeur\\
-Adresse bannie atteignant web1 & Ordre des chaînes iptables & Listes de bannissement en tête & Majeur\\
-Handoff de \SI{12.9}{s} & Reconnexion complète 802.1X & 802.11r (plan A, pont wimft0) & Majeur\\
-\SIrange{7}{45}{\percent} de pertes, stations immobiles & Tampon netlink de wmediumd saturé & wmediumd recompilé, tampon de \SI{8}{Mo} & Majeur\\
-Stations mobiles coupées \SI{14}{s} & Déconnexion par la règle de portée, puis inactivité & Itinérance avant rupture ; lien gardé si aucun AP à portée n'est entendu & Majeur\\
-Station sur un signal faible dans la portée dessinée & La règle ne regardait que la distance & Itinérance sur le signal mesuré (\SI{-75}{dBm}, \SI{+8}{dB}) & Majeur\\
-Décisions d'itinérance vers des AP lointains & Liste de balayage de wpa\_supplicant périmée & Cache de balayage du noyau, entrées de moins de \SI{8}{s} & Majeur\\
-\SI{43}{\percent} de pertes avec l'IA en balayage actif & Un balayage complet sort la radio de son canal & Carte radio calibrée ; balayage du seul canal visé ; balayage complet au plus toutes les \SI{30}{s} & Majeur\\
-Changement d'AP refusé (\enquote{did not join}) & L'AP visé absent des résultats de balayage & Balayage du canal visé juste avant le changement & Mineur\\
-IA déplaçant des stations bien servies & Objectif de débit, plafonné par l'émulation & IA fondée sur la perte mesurée (\cref{ch-ia}) & Majeur\\
-Murs sans effet radio & wmediumd (mode interférences) calcule seul les signaux & Mesuré et documenté ; voir perspectives & Majeur\\
-Ping passant malgré la politique compté PASS & Le Validator ne contrôlait que les échecs & Fuite comptée FAIL & Majeur\\
-Pings bloqués comptés FAIL & Le Validator ignorait la politique & Statut BLOCKED (\code{policy\_verdict}) & Mineur\\
-Mesure iperf3 \enquote{serveur injoignable} & Client lancé avant que le serveur écoute & Attente du port en écoute, un nouvel essai & Mineur\\
-Ping-pong de l'auto-pilote & Aucune mémoire de l'AP quitté & Pas de retour avant \SI{60}{s} & Mineur\\
-\bottomrule
-\end{longtable}
-\end{center}
-
 \section{Limites du travail}
 
 \begin{itemize}
@@ -263,17 +224,20 @@ Ping-pong de l'auto-pilote & Aucune mémoire de l'AP quitté & Pas de retour ava
         entre eux, pas un matériel réel.
   \item \textbf{Point unique de défaillance} : un seul routeur, un seul
         commutateur, un seul pare-feu.
-  \item \textbf{Pas d'IPv6 ni de marquage QoS} (WMM / DSCP).
-  \item \textbf{WPA2} pour tous les SSID et PSK partagée pour les invités ;
-        WPA3 (SAE, FT-SAE) est prévu dans le code mais non activé dans la
-        topologie mesurée.
+  \item \textbf{Pas d'IPv6.}
+  \item \textbf{Accès invité} : une phrase de passe commune à tous les
+        invités (WPA2-PSK) ; les comptes individuels sont réservés aux
+        employés et administrateurs (WPA2-Enterprise).
   \item \textbf{Taille des échantillons} : 3 à 9 exécutions de \SI{2}{min}
         par condition, deux stations mobiles. Sans auto-pilote, les pertes
         varient de \SIrange{0.9}{11.5}{\percent} d'une exécution à l'autre ;
         seule la version finale de l'IA a été mesurée assez pour un test
         statistique (\cref{sec-apport-ia}).
-  \item \textbf{Dette technique} : deux fichiers de plus de \num{10000}
-        lignes et peu de tests unitaires versionnés.
+  \item \textbf{Charge} : le gain significatif de l'IA est mesuré sous
+        faible charge ; sous \SI{75}{\percent} de charge, il n'est plus
+        significatif et \SI{\joinsPctLoad}{\percent} des changements d'AP
+        échouent (\cref{sec-ia-charge}). Le trafic réel (vidéo, voix) n'a
+        pas été reproduit.
 \end{itemize}
 
 \section{Perspectives et pistes d'amélioration}
@@ -285,15 +249,12 @@ Ping-pong de l'auto-pilote & Aucune mémoire de l'AP quitté & Pas de retour ava
 \tete{Priorité} & \tete{Action} & \tete{Objectif}\\
 \midrule
 1 & Donner un effet radio aux murs (mode SNR de wmediumd, ou table de signaux calculée par le simulateur) & Couverture réaliste, intérêt de la carte de l'IA\\
+1 & Abandonner un changement d'AP qui n'aboutit pas en quelques secondes ; éviter un AP qui vient de refuser & Supprimer les coupures longues observées sous charge\\
 1 & Allonger les campagnes de mesure (10 exécutions par condition) & Réduire l'incertitude sur l'apport de l'IA\\
-2 & Tests unitaires des fonctions pures (\code{hostapd\_conf}, \code{firewall\_rules}, \code{policy\_verdict}, \code{scan\_dump\_results}\dots) & Sécuriser les prochaines modifications\\
-2 & Activer WPA3 (SAE, FT-SAE) & Sécurité\\
+2 & Ajouter la charge des AP comme seconde variable du modèle de perte, mesurée sous plusieurs niveaux de trafic & Une IA qui évite les AP occupés\\
 2 & Fermer 10/8, 172.16/12, 169.254/16 et limiter les sorties de la DMZ & Durcir le pare-feu\\
-3 & Découper \code{custom\_gui.py} (configuration / validation / API / viewer) & Lisibilité, risque de régression\\
-3 & Marquage QoS (WMM, DSCP) et mesure par classe & Priorité de la voix\\
 3 & Suggérer les handoffs par 802.11v plutôt que les forcer & Se rapprocher des produits du marché\\
 3 & Valider sur un banc d'AP physiques & Confronter le modèle de perte au matériel réel\\
---- & \emph{Fait} : correctif de wmediumd livré avec le projet (\code{docs/patches}) & Éviter le retour des pertes sur une autre machine\\
 \bottomrule
 \end{tabularx}
 \end{table}

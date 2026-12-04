@@ -1,0 +1,19 @@
+\begin{tikzpicture}[font=\footnotesize,
+  etape/.style={draw=#1, fill=#1!12, rounded corners=3pt, align=center, text width=2.35cm, minimum height=1.25cm, thick},
+  num/.style={circle, fill=#1, text=white, font=\footnotesize\sffamily\bfseries, inner sep=1.5pt, minimum size=5mm}]
+\foreach \i/\xx/\yy/\col/\pos/\t in {
+  1/0.00/0/gris/above/{Prise en main\\de Mininet-WiFi},
+  2/1.62/-1.75/bleu/below/{Éditeur graphique\\+ format JSON},
+  3/3.24/0/orange/above/{Simulateur :\\SSID, VLAN,\\DHCP, RADIUS},
+  4/4.86/-1.75/serie4/below/{Viewer 3D\\+ modules},
+  5/6.48/0/serie2/above/{IA hors ligne :\\forêts aléatoires},
+  6/8.10/-1.75/vert/below/{Auto-pilote\\Intelligent Wi-Fi},
+  7/9.72/0/orange/above/{Topologie bureau :\\DMZ, NAT,\\pare-feu},
+  8/11.34/-1.75/bleu/below/{Mesures et\\corrections :\\802.11r},
+  9/12.96/0/vert/above/{IA apprise\\sur les mesures}}
+{
+  \node[etape=\col] (e\i) at (\xx,\yy) {\t};
+  \node[num=\col, \pos=1mm of e\i] {\i};
+}
+\draw[->, very thick, gris, >={Stealth[length=3mm]}] (-1.2,-3.35) -- (14.2,-3.35) node[midway, below, font=\footnotesize]{évolution du projet};
+\end{tikzpicture}
