@@ -1,0 +1,13 @@
+{
+ "p0": {
+  "2.4": -27.07,
+  "5": -32.78
+ },
+ "n": 4.116,
+ "k": 0.0,
+ "mae_db": 1.33,
+ "unseen_ap_mae_db": 1.54,
+ "samples": 230,
+ "about": "signal = p0[band] + (txpower - 15) - 10 n log10(d) - k * walls(dB); fitted by src/ai/coverage.py on calib-20261204-123624.json (sta7 walk, 66 points).",
+ "source": "calib-20261204-123624.json"
+}
