@@ -1859,9 +1859,16 @@ class Validator:
                     # share the simulated air), which made results flip
                     # between runs; a real outage fails both rounds
                     ok, out = ping_once(a, dst, 3)
-                if ok:
-                    return ('PASS', name, 'ICMP probe: ' + out)
                 why = blocked_by_policy(a, dst)
+                if ok:
+                    if why:
+                        # the policy says drop, yet a reply came back: the
+                        # firewall / DMZ block is not doing its job
+                        return ('FAIL', name, 'reply received, but the '
+                                'policy should drop it (%s): check the '
+                                'firewall rules on the router. ICMP probe: %s'
+                                % (why, out))
+                    return ('PASS', name, 'ICMP probe: ' + out)
                 if why:
                     return ('BLOCKED', name, 'dropped as the policy intends: '
                             + why)
@@ -3462,12 +3469,27 @@ class Measures(object):
         srv = self._spawn(server, ['iperf3', '-s', '-1', '-p', str(port)])
         self._spawned.append(srv)
         try:
-            self._sleep(0.5)
+            # a fixed 0.5 s was too short on a busy host: "unable to connect
+            # to server" (sta1, 2026-12-03). Wait until it listens (3 s max)
+            for _ in range(15):
+                self._sleep(0.2)
+                try:
+                    lst, _, _ = self._pexec(server, ['ss', '-Hltn',
+                                                     'sport = :%d' % port],
+                                            timeout=2)
+                except Exception:
+                    break                  # no ss: the waits so far suffice
+                if lst.strip():
+                    break
             argv = ['iperf3', '-c', target, '-p', str(port), '-t',
                     str(ctx['count']), '-J']
             if udp:
                 argv += ['-u', '-b', UDP_RATE]
             out, err, code = self._pexec(node, argv, timeout=ctx['count'] + 15)
+            if 'unable to connect' in (out + err) and srv.poll() is None:
+                self._sleep(1.0)           # one retry: the server is still up
+                out, err, code = self._pexec(node, argv,
+                                             timeout=ctx['count'] + 15)
             try:
                 res = json.loads(out)
             except ValueError:
@@ -12609,6 +12631,52 @@ def _wpa_cli(node, intf, *args, timeout=2):
                         intf] + list(args), timeout, node)
 
 
+SCAN_FRESH_MS = 8000        # scan entries older than this are not used
+
+
+def scan_dump_results(dump, max_age_ms=SCAN_FRESH_MS):
+    """The kernel's scan cache ("iw dev X scan dump") as wpa_cli
+    scan_results text, keeping only BSSs heard in the last max_age_ms.
+    wpa_supplicant's own list can keep a BSS long after it was last heard
+    (and miss others), which made roaming pick far APs."""
+    rows, e = [], {}
+
+    def flush():
+        if e.get('bssid') and e.get('dbm') is not None and \
+                e.get('age', 1e12) <= max_age_ms:
+            rows.append('%s\t%s\t%d\t[ESS]\t%s' % (
+                e['bssid'], e.get('freq', '0'), int(round(e['dbm'])),
+                e.get('ssid', '')))
+    for line in (dump or '').splitlines():
+        t = line.strip()
+        if line.startswith('BSS '):
+            flush()
+            e = {'bssid': line[4:21].lower()}
+        elif t.startswith('freq:'):
+            e['freq'] = t.split()[1].split('.')[0]
+        elif t.startswith('SSID:'):
+            e['ssid'] = t[5:].strip()
+        elif t.startswith('signal:'):
+            try:
+                e['dbm'] = float(t.split()[1])
+            except (IndexError, ValueError):
+                pass
+        elif t.startswith('last seen:') and t.endswith('ago'):
+            try:
+                e['age'] = float(t.split()[2])
+            except (IndexError, ValueError):
+                pass
+    flush()
+    return '\n'.join(['bssid / frequency / signal level / flags / ssid'] +
+                     rows)
+
+
+def fresh_scan(node, intf, timeout=2):
+    """Scan results heard in the last SCAN_FRESH_MS, wpa_cli format."""
+    return scan_dump_results(run_command(
+        ['iw', 'dev', intf, 'scan', 'dump'], timeout, node))
+
+
 MANUAL_GRACE_S = 25.0       # a manual join may take this long (EAP login)
 
 
@@ -12828,12 +12896,46 @@ def station_activity(net, traffic=(), forced_off=(), memo=None, now=None):
 
 RANGE_EARLY = 0.85   # past this share of its AP's range a station roams
 RANGE_GOOD = 0.70    # ... to an AP of its SSID it is well inside of
+ROAM_DBM = -75.0     # below this measured signal a station looks for ...
+ROAM_GAIN_DB = 8.0   # ... an AP of its SSID heard this much stronger
+ROAM_HOLD_S = 10.0   # no new signal roam this soon after one
+ROAM_SCAN_S = 30.0   # a weak station rescans at most this often: a scan
+                     # takes the radio off its channel (measured: one scan
+                     # every 6 s cost a parked station 43 % of its pings)
 
 
 def link_ssid(output):
     """SSID from "iw dev X link" output, or None."""
     m = re.search(r'^\s*SSID: (.*)$', output or '', re.M)
     return m[1].strip() if m else None
+
+
+def link_signal(output):
+    """Signal in dBm from "iw dev X link" output, or None."""
+    m = re.search(r'^\s*signal:\s*(-?\d+(?:\.\d+)?)', output or '', re.M)
+    return float(m[1]) if m else None
+
+
+def signal_roam_target(scan, ssid, current, ratio, min_dbm, limit):
+    """Strongest BSSID of `ssid` in wpa_supplicant's scan results, other
+    than `current`, heard at min_dbm or more, whose AP the station is
+    inside of (distance / range below limit). None when there is none."""
+    best = None
+    for line in (scan or '').splitlines()[1:]:
+        cols = line.split('\t')
+        if len(cols) < 5 or cols[4] != ssid:
+            continue
+        mac = cols[0].strip().lower()
+        try:
+            dbm = float(cols[2])
+        except ValueError:
+            continue
+        r = ratio.get(mac)
+        if mac == current or r is None or r >= limit or dbm < min_dbm:
+            continue
+        if best is None or dbm > best[0]:
+            best = (dbm, mac)
+    return best[1] if best else None
 
 
 def range_roam_target(scan, ssid, current, ratio, limit):
@@ -12927,7 +13029,7 @@ def enforce_range(net, timeout=2):
             if far and (not bssid or bssid in far):
                 try:
                     if not heard_in_range(
-                            _wpa_cli(sta, intf.name, 'scan_results'),
+                            fresh_scan(sta, intf.name),
                             ssid or getattr(intf, 'wim_last_ssid', None),
                             ratio):
                         if bssid and not getattr(intf, 'wim_kept', False):
@@ -12937,7 +13039,7 @@ def enforce_range(net, timeout=2):
                         intf.wim_kept = True
                         far = set()
                         if time.monotonic() - getattr(
-                                intf, 'wim_scan_t', -1e9) > 5:
+                                intf, 'wim_scan_t', -1e9) > ROAM_SCAN_S:
                             intf.wim_scan_t = time.monotonic()
                             _wpa_cli(sta, intf.name, 'scan')
                     else:
@@ -12956,7 +13058,7 @@ def enforce_range(net, timeout=2):
                     and ratio.get(bssid, 0) > RANGE_EARLY:
                 try:
                     target = range_roam_target(
-                        _wpa_cli(sta, intf.name, 'scan_results'),
+                        fresh_scan(sta, intf.name),
                         link_ssid(link), bssid, ratio, RANGE_GOOD)
                     if target and 'FAIL' not in _wpa_cli(
                             sta, intf.name, 'roam', target):
@@ -12964,7 +13066,59 @@ def enforce_range(net, timeout=2):
                               'range): roaming to %s' % (
                                   sta.name, bssid, 100 * ratio[bssid],
                                   target), flush=True)
+                        intf.wim_roam_t = time.monotonic()
                         changed += 1
+                except Exception:
+                    pass
+            # make before break on the measured signal too: walls make the
+            # radio weaker than the drawn range promises; sta1 stayed 40 s
+            # on ap3, inside its range at a weak signal, and lost 57 pings.
+            # Below ROAM_DBM, roam to an AP of its SSID (inside its range)
+            # heard ROAM_GAIN_DB stronger, as wpa_supplicant's bgscan does
+            dbm = link_signal(link) if bssid else None
+            if dbm is not None and dbm >= ROAM_DBM:
+                intf.wim_weak_said = False
+            if bssid and ssid and dbm is not None and dbm < ROAM_DBM and \
+                    not manual and not joining and bssid not in far and \
+                    time.monotonic() - getattr(intf, 'wim_roam_t', -1e9) > \
+                    ROAM_HOLD_S:
+                try:
+                    # any AP inside its drawn range: limited to RANGE_EARLY
+                    # (85 %), a weak sta2 found none for 30 s at -76..-80
+                    # dBm, losing a quarter of its pings. No ping-pong: the
+                    # range rule only moves it on to an AP well inside its
+                    # range (RANGE_GOOD), which is better anyway
+                    scan = fresh_scan(sta, intf.name)
+                    target = signal_roam_target(scan, ssid, bssid, ratio,
+                                                dbm + ROAM_GAIN_DB, 1.0)
+                    if target and 'FAIL' not in _wpa_cli(
+                            sta, intf.name, 'roam', target):
+                        intf.wim_roam_t = time.monotonic()
+                        intf.wim_weak_said = False
+                        print('*** range: %s weak on %s (%.0f dBm): roaming '
+                              'to %s' % (sta.name, bssid, dbm, target),
+                              flush=True)
+                        changed += 1
+                    elif not target and not getattr(intf, 'wim_weak_said',
+                                                    False):
+                        # once per weak stretch: why it stays
+                        alt = signal_roam_target(scan, ssid, bssid, ratio,
+                                                 -200.0, 1.0)
+                        alt_dbm = next((float(c[2]) for c in (
+                            l.split('\t') for l in scan.splitlines()[1:])
+                            if len(c) > 2 and c[0].lower() == alt), None) \
+                            if alt else None
+                        print('*** range: %s weak on %s (%.0f dBm), staying: '
+                              'best other AP in range heard: %s' % (
+                                  sta.name, bssid, dbm,
+                                  '%s at %.0f dBm' % (alt, alt_dbm)
+                                  if alt and alt_dbm is not None else 'none'),
+                              flush=True)
+                        intf.wim_weak_said = True
+                    if not target and time.monotonic() - getattr(
+                            intf, 'wim_scan_t', -1e9) > ROAM_SCAN_S:
+                        intf.wim_scan_t = time.monotonic()
+                        _wpa_cli(sta, intf.name, 'scan')
                 except Exception:
                     pass
             before = getattr(intf, 'wim_ignored', None)
@@ -12986,7 +13140,7 @@ def enforce_range(net, timeout=2):
                     # after a bare disconnect / reconnect wpa_supplicant sat
                     # idle about 13 s before its next scan
                     target = None if manual or joining else range_roam_target(
-                        _wpa_cli(sta, intf.name, 'scan_results'),
+                        fresh_scan(sta, intf.name),
                         link_ssid(link), bssid, ratio, 1.0)
                     if target and 'FAIL' not in _wpa_cli(
                             sta, intf.name, 'roam', target):

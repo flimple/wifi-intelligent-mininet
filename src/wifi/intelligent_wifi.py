@@ -11,7 +11,18 @@ buttons. Close the panel (or press Ctrl+C here) to disconnect.
 
 What it does, from measurements and the topology, through the simulator
 API only:
-  Optimize connections   AI handoff: for every station, two random-forest
+  Optimize connections   loss-aware AI (default, src/ai/loss_model.json):
+                         from each station's own scan (measured signal of
+                         every AP it hears) and a loss model fitted on
+                         measured runs (pings lost vs signal, cost of an
+                         AP change), it predicts the pings the station
+                         would lose on each AP over the next 6 s (moving:
+                         signal trends) or 60 s (parked), and moves it
+                         only when that saves at least 1 ping and 25 % of
+                         its losses; parked, only for 10 dB more. Stations
+                         with a strong signal are not touched.
+                         Without the loss model (and for Balance load):
+                         throughput handoff: for every station, two random-forest
                          models (src/ai) predict, on each AP it can join,
                          the throughput it would get (Mbit/s) and the risk
                          of poor service (< 10 Mbit/s), now and a few
@@ -58,6 +69,21 @@ sys.path.insert(0, os.path.join(HERE, '..', 'top', 'libs'))
 sys.path.insert(0, os.path.join(HERE, '..', 'ai'))
 
 import custom_gui as gui  # noqa: E402  (the simulator library)
+
+try:                        # measured loss model (src/ai/loss_model.json)
+    import loss_model as LM  # noqa: E402
+    LOSS = LM.load()
+    LOSS_ERROR = None
+except Exception as _e:     # pragma: no cover - not fitted yet
+    LM = LOSS = None
+    LOSS_ERROR = _e
+
+try:                        # calibrated radio map (src/ai/coverage_model.json)
+    import json as _json
+    with open(os.path.join(HERE, '..', 'ai', 'coverage_model.json')) as _f:
+        COVERAGE = _json.load(_f)
+except Exception:           # pragma: no cover - no calibration walk yet
+    COVERAGE = None
 
 try:                        # the AI (src/ai); the rule works without it
     import planner as P  # noqa: E402
@@ -291,6 +317,7 @@ def apply_moves(sim, addon, moves):
                 joined = True
                 break                      # staying is fine
             try:
+                prepare_roam(sim, name, ap)
                 if sim.force_connect(station=name, ap=ap, ssid=sd):
                     done += 1
                     joined = True
@@ -310,6 +337,30 @@ def apply_moves(sim, addon, moves):
 
 
 _BACKOFF = {}       # station -> (monotonic time of the next try, last wait)
+_CHANNEL = {}       # ap -> channel, from the last snapshot
+
+
+def channel_mhz(ch):
+    ch = int(ch)
+    return 5000 + 5 * ch if ch > 14 else (2484 if ch == 14 else
+                                          2407 + 5 * ch)
+
+
+def prepare_roam(sim, name, ap):
+    """Let the station hear the target AP before roaming to it: a scan
+    of that one channel (measured: no ping lost at one every 6 s, where a
+    full scan every 6 s lost 43 %). wpa_supplicant only roams to a BSS
+    in its scan results."""
+    ch = _CHANNEL.get(ap)
+    if not ch:
+        return
+    try:
+        sim.run_commands(device=name, commands=[
+            'wpa_cli -p /var/run/wpa_supplicant -i %s-wlan0 scan freq=%d'
+            % (name, channel_mhz(ch))])
+        time.sleep(0.6)
+    except Exception:
+        pass
 
 
 def ssid_for(aps, ap, ssids):
@@ -583,8 +634,251 @@ def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
     return moves
 
 
+# ------------------------------------------------- loss-aware handoff ----
+# What hurts a station here is lost packets near a signal cliff, not Mbit/s
+# (the emulation caps throughput near 20 Mbit/s whatever the signal). The
+# planner predicts, from each station's own scan (measured signal of every
+# AP it hears), the pings it would lose on each AP over a horizon, and moves
+# it only when that saves more than the cost of the change.
+PING_HZ = 5.0               # loss counted in pings at 0.2 s (as measured)
+HORIZON_MOVING_S = 6.0      # a station on a running routine: look this far
+HORIZON_PARKED_S = 60.0     # a parked station stays: the gain lasts
+TREND_WINDOW_S = 12.0       # signal slope from this much history ...
+TREND_MAX_DB_S = 3.0        # ... clipped to this many dB per second
+SAVING_MIN_PINGS = 1.0      # move only to save at least this many pings,
+SAVING_MIN_SHARE = 0.25     # and this share of those it would lose ...
+PARKED_GAIN_DB = 10.0       # ... and, parked, for at least 10 dB (ClientMatch)
+CHECK_BELOW_DBM = -68.0     # stronger than this: nothing to gain, no scan
+USABLE_LOSS = 0.20          # never move to an AP losing more than this
+SCAN_FRESH_MS = 8000        # scan entries older than this are ignored
+SCAN_EVERY_S = 30.0         # without a radio map: a scan costs pings (measured)
+_SIG = {}                   # station -> [(monotonic time, ap, dBm)]
+_SCANNED = {}               # station -> time of its last scan request
+_AP_PREFIX = {}             # ap -> first 5 bytes of its radio MAC
+
+
+def _ap_prefixes(sim, aps):
+    """AP of each BSSID prefix (an AP's SSIDs share its first 5 bytes)."""
+    for name in aps:
+        if name in _AP_PREFIX:
+            continue
+        try:
+            st = sim.get_stats(device=name)
+            radio = ((st.get('wireless') or [{}])[0]).get('name') or \
+                name + '-wlan1'
+            mac = sim.run_commands(device=name, commands=[
+                'cat /sys/class/net/%s/address' % radio])[0].strip().lower()
+            if mac.count(':') == 5:
+                _AP_PREFIX[name] = mac[:14]
+        except Exception:
+            pass
+    return dict((v, k) for k, v in _AP_PREFIX.items())
+
+
+def scan_signals(sim, name, ssid, by_prefix):
+    """{ap: dBm} of the APs serving `ssid` that the station heard in the
+    last SCAN_FRESH_MS (the kernel's scan cache, each entry with its age;
+    wpa_supplicant's own list can hold one stale entry). Asks for a new
+    scan at most every SCAN_EVERY_S, for the next tick."""
+    cmds = ['iw dev %s-wlan0 scan dump | grep -E "^BSS|SSID:|signal:|'
+            'last seen: .* ago"' % name]
+    now = time.monotonic()
+    if now - _SCANNED.get(name, 0.0) >= SCAN_EVERY_S:
+        _SCANNED[name] = now
+        cmds.append('wpa_cli -p /var/run/wpa_supplicant -i %s-wlan0 scan'
+                    % name)
+    try:
+        out = sim.run_commands(device=name, commands=cmds)[0]
+    except Exception:
+        return {}
+    heard = {}
+
+    def keep(e):
+        ap = by_prefix.get((e.get('bssid') or '')[:14])
+        if not ap or e.get('dbm') is None or e.get('age', 1e9) > \
+                SCAN_FRESH_MS or (ssid and e.get('ssid') != ssid):
+            return
+        if e['dbm'] > heard.get(ap, -200.0):
+            heard[ap] = e['dbm']
+    e = {}
+    for line in out.splitlines():
+        t = line.strip()
+        if line.startswith('BSS'):
+            keep(e)
+            e = {'bssid': line[4:21].lower()}
+        elif t.startswith('SSID:'):
+            e['ssid'] = t[5:].strip()
+        elif t.startswith('signal:'):
+            try:
+                e['dbm'] = float(t.split()[1])
+            except (IndexError, ValueError):
+                pass
+        elif t.startswith('last seen:') and t.endswith('ago'):
+            try:
+                e['age'] = float(t.split()[2])
+            except (IndexError, ValueError):
+                pass
+    keep(e)
+    return heard
+
+
+def signal_trend(name, ap, now):
+    """dB per second of the station's signal on `ap` (least squares over
+    TREND_WINDOW_S), 0 without enough history."""
+    pts = [(t, d) for t, a, d in _SIG.get(name, [])
+           if a == ap and now - t <= TREND_WINDOW_S]
+    if len(pts) < 2:
+        return 0.0
+    mt = sum(t for t, _ in pts) / len(pts)
+    md = sum(d for _, d in pts) / len(pts)
+    var = sum((t - mt) ** 2 for t, _ in pts)
+    if var <= 0:
+        return 0.0
+    slope = sum((t - mt) * (d - md) for t, d in pts) / var
+    return max(-TREND_MAX_DB_S, min(TREND_MAX_DB_S, slope))
+
+
+def expected_lost(dbm_now, slope, horizon):
+    """Pings lost over the horizon, the signal following its trend."""
+    steps = 6
+    total = 0.0
+    for i in range(steps):
+        t = horizon * (i + 0.5) / steps
+        total += LM.loss_prob(LOSS, dbm_now + slope * t)
+    return total / steps * PING_HZ * horizon
+
+
+def map_signal(ap, pos):
+    """Signal (dBm) of an AP at a position, from the calibrated radio map
+    (log-distance fitted on a measurement walk; walls had no measurable
+    effect there)."""
+    band = '5' if int(ap.get('channel') or 1) > 14 else '2.4'
+    p0 = COVERAGE['p0'].get(band, max(COVERAGE['p0'].values()))
+    d = max(1.0, math.dist(ap['pos'][:2], pos[:2]))
+    # p0 was measured on the running radios: it already holds their real
+    # transmit power (the API reports 1 dBm for all APs, the topology 15)
+    return p0 - 10.0 * COVERAGE['n'] * math.log10(d)
+
+
+def link_dbm(sim, name):
+    """The station's signal now, as its radio reports it (iw link)."""
+    try:
+        out = sim.run_commands(device=name, commands=[
+            'iw dev %s-wlan0 link' % name])[0]
+    except Exception:
+        return None
+    return gui.link_signal(out)
+
+
+def is_moving(sim, name):
+    try:
+        r = sim.get_routine(station=name)
+    except Exception:
+        return False
+    return bool(r) and r.get('state') == 'running'
+
+
+def loss_plan(sim, aps, stas):
+    """Moves that save lost packets, from the measured loss model and the
+    calibrated radio map (each station's scan without a map). Same move
+    tuples as plan()."""
+    now = time.monotonic()
+    _CHANNEL.update((a, v.get('channel')) for a, v in aps.items())
+    by_prefix = _ap_prefixes(sim, aps) if COVERAGE is None else {}
+    moves = []
+    for name, sta in stas.items():
+        cur = sta['ap'] if sta['ap'] in aps else None
+        rssi = sta['rssi']
+        if cur and rssi is not None:
+            hist = _SIG.setdefault(name, [])
+            hist.append((now, cur, _num(rssi)))
+            del hist[:-40]
+        if not sta['auto'] or sta['off'] or not cur or rssi is None:
+            continue                    # not connected: wpa_supplicant /
+        rssi = _num(rssi)               # Reconnect lost handle it
+        moving = is_moving(sim, name)
+        slope = signal_trend(name, cur, now) if moving else 0.0
+        horizon = HORIZON_MOVING_S if moving else HORIZON_PARKED_S
+        future = future_position(sim, name, horizon) if moving else None
+        use_map = COVERAGE is not None and bool(sta.get('pos'))
+        if use_map and future is not None:
+            # where its route takes it: the map's change of signal
+            slope = (map_signal(aps[cur], future) -
+                     map_signal(aps[cur], sta['pos'])) / horizon
+        ahead = rssi + slope * horizon
+        if rssi > CHECK_BELOW_DBM and ahead > CHECK_BELOW_DBM:
+            continue                    # strong now and ahead: no scan
+        live = link_dbm(sim, name)      # the API's value can be stale
+        if live is not None:
+            rssi = live
+            ahead = rssi + slope * horizon
+            if rssi > CHECK_BELOW_DBM and ahead > CHECK_BELOW_DBM:
+                continue
+        ssids = sta_ssids(aps, sta)
+        allowed = set(candidates(aps, sta, ssids))
+        if use_map:
+            # the map instead of a scan: a scan takes the radio off its
+            # channel and costs pings (measured); the map is within
+            # ~1.5 dB of what the station would hear
+            heard = dict((a, map_signal(aps[a], sta['pos']))
+                         for a in allowed if a != cur)
+            ahead_of = dict((a, (map_signal(aps[a], future) - heard[a]) /
+                             horizon) for a in heard) if future else {}
+        else:
+            heard = scan_signals(sim, name, (ssids or [None])[0], by_prefix)
+            ahead_of = None
+        stay = expected_lost(rssi, slope, horizon)
+        hist = _SIG.setdefault(name, [])
+        for ap, dbm in heard.items():   # every AP's history: its own trend
+            if ap != cur:
+                hist.append((now, ap, dbm))
+        del hist[:-40]
+        best, best_lost, best_dbm = None, stay, None
+        for ap, dbm in heard.items():
+            if ap == cur or ap not in allowed or \
+                    LM.loss_prob(LOSS, dbm) > USABLE_LOSS:
+                continue                # a hole is a hole on every AP
+            # moving: the AP's own trend from earlier scans (none yet:
+            # assume it holds)
+            if ahead_of is not None:
+                trend = ahead_of.get(ap, 0.0)
+            else:
+                trend = signal_trend(name, ap, now) if moving else 0.0
+            lost = expected_lost(dbm, trend, horizon) + \
+                LOSS['roam_cost_pings']
+            if lost < best_lost:
+                best, best_lost, best_dbm = ap, lost, dbm
+        if best is None or stay - best_lost < max(SAVING_MIN_PINGS,
+                                                  SAVING_MIN_SHARE * stay):
+            continue
+        if not moving and best_dbm - rssi < PARKED_GAIN_DB:
+            continue
+        why = 'AI: %.0f -> %.0f pings lost in %.0f s (%s %.0f dBm%s, %s ' \
+              '%.0f dBm)' % (stay, best_lost, horizon, cur, rssi,
+                             ', %+.1f dB/s' % slope if slope else '', best,
+                             best_dbm)
+        moves.append((name, cur, best, ssid_for(aps, best, ssids),
+                      stay - best_lost, why,
+                      [(a, ssid_for(aps, a, ssids)) for a in sorted(
+                          heard, key=lambda a: -heard[a])
+                       if a not in (cur, best) and a in allowed][:2]))
+    return moves
+
+
 def decide(sim, addon, brain, aps, stas, balance=False):
-    """AI moves when the model is ready, else (or if it fails) the rule."""
+    """Loss-aware AI (measured model) by default; Balance load and a
+    missing loss model use the throughput AI when it is ready, else (or if
+    it fails) the rule."""
+    if LOSS is not None and not balance:
+        try:
+            moves = loss_plan(sim, aps, stas)
+            # stations without a connection: the rule picks an AP to join
+            down = dict((n, s) for n, s in stas.items()
+                        if s['ap'] not in aps)
+            moves += plan(aps, down) if down else []
+            return moves, 'AI-loss'
+        except Exception as e:
+            addon.log('loss AI failed (%s): falling back' % e, 'warn')
     brain.prepare(sim, addon.log)
     if brain.ready:
         try:
