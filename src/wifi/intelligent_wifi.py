@@ -1,61 +1,4 @@
 #!/usr/bin/env python3
-"""Intelligent Wi-Fi: an add-on that steers a running simulation.
-
-    python3 src/wifi/intelligent_wifi.py [SIM_ID] [KEY]
-    python3 src/wifi/intelligent_wifi.py --id SIM_ID --key KEY
-
-Without them it asks in the terminal (the key is not echoed); with a single
-simulation running its id is found by itself. The simulation shows a
-request in its 3D viewer: allow it, and a panel opens with this add-on's
-buttons. Close the panel (or press Ctrl+C here) to disconnect.
-
-What it does, from measurements and the topology, through the simulator
-API only:
-  Optimize connections   loss-aware AI (default, src/ai/loss_model.json):
-                         from each station's own scan (measured signal of
-                         every AP it hears) and a loss model fitted on
-                         measured runs (pings lost vs signal, cost of an
-                         AP change), it predicts the pings the station
-                         would lose on each AP over the next 6 s (moving:
-                         signal trends) or 60 s (parked), and moves it
-                         only when that saves at least 1 ping and 25 % of
-                         its losses; parked, only for 10 dB more. Stations
-                         with a strong signal are not touched.
-                         Without the loss model (and for Balance load):
-                         throughput handoff: for every station, two random-forest
-                         models (src/ai) predict, on each AP it can join,
-                         the throughput it would get (Mbit/s) and the risk
-                         of poor service (< 10 Mbit/s), now and a few
-                         seconds ahead on its routine. The station goes to
-                         the AP with the best predicted throughput per
-                         client, or with more signal headroom when the
-                         throughputs are equal; at once when its current AP
-                         is about to give poor service. It moves only for a
-                         clear gain (hysteresis), never out of range or to
-                         an SSID it cannot join; if the join fails, the
-                         next best AP is tried. Without models, or if the
-                         AI fails: the rule below (estimated signal minus
-                         crowding penalty).
-  Balance load           the same with a stronger crowding penalty
-  Reconnect lost         stations without a connection join the best AP
-  Fix channels           APs whose ranges overlap get different channels
-                         (1 / 6 / 11 on 2.4 GHz, separate ones on 5 GHz)
-  Auto-pilot on / off    optimizes on its own every AUTO_S seconds
-  Network report         each station: AP, signal, predicted Mbit/s and
-                         risk, verdict
-  AI model               status; retrains the handoff model on the
-                         simulation's topology
-
-The models are src/top/data/ai/model_handoff.json (risk) and
-model_throughput.json next to it (--model PATH sets the first; the second
-sits in the same folder). Missing ones are trained in the background on the
-running topology (rows per point and per AP,
-planner.dataset_offline(per_ap=True)); the rule is used meanwhile. --no-ai
-keeps the rule only.
-
-Stations with auto-connect off ("connect only when told") and stations
-disconnected on purpose are left alone.
-"""
 import argparse
 import getpass
 import math
@@ -68,65 +11,59 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'top', 'libs'))
 sys.path.insert(0, os.path.join(HERE, '..', 'ai'))
 
-import custom_gui as gui  # noqa: E402  (the simulator library)
+import custom_gui as gui
 
-try:                        # measured loss model (src/ai/loss_model.json)
-    import loss_model as LM  # noqa: E402
+try:
+    import loss_model as LM
     LOSS = LM.load()
     LOSS_ERROR = None
-except Exception as _e:     # pragma: no cover - not fitted yet
+except Exception as _e:
     LM = LOSS = None
     LOSS_ERROR = _e
 
-try:                        # calibrated radio map (src/ai/coverage_model.json)
+try:
     import json as _json
     with open(os.path.join(HERE, '..', 'ai', 'coverage_model.json')) as _f:
         COVERAGE = _json.load(_f)
-except Exception:           # pragma: no cover - no calibration walk yet
+except Exception:
     COVERAGE = None
 
-try:                        # the AI (src/ai); the rule works without it
-    import planner as P  # noqa: E402
-    from forest import RandomForest  # noqa: E402
+try:
+    import planner as P
+    from forest import RandomForest
     AI_ERROR = None
-except Exception as _e:     # pragma: no cover - missing / broken AI files
+except Exception as _e:
     P = RandomForest = None
     AI_ERROR = _e
 
 NAME = 'Intelligent Wi-Fi'
 VERSION = '0.3 (AI throughput handoff, rule fallback)'
-AUTO_S = 15.0               # auto-pilot period
-HYSTERESIS_DB = 6.0         # a move must gain at least this much
-LOAD_DB = 3.0               # crowding penalty per extra client (dB)
-BALANCE_LOAD_DB = 8.0       # the same for Balance load
-CAPACITY = 3                # clients an AP takes before the penalty starts
-BACKOFF_S = (15.0, 60.0)    # a station whose joins all failed waits this
-                            # long (doubling up to the max) before a retry
-SETTLE_S = 10.0             # no new move for a station moved this recently
-DOWN_GRACE_S = 6.0          # a disconnected station with auto-connect on is
-                            # left to wpa_supplicant for this long first
+AUTO_S = 15.0
+HYSTERESIS_DB = 6.0
+LOAD_DB = 3.0
+BALANCE_LOAD_DB = 8.0
+CAPACITY = 3
+BACKOFF_S = (15.0, 60.0)
+SETTLE_S = 10.0
+DOWN_GRACE_S = 6.0
 JOINING = ('AUTHENTICATING', 'ASSOCIATING', 'ASSOCIATED', '4WAY_HANDSHAKE',
-           'GROUP_HANDSHAKE')   # wpa_state of a join in progress
-TARGET_EDGE = 0.80          # move only to an AP within this share of its
-                            # range (simulator: RANGE_EARLY 0.85 roams away)
-PATH_LOSS_EXP = 3.0         # indoor log-distance exponent
-# AI handoff
-GAIN_RATIO = 0.20           # move for >= 20 % more predicted throughput ...
-GAIN_MIN_MBPS = 3.0         # ... and at least this many Mbit/s more
-SAME_MBPS = 1.0             # throughputs this close count as equal: then
-                            # signal headroom decides (HYSTERESIS_DB)
-RISK_SWITCH = 0.5           # current AP this risky: move at once ...
-RISK_MARGIN = 0.15          # ... to an AP at least this much less risky
-BALANCE_CAPACITY = 1        # Balance load: per-client share from 1 client
-LOOKAHEAD_S = 6.0           # predict this far ahead on a running routine
-NOW_WEIGHT = 0.5            # score = w * now + (1 - w) * ahead
-CALIBRATION_MAX_DB = 10.0   # measured - modeled RSSI offset, clipped
-TRAIN_STEP_M = 2.0          # grid of the background training
+           'GROUP_HANDSHAKE')
+TARGET_EDGE = 0.80
+PATH_LOSS_EXP = 3.0
+GAIN_RATIO = 0.20
+GAIN_MIN_MBPS = 3.0
+SAME_MBPS = 1.0
+RISK_SWITCH = 0.5
+RISK_MARGIN = 0.15
+BALANCE_CAPACITY = 1
+LOOKAHEAD_S = 6.0
+NOW_WEIGHT = 0.5
+CALIBRATION_MAX_DB = 10.0
+TRAIN_STEP_M = 2.0
 CH24 = (1, 6, 11)
 CH5 = (36, 40, 44, 48, 149, 153, 157, 161)
 
 
-# ------------------------------------------------------------- snapshot ----
 def _num(v, default=0.0):
     try:
         return float(v)
@@ -142,7 +79,6 @@ def _pos(stats):
 
 
 def snapshot(sim):
-    """Every AP and station with what the optimizer needs."""
     devs = sim.devices()
     aps, stas = {}, {}
     for name in devs.get('aps') or []:
@@ -170,17 +106,11 @@ def snapshot(sim):
 
 
 def estimate(ap, sta_pos):
-    """Estimated RSSI (dBm) of an AP at a position (log-distance)."""
     d = max(1.0, math.dist(ap['pos'], sta_pos))
     return ap['txpower'] + 5.0 - (40.05 + 10 * PATH_LOSS_EXP * math.log10(d))
 
 
 def candidates(aps, sta, ssids_of_sta):
-    """APs in range that serve an SSID the station can use. An AP other
-    than the station's own counts only within TARGET_EDGE of its range:
-    the simulator roams a station away past 85 % of its AP's range, so
-    the auto-pilot sending it to an AP at 90 % made the two bounce it
-    back and forth (sta1 ap3 <-> ap5, 17.8 % ping loss)."""
     out = []
     for name, ap in aps.items():
         edge = 1.0 if name == sta.get('ap') else TARGET_EDGE
@@ -195,17 +125,14 @@ def candidates(aps, sta, ssids_of_sta):
 def sta_ssids(aps, sta):
     if sta.get('ssid'):
         return [sta['ssid']]
-    if sta.get('ap') in aps:           # keep the network it is on
+    if sta.get('ap') in aps:
         return aps[sta['ap']]['ssids'][:1] or None
     return None
 
 
 def plan(aps, stas, load_db=LOAD_DB):
-    """[(station, from, to, ssid, gain dB, why)] greedy assignment: worst
-    served first, best score = signal - crowding."""
     load = dict((a, len(ap['clients'])) for a, ap in aps.items())
     moves = []
-    # calibration: measured minus estimated, per station on its AP
     order = sorted(stas, key=lambda s: _num(stas[s]['rssi'], -200))
     for name in order:
         sta = stas[name]
@@ -246,17 +173,8 @@ def plan(aps, stas, load_db=LOAD_DB):
 
 
 def hold(moves, stas, asked=False, now=None):
-    """The moves to make now, and {station: reason} for those held back.
-
-    Without this the auto-pilot fought wpa_supplicant: a station logging in
-    by itself (EAP takes seconds) showed as "not connected", got sent to
-    another AP, which aborted the login, and so on every period. Held back:
-    a join in progress (always); with asked=False (auto-pilot) also a
-    station moved less than SETTLE_S ago, and a disconnected station with
-    auto-connect on during its first DOWN_GRACE_S (wpa_supplicant may
-    still join it)."""
     now = time.monotonic() if now is None else now
-    for name, st in stas.items():        # how long each has been down
+    for name, st in stas.items():
         if st.get('ap') or st.get('off'):
             _DOWN_SINCE.pop(name, None)
         else:
@@ -287,25 +205,20 @@ def _held_text(held):
     return '; '.join('%s %s' % kv for kv in sorted(held.items()))
 
 
-_MOVED = {}         # station -> monotonic time of its last move attempt
-_LEFT = {}          # station -> (AP it was moved away from, monotonic time)
-# a connected station is not sent back to the AP it left this recently
-# (auto-pilot): the AI bounced stations ap3 <-> ap1 every ~30 s
+_MOVED = {}
+_LEFT = {}
 PINGPONG_S = 60.0
-_DOWN_SINCE = {}    # station -> monotonic time it was first seen without AP
+_DOWN_SINCE = {}
 
 
 def apply_moves(sim, addon, moves):
-    """Hand each station off. A move is (station, from, to, ssid, gain,
-    why[, alternates]): when the join fails, the alternates [(ap, ssid)]
-    are tried in order, so the station keeps connectivity."""
     done = 0
     now = time.monotonic()
     for m in moves:
         name, cur, best, ssid, gain, why = m[:6]
         wait = _BACKOFF.get(name)
         if wait and now < wait[0]:
-            continue                       # failed recently: no retry storm
+            continue
         tries = [(best, ssid)] + list(m[6] if len(m) > 6 else [])
         addon.log('%s: %s -> %s (%s)' % (name, cur or 'none', best, why))
         _MOVED[name] = time.monotonic()
@@ -315,7 +228,7 @@ def apply_moves(sim, addon, moves):
         for i, (ap, sd) in enumerate(tries):
             if ap == cur:
                 joined = True
-                break                      # staying is fine
+                break
             try:
                 prepare_roam(sim, name, ap)
                 if sim.force_connect(station=name, ap=ap, ssid=sd):
@@ -336,8 +249,8 @@ def apply_moves(sim, addon, moves):
     return done
 
 
-_BACKOFF = {}       # station -> (monotonic time of the next try, last wait)
-_CHANNEL = {}       # ap -> channel, from the last snapshot
+_BACKOFF = {}
+_CHANNEL = {}
 
 
 def channel_mhz(ch):
@@ -347,10 +260,6 @@ def channel_mhz(ch):
 
 
 def prepare_roam(sim, name, ap):
-    """Let the station hear the target AP before roaming to it: a scan
-    of that one channel (measured: no ping lost at one every 6 s, where a
-    full scan every 6 s lost 43 %). wpa_supplicant only roams to a BSS
-    in its scan results."""
     ch = _CHANNEL.get(ap)
     if not ch:
         return
@@ -368,14 +277,7 @@ def ssid_for(aps, ap, ssids):
                  if x in aps[ap]['ssids']), None)
 
 
-# ------------------------------------------------------------- the AI ----
 class Brain(object):
-    """The two handoff models and the radio environment of the topology:
-    `tput` predicts the throughput (Mbit/s) a station would get on an AP,
-    `risk` the probability of poor service there.
-
-    Thread-safe for the add-on: decisions only read it; training runs in a
-    background thread and swaps the models in when it is done."""
 
     def __init__(self, model_path=None, enabled=True):
         self.enabled = enabled and P is not None
@@ -384,8 +286,8 @@ class Brain(object):
         self.tput_path = os.path.join(os.path.dirname(self.model_path),
                                       'model_throughput.json') \
             if self.model_path else None
-        self.model = None                  # risk (classification)
-        self.tput = None                   # throughput (regression)
+        self.model = None
+        self.tput = None
         self.env = {'noise': -91.0, 'exp': 3.0, 'walls': []}
         self.topo_aps = {}
         self.nd = None
@@ -414,8 +316,6 @@ class Brain(object):
         return m
 
     def prepare(self, sim, log):
-        """Once: read the topology of the simulation, load the models, or
-        train them in the background."""
         if self.prepared or not self.enabled:
             return
         self.prepared = True
@@ -475,10 +375,7 @@ class Brain(object):
         self.training.start()
         return True
 
-    # -- radio
     def entries(self, aps):
-        """Planner AP entries: the topology's radio parameters, the live
-        position and channel."""
         out = {}
         for name, ap in aps.items():
             e = dict(self.topo_aps.get(name) or {
@@ -491,8 +388,6 @@ class Brain(object):
         return out
 
     def offset(self, entry, pos, measured):
-        """Measured minus modeled RSSI on the current AP (clipped): the
-        models are corrected by what the station really receives."""
         if entry is None or measured is None:
             return 0.0
         try:
@@ -509,20 +404,16 @@ class Brain(object):
         return f
 
     def risk(self, entry, entries, pos, offset=0.0):
-        """P(poor service) for a station at pos associated with entry."""
         return self.model.predict_proba(
             [self.features(entry, entries, pos, offset)])[0]
 
     def predict(self, entry, entries, pos, offset=0.0):
-        """(throughput Mbit/s, risk, signal dBm) on entry at pos."""
         f = self.features(entry, entries, pos, offset)
         return (max(0.0, self.tput.predict_value([f])[0]),
                 self.model.predict_proba([f])[0], f[0])
 
 
 def future_position(sim, name, ahead_s=LOOKAHEAD_S):
-    """Where a station on a running routine will be in ahead_s seconds
-    (along its planned path), else None."""
     try:
         r = sim.get_routine(station=name)
     except Exception:
@@ -545,11 +436,6 @@ def future_position(sim, name, ahead_s=LOOKAHEAD_S):
 
 
 def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
-    """Same contract as plan(), decided by the models. For each AP the
-    station can join: predicted throughput, risk and signal, now and
-    LOOKAHEAD_S ahead on its routine (weighted by NOW_WEIGHT). The
-    throughput is shared when the AP has more than `capacity` clients.
-    Worst served first."""
     ents = brain.entries(aps)
     load = dict((a, len(ap['clients'])) for a, ap in aps.items())
     info = {}
@@ -573,7 +459,6 @@ def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
         cache = {}
 
         def pred(a):
-            """(throughput, risk, signal, risk now, risk ahead)."""
             if a not in cache:
                 n = brain.predict(ents[a], ents, sta['pos'], off)
                 l = brain.predict(ents[a], ents, fut, off) \
@@ -589,7 +474,6 @@ def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
             return pred(a)[0] * min(1.0, float(capacity) / max(1, clients))
 
         def better(a, b):
-            """a clearly better than b (b may be None)."""
             if b is None:
                 return True
             sa, sb = share(a), share(b)
@@ -598,7 +482,6 @@ def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
             return abs(sa - sb) <= SAME_MBPS and \
                 pred(a)[2] - pred(b)[2] >= HYSTERESIS_DB
 
-        # rank: throughput share, then signal headroom, then lower risk
         ranked = sorted(cands, key=lambda a: (-round(share(a) / SAME_MBPS),
                                               -pred(a)[2], pred(a)[1]))
         best = ranked[0]
@@ -634,31 +517,24 @@ def ai_plan(sim, aps, stas, brain, capacity=CAPACITY):
     return moves
 
 
-# ------------------------------------------------- loss-aware handoff ----
-# What hurts a station here is lost packets near a signal cliff, not Mbit/s
-# (the emulation caps throughput near 20 Mbit/s whatever the signal). The
-# planner predicts, from each station's own scan (measured signal of every
-# AP it hears), the pings it would lose on each AP over a horizon, and moves
-# it only when that saves more than the cost of the change.
-PING_HZ = 5.0               # loss counted in pings at 0.2 s (as measured)
-HORIZON_MOVING_S = 6.0      # a station on a running routine: look this far
-HORIZON_PARKED_S = 60.0     # a parked station stays: the gain lasts
-TREND_WINDOW_S = 12.0       # signal slope from this much history ...
-TREND_MAX_DB_S = 3.0        # ... clipped to this many dB per second
-SAVING_MIN_PINGS = 1.0      # move only to save at least this many pings,
-SAVING_MIN_SHARE = 0.25     # and this share of those it would lose ...
-PARKED_GAIN_DB = 10.0       # ... and, parked, for at least 10 dB (ClientMatch)
-CHECK_BELOW_DBM = -68.0     # stronger than this: nothing to gain, no scan
-USABLE_LOSS = 0.20          # never move to an AP losing more than this
-SCAN_FRESH_MS = 8000        # scan entries older than this are ignored
-SCAN_EVERY_S = 30.0         # without a radio map: a scan costs pings (measured)
-_SIG = {}                   # station -> [(monotonic time, ap, dBm)]
-_SCANNED = {}               # station -> time of its last scan request
-_AP_PREFIX = {}             # ap -> first 5 bytes of its radio MAC
+PING_HZ = 5.0
+HORIZON_MOVING_S = 6.0
+HORIZON_PARKED_S = 60.0
+TREND_WINDOW_S = 12.0
+TREND_MAX_DB_S = 3.0
+SAVING_MIN_PINGS = 1.0
+SAVING_MIN_SHARE = 0.25
+PARKED_GAIN_DB = 10.0
+CHECK_BELOW_DBM = -68.0
+USABLE_LOSS = 0.20
+SCAN_FRESH_MS = 8000
+SCAN_EVERY_S = 30.0
+_SIG = {}
+_SCANNED = {}
+_AP_PREFIX = {}
 
 
 def _ap_prefixes(sim, aps):
-    """AP of each BSSID prefix (an AP's SSIDs share its first 5 bytes)."""
     for name in aps:
         if name in _AP_PREFIX:
             continue
@@ -676,10 +552,6 @@ def _ap_prefixes(sim, aps):
 
 
 def scan_signals(sim, name, ssid, by_prefix):
-    """{ap: dBm} of the APs serving `ssid` that the station heard in the
-    last SCAN_FRESH_MS (the kernel's scan cache, each entry with its age;
-    wpa_supplicant's own list can hold one stale entry). Asks for a new
-    scan at most every SCAN_EVERY_S, for the next tick."""
     cmds = ['iw dev %s-wlan0 scan dump | grep -E "^BSS|SSID:|signal:|'
             'last seen: .* ago"' % name]
     now = time.monotonic()
@@ -723,8 +595,6 @@ def scan_signals(sim, name, ssid, by_prefix):
 
 
 def signal_trend(name, ap, now):
-    """dB per second of the station's signal on `ap` (least squares over
-    TREND_WINDOW_S), 0 without enough history."""
     pts = [(t, d) for t, a, d in _SIG.get(name, [])
            if a == ap and now - t <= TREND_WINDOW_S]
     if len(pts) < 2:
@@ -739,7 +609,6 @@ def signal_trend(name, ap, now):
 
 
 def expected_lost(dbm_now, slope, horizon):
-    """Pings lost over the horizon, the signal following its trend."""
     steps = 6
     total = 0.0
     for i in range(steps):
@@ -749,19 +618,13 @@ def expected_lost(dbm_now, slope, horizon):
 
 
 def map_signal(ap, pos):
-    """Signal (dBm) of an AP at a position, from the calibrated radio map
-    (log-distance fitted on a measurement walk; walls had no measurable
-    effect there)."""
     band = '5' if int(ap.get('channel') or 1) > 14 else '2.4'
     p0 = COVERAGE['p0'].get(band, max(COVERAGE['p0'].values()))
     d = max(1.0, math.dist(ap['pos'][:2], pos[:2]))
-    # p0 was measured on the running radios: it already holds their real
-    # transmit power (the API reports 1 dBm for all APs, the topology 15)
     return p0 - 10.0 * COVERAGE['n'] * math.log10(d)
 
 
 def link_dbm(sim, name):
-    """The station's signal now, as its radio reports it (iw link)."""
     try:
         out = sim.run_commands(device=name, commands=[
             'iw dev %s-wlan0 link' % name])[0]
@@ -779,9 +642,6 @@ def is_moving(sim, name):
 
 
 def loss_plan(sim, aps, stas):
-    """Moves that save lost packets, from the measured loss model and the
-    calibrated radio map (each station's scan without a map). Same move
-    tuples as plan()."""
     now = time.monotonic()
     _CHANNEL.update((a, v.get('channel')) for a, v in aps.items())
     by_prefix = _ap_prefixes(sim, aps) if COVERAGE is None else {}
@@ -794,21 +654,20 @@ def loss_plan(sim, aps, stas):
             hist.append((now, cur, _num(rssi)))
             del hist[:-40]
         if not sta['auto'] or sta['off'] or not cur or rssi is None:
-            continue                    # not connected: wpa_supplicant /
-        rssi = _num(rssi)               # Reconnect lost handle it
+            continue
+        rssi = _num(rssi)
         moving = is_moving(sim, name)
         slope = signal_trend(name, cur, now) if moving else 0.0
         horizon = HORIZON_MOVING_S if moving else HORIZON_PARKED_S
         future = future_position(sim, name, horizon) if moving else None
         use_map = COVERAGE is not None and bool(sta.get('pos'))
         if use_map and future is not None:
-            # where its route takes it: the map's change of signal
             slope = (map_signal(aps[cur], future) -
                      map_signal(aps[cur], sta['pos'])) / horizon
         ahead = rssi + slope * horizon
         if rssi > CHECK_BELOW_DBM and ahead > CHECK_BELOW_DBM:
-            continue                    # strong now and ahead: no scan
-        live = link_dbm(sim, name)      # the API's value can be stale
+            continue
+        live = link_dbm(sim, name)
         if live is not None:
             rssi = live
             ahead = rssi + slope * horizon
@@ -817,9 +676,6 @@ def loss_plan(sim, aps, stas):
         ssids = sta_ssids(aps, sta)
         allowed = set(candidates(aps, sta, ssids))
         if use_map:
-            # the map instead of a scan: a scan takes the radio off its
-            # channel and costs pings (measured); the map is within
-            # ~1.5 dB of what the station would hear
             heard = dict((a, map_signal(aps[a], sta['pos']))
                          for a in allowed if a != cur)
             ahead_of = dict((a, (map_signal(aps[a], future) - heard[a]) /
@@ -829,7 +685,7 @@ def loss_plan(sim, aps, stas):
             ahead_of = None
         stay = expected_lost(rssi, slope, horizon)
         hist = _SIG.setdefault(name, [])
-        for ap, dbm in heard.items():   # every AP's history: its own trend
+        for ap, dbm in heard.items():
             if ap != cur:
                 hist.append((now, ap, dbm))
         del hist[:-40]
@@ -837,9 +693,7 @@ def loss_plan(sim, aps, stas):
         for ap, dbm in heard.items():
             if ap == cur or ap not in allowed or \
                     LM.loss_prob(LOSS, dbm) > USABLE_LOSS:
-                continue                # a hole is a hole on every AP
-            # moving: the AP's own trend from earlier scans (none yet:
-            # assume it holds)
+                continue
             if ahead_of is not None:
                 trend = ahead_of.get(ap, 0.0)
             else:
@@ -866,13 +720,9 @@ def loss_plan(sim, aps, stas):
 
 
 def decide(sim, addon, brain, aps, stas, balance=False):
-    """Loss-aware AI (measured model) by default; Balance load and a
-    missing loss model use the throughput AI when it is ready, else (or if
-    it fails) the rule."""
     if LOSS is not None and not balance:
         try:
             moves = loss_plan(sim, aps, stas)
-            # stations without a connection: the rule picks an AP to join
             down = dict((n, s) for n, s in stas.items()
                         if s['ap'] not in aps)
             moves += plan(aps, down) if down else []
@@ -889,7 +739,6 @@ def decide(sim, addon, brain, aps, stas, balance=False):
     return plan(aps, stas, BALANCE_LOAD_DB if balance else LOAD_DB), 'rule'
 
 
-# ------------------------------------------------------------ the add-on ----
 def make_addon(sim_id, key, brain=None):
     addon = gui.Addon(
         sim_id, key, NAME,
@@ -950,7 +799,6 @@ def make_addon(sim_id, key, brain=None):
     def channels(sim, addon):
         aps, _ = snapshot(sim)
         changed = 0
-        # most-overlapped first, each takes the channel least used nearby
         def near(a):
             return [b for b in aps if b != a and math.dist(
                 aps[a]['pos'], aps[b]['pos']) < aps[a]['range'] +
@@ -984,7 +832,6 @@ def make_addon(sim_id, key, brain=None):
 
         def loop():
             last_held = [None]
-            # its own API connection; one join may take MANUAL_GRACE_S
             own = addon.client(timeout_s=getattr(
                 gui, 'ADDON_CALL_TIMEOUT_S', 60.0))
             try:
@@ -1073,9 +920,6 @@ def ask_credentials(args):
 
 
 def _key_args(argv):
-    """API keys are url-safe base64 and may start with '-', which argparse
-    takes for an option: pass such a word (or the word after --key) as
-    --key=WORD."""
     known = ('-h', '--help', '--id', '--key', '--model', '--no-ai',
              '--every')
     out, after_key = [], False
@@ -1097,7 +941,7 @@ def _key_args(argv):
 
 def main(argv=None):
     global AUTO_S
-    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap = argparse.ArgumentParser(description='Intelligent Wi-Fi: an add-on that steers a running simulation.')
     ap.add_argument('sim_id', nargs='?')
     ap.add_argument('key_pos', nargs='?', metavar='key')
     ap.add_argument('--id')
