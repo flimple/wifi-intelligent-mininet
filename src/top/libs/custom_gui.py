@@ -596,6 +596,113 @@ def path_length(points):
     return sum(math.dist(a, b) for a, b in zip(points, points[1:]))
 
 
+# A cable (wired link) may have bend points ("route" in the topology file:
+# {"bends": [[x, y, z]...], "curve": bool}); editor and viewer draw it
+# through them, in straight steps or as a smooth curve.
+CABLE_CURVE_STEPS = 12
+
+
+def cable_route(l):
+    """(bends [(x, y, z)], curve) of a link."""
+    r = l.get('route') or {}
+    bends = []
+    for b in r.get('bends') or []:
+        try:
+            v = [float(c) for c in b]
+        except (TypeError, ValueError):
+            continue
+        bends.append(tuple((v + [0.0, 0.0, 0.0])[:3]))
+    return bends, bool(r.get('curve'))
+
+
+def cable_path(a, b, bends=(), curve=False, steps=CABLE_CURVE_STEPS):
+    """World points of a cable from a to b through its bends: straight
+    steps, or a Catmull-Rom curve that passes through every bend."""
+    pts = [tuple(a)] + [tuple(p) for p in bends] + [tuple(b)]
+    if not curve or len(pts) < 3:
+        return pts
+    out = [pts[0]]
+    for i in range(len(pts) - 1):
+        p0 = pts[i - 1] if i > 0 else pts[i]
+        p1, p2 = pts[i], pts[i + 1]
+        p3 = pts[i + 2] if i + 2 < len(pts) else pts[i + 1]
+        for s in range(1, steps + 1):
+            t = s / steps
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(0.5 * (
+                2 * p1[k] + (p2[k] - p0[k]) * t
+                + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2
+                + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t3)
+                for k in range(3)))
+    return out
+
+
+def polyline_middle(pts):
+    """The point halfway along a screen polyline [(x, y)]."""
+    total = sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
+    left = total / 2
+    for p, q in zip(pts, pts[1:]):
+        d = math.dist(p, q)
+        if d >= left and d > 0:
+            t = left / d
+            return (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+        left -= d
+    return pts[len(pts) // 2]
+
+
+
+CORNER_RADIUS_M = 2.5       # how far before a turn a routine starts to curve
+CORNER_STEPS = 8            # points per rounded corner
+
+
+def smooth_corners(points, keep=(), walls=(), radius=CORNER_RADIUS_M,
+                   steps=CORNER_STEPS):
+    """Round the turns of a path (routines walk curves, not sharp angles).
+
+    Each interior corner P between A and B becomes a quadratic Bezier from
+    the point `d` before P to the point `d` after it, P being the control
+    point (d = radius, at most half of each leg). A corner whose index is in
+    `keep` (a waypoint with a pause or a time) stays sharp: the station
+    stops there anyway. A curve that would cross a wall is tightened (d
+    halved, three times), then left sharp. Returns (points, where): where[i]
+    is the new index of old point i (the middle of its curve)."""
+    pts = [tuple(float(v) for v in p) for p in points]
+    if len(pts) < 3 or radius <= 0:
+        return pts, list(range(len(pts)))
+    out, where = [pts[0]], [0]
+    for i in range(1, len(pts) - 1):
+        a, p, b = pts[i - 1], pts[i], pts[i + 1]
+        la, lb = math.dist(a, p), math.dist(p, b)
+        curve = None
+        if i not in keep and la > 1e-6 and lb > 1e-6:
+            ua = tuple((a[k] - p[k]) / la for k in range(3))
+            ub = tuple((b[k] - p[k]) / lb for k in range(3))
+            straight_on = sum(ua[k] * ub[k] for k in range(3)) < -0.999
+            d = min(radius, la / 2, lb / 2)
+            while not straight_on and d > 0.05:
+                p0 = tuple(p[k] + ua[k] * d for k in range(3))
+                p2 = tuple(p[k] + ub[k] * d for k in range(3))
+                c = [tuple((1 - t) ** 2 * p0[k] + 2 * (1 - t) * t * p[k]
+                           + t * t * p2[k] for k in range(3))
+                     for t in (j / steps for j in range(steps + 1))]
+                if not any(wall_crossed(w, s, e) for w in walls
+                           for s, e in zip(c, c[1:])):
+                    curve = c
+                    break
+                d /= 2
+                if d < radius / 8:
+                    break
+        if curve is None:
+            out.append(p)
+            where.append(len(out) - 1)
+        else:
+            out.extend(curve)
+            where.append(len(out) - 1 - steps // 2)
+    out.append(pts[-1])
+    where.append(len(out) - 1)
+    return out, where
+
+
 def sample(points, speed_mps, dt):
     points = [tuple(float(v) for v in p) for p in points]
     if not points:
@@ -765,6 +872,7 @@ class Routine(TypedDict, total=False):
     after_s: float                  # play == "after"
     start_at: str                   # play == "clock": "HH:MM"
     repeat_days: bool               # play == "clock": again every simulated day
+    smooth: bool                    # curves at the turns (default True)
     generated: Literal['manual', 'random']   # how the editor made it
 
 
@@ -4276,7 +4384,7 @@ class Routines(object):
                           r.get('speed_mps'), plan=False,
                           options=dict((k, r[k]) for k in (
                               'name', 'after_s', 'start_at', 'repeat_days',
-                              'generated') if k in r))
+                              'generated', 'smooth') if k in r))
             except ApiError as e:
                 print('*** simapi: routine of %s skipped (%s)'
                       % (r.get('station'), e.message))
@@ -4430,6 +4538,14 @@ class Routines(object):
             if i < len(wps) - 1:
                 index.append(len(pts) - 1)
             cur = w
+        if r.get('smooth', True):
+            # curves instead of sharp turns; a waypoint where the station
+            # pauses (or waits for a time) keeps its corner
+            stops = set(index[k] for k, w in enumerate(r['waypoints'])
+                        if k < len(index) and (w.get('pause_s') or w.get('at')))
+            pts, where = smooth_corners(pts, stops, self.walls() or [])
+            index = [where[i] for i in index]
+            lap_start = where[lap_start] if lap_start < len(where) else 0
         r['path'], r['wp_index'], r['lap_start'] = pts, index, lap_start
         r['length_m'] = sum(_dist(pts[i], pts[i + 1])
                             for i in range(len(pts) - 1))
@@ -4465,6 +4581,7 @@ class Routines(object):
              'start_at': options.get('start_at'),
              'repeat_days': bool(options.get('repeat_days')),
              'generated': options.get('generated') or 'api',
+             'smooth': options.get('smooth', True) is not False,
              'planner': 'given' if not plan else None,
              'state': 'waiting', 'laps': 0, 'cursor': None,
              'next_start': None, 'position': None}
@@ -4658,7 +4775,8 @@ class Routines(object):
         "z"?, "pause_s"?, "at"? "HH:MM"}] or [[x, y, z?]]. play: start |
         after (after_s=) | loop | clock (start_at="HH:MM", repeat_days=) |
         manual. plan=True routes every leg around walls (routes.plan_path).
-        options: name, after_s, start_at, repeat_days. Returns the name."""
+        options: name, after_s, start_at, repeat_days, smooth (default
+        True: curves at the turns). Returns the name."""
         return self._add(station, waypoints, play, speed_mps, plan,
                          options)['name']
 
@@ -4739,7 +4857,7 @@ class Routines(object):
                 'position': list(r['position']) if r['position'] else None,
                 'next_start': nxt, 'after_s': r['after_s'],
                 'start_at': r['start_at'], 'repeat_days': r['repeat_days'],
-                'planner': r['planner'],
+                'smooth': r.get('smooth', True), 'planner': r['planner'],
                 'controlled': r['station'] in self.controlled}
 
     def take_control(self, station):
@@ -12582,11 +12700,15 @@ def read_layout(path):
             if tag and l.get('node1') and l.get('node2'):
                 tags['%s|%s' % (l['node1'], l['node2'])] = (
                     tag, port.get('mode') == 'trunk')
+    routes = {}                          # cable shapes (bends)
+    for l in d.get('links') or []:
+        if l.get('route') and l.get('node1') and l.get('node2'):
+            routes['%s|%s' % (l['node1'], l['node2'])] = l['route']
     return {'walls': [_norm_wall(w) for w in walls],
             'pictures': [_norm_pic(p, base) for p in pics],
             'devices': devices, 'locked_devices': locked,
             'view': d.get('view') or {}, 'icons': icons, 'vlan_tags': tags,
-            'source': os.path.abspath(path)}
+            'cable_routes': routes, 'source': os.path.abspath(path)}
 
 
 # ==========================================================================
@@ -13692,6 +13814,8 @@ class WifiGUI(object):
                        # service icons of hosts, VLAN badges on cables
                        'icons': dict(layout.get('icons') or {}),
                        'vlan_tags': dict(layout.get('vlan_tags') or {}),
+                       'cable_routes': dict(layout.get('cable_routes')
+                                            or {}),
                        'source': layout.get('source', '')}
         if self._to_win is not None:
             self._to_win.put(self.layout)
@@ -14824,7 +14948,7 @@ class _Window(object):
         gpu_only = self.gl is not None and self.v_gpu_pause.get()
         if gpu_only:
             pass                                # the GPU view draws
-        elif changed or self.drag:
+        elif changed or self.drag or self.gliding(now):
             self.redraw()
             self._pkt_drawn = bool(self.dots)
         elif self.v_anim.get():
@@ -14859,6 +14983,49 @@ class _Window(object):
                 return n
         return None
 
+    GLIDE_MAX_S = 1.0       # longest glide between two position updates
+    GLIDE_JUMP_M = 4.0      # farther than this in one update: a jump, no glide
+
+    @property
+    def _glides(self):
+        g = self.__dict__.get('_glide_state')
+        if g is None:
+            g = self.__dict__['_glide_state'] = {}
+        return g
+
+    def _glide(self, name, xyz, now):
+        """Where to draw a node that the simulator moves: a walking
+        station's position arrives every half second or so; instead of
+        jumping it glides there over the time between two updates."""
+        xyz = tuple(float(v) for v in xyz)
+        g = self._glides.get(name)
+        if g is None or len(g['to']) != len(xyz):
+            self._glides[name] = {'from': xyz, 'to': xyz, 't0': now,
+                                  'dur': 0.0, 'last': now}
+            return xyz
+        if xyz != g['to']:
+            cur = self._glide_at(g, now)
+            gap = now - g['last']
+            if not Motion.on() or math.dist(cur, xyz) > self.GLIDE_JUMP_M:
+                g.update({'from': xyz, 'dur': 0.0})
+            else:
+                g.update({'from': cur,
+                          'dur': min(max(gap, 0.15), self.GLIDE_MAX_S)})
+            g.update({'to': xyz, 't0': now, 'last': now})
+        return self._glide_at(g, now)
+
+    @staticmethod
+    def _glide_at(g, now):
+        if g['dur'] <= 0:
+            return g['to']
+        k = min(1.0, (now - g['t0']) / g['dur'])
+        return tuple(a + (b - a) * k for a, b in zip(g['from'], g['to']))
+
+    def gliding(self, now=None):
+        now = time.time() if now is None else now
+        return any(g['dur'] > 0 and now < g['t0'] + g['dur']
+                   for g in self._glides.values())
+
     def positions(self):
         """name -> xyz for every drawable node (incl. auto/local ones)."""
         now = time.time()
@@ -14873,8 +15040,9 @@ class _Window(object):
                 loc = None
             if loc and (loc[1] > now or (self.drag and self.drag.get('name') == n['name'])):
                 pos[n['name']] = loc[0]
+                self._glides.pop(n['name'], None)
             elif n['xyz'] is not None:
-                pos[n['name']] = n['xyz']
+                pos[n['name']] = self._glide(n['name'], n['xyz'], now)
         # place controllers that have no position: behind the network
         placed = [p for name, p in pos.items()]
         if placed:
@@ -15927,7 +16095,20 @@ class _Window(object):
                 if not on_screen((x1, x2), (y1, y2), W, H, 10):
                     continue                     # culled: off screen
                 if kind == 'wired':
-                    cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                    routes = self.layout.get('cable_routes') or {}
+                    route = routes.get('%s|%s' % (a, b))
+                    pa, pb = pos[a], pos[b]
+                    if route is None:            # stored the other way round
+                        route = routes.get('%s|%s' % (b, a))
+                        pa, pb = pos[b], pos[a]
+                    sp = [(x1, y1), (x2, y2)]
+                    if route:
+                        bends, curve = cable_route({'route': route})
+                        sp = [self.project(*p)[:2] for p in
+                              cable_path(pa, pb, bends, curve)]
+                    cv.create_line(*[v for q in sp for v in q],
+                                   fill=C['wired'], width=3,
+                                   joinstyle='round', capstyle='round')
                     tags = self.layout.get('vlan_tags') or {}
                     tag = tags.get('%s|%s' % (a, b)) or tags.get(
                         '%s|%s' % (b, a))
@@ -15938,8 +16119,11 @@ class _Window(object):
                             if lk[2] == 'wired':
                                 for nm in lk[:2]:
                                     deg[nm] = deg.get(nm, 0) + 1
-                        mx, my = tag_point((x1, y1), (x2, y2),
-                                           deg.get(a, 0), deg.get(b, 0))
+                        if len(sp) > 2:
+                            mx, my = polyline_middle(sp)
+                        else:
+                            mx, my = tag_point((x1, y1), (x2, y2),
+                                               deg.get(a, 0), deg.get(b, 0))
                         self._wall_late.append(
                             lambda mx=mx, my=my, t=tag:
                             draw_vlan_tag(cv, mx, my, t[0], t[1]))

@@ -161,7 +161,7 @@ try:                                    # imported as a package (libs.*)
         parse_intent, parse_options, path_length, Perf, PIC_EDIT_DEFAULTS,
         PIC_EDIT_KEYS, pic_edits_key, PITCH_MAX, plan_path, PortVlan,
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
-        random_routine, run_command, sample, save_prefs, scroll_event,
+        random_routine, run_command, sample, save_prefs, scroll_event, smooth_corners, cable_route, cable_path, polyline_middle,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
         TitleBar, APP_CLASS, APP_VERSION, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
@@ -183,7 +183,7 @@ except ImportError:                     # libs/ on sys.path
         parse_intent, parse_options, path_length, Perf, PIC_EDIT_DEFAULTS,
         PIC_EDIT_KEYS, pic_edits_key, PITCH_MAX, plan_path, PortVlan,
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
-        random_routine, run_command, sample, save_prefs, scroll_event,
+        random_routine, run_command, sample, save_prefs, scroll_event, smooth_corners, cable_route, cable_path, polyline_middle,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
         TitleBar, APP_CLASS, APP_VERSION, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
@@ -838,10 +838,11 @@ def doc_to_normalized(doc):
         if l['kind'] == 'wired':
             params = _clean(LINK_SCHEMA['wired'], l['p'])
             tc = any(k in params for k in TC_KEYS)
-            out['links'].append({'type': 'wired', 'node1': l['a'],
-                                 'node2': l['b'],
-                                 'cls': 'TCLink' if tc else None,
-                                 'params': params})
+            entry = {'type': 'wired', 'node1': l['a'], 'node2': l['b'],
+                     'cls': 'TCLink' if tc else None, 'params': params}
+            if l.get('route'):              # the cable's shape (editor only)
+                entry['route'] = copy.deepcopy(l['route'])
+            out['links'].append(entry)
         else:
             params = _clean(LINK_SCHEMA[l['kind']], l['p'],
                             skip=('intf1', 'intf2'))
@@ -924,7 +925,9 @@ def normalized_to_doc(d):
             if k in fm and k != 'extra':
                 p[k] = coerce(fm[k], params.pop(k))
         p['extra'] = params
-        links.append({'kind': t, 'a': a, 'b': b, 'p': p})
+        links.append(dict({'kind': t, 'a': a, 'b': b, 'p': p},
+                          **({'route': copy.deepcopy(l['route'])}
+                             if t == 'wired' and l.get('route') else {})))
     return {'net': net, 'nodes': nodes, 'links': links,
             'meta': _meta_from_normalized(d),
             'pictures': _pics_in((d.get('editor') or {}).get('pictures')),
@@ -4470,6 +4473,88 @@ class Editor(object):
                 best, bd = lid, d
         return best
 
+    # ------------------------------------------------ cable bends ----
+    def cable_controls(self, lid):
+        """[device a, bend..., device b] (world) of a cable."""
+        l = self.links[lid]
+        bends, _ = cable_route(l)
+        return [tuple(self.nodes[l['a']]['xyz'])] + bends + \
+            [tuple(self.nodes[l['b']]['xyz'])]
+
+    def draw_bend_handles(self, lid, pos):
+        """Selected cable: a square on every bend (drag it; right-click to
+        remove) and a small circle in the middle of every step (drag it to
+        add a bend there)."""
+        self.bend_hits = []
+        if lid not in self.links or self.tool != 'select' or \
+                self.links[lid]['kind'] != 'wired':
+            return
+        l = self.links[lid]
+        if l['a'] not in pos or l['b'] not in pos:
+            return
+        cv = self.canvas
+        pts = self.cable_controls(lid)
+        for i in range(len(pts) - 1):
+            m = tuple((pts[i][k] + pts[i + 1][k]) / 2 for k in range(3))
+            sx, sy, _ = self.project(*m)
+            cv.create_oval(sx - 4, sy - 4, sx + 4, sy + 4, fill=C['bg'],
+                           outline=C['wired'], width=1.5)
+            cv.create_line(sx - 2, sy, sx + 2, sy, fill=C['wired'])
+            cv.create_line(sx, sy - 2, sx, sy + 2, fill=C['wired'])
+            self.bend_hits.append(('mid', lid, i, sx, sy))
+        for i, b in enumerate(pts[1:-1]):
+            sx, sy, _ = self.project(*b)
+            cv.create_rectangle(sx - 5, sy - 5, sx + 5, sy + 5,
+                                fill=C['select'], outline=C['bg'], width=1.5)
+            self.bend_hits.append(('bend', lid, i, sx, sy))
+
+    def bend_handle_at(self, x, y):
+        for h in reversed(getattr(self, 'bend_hits', [])):
+            if math.hypot(h[3] - x, h[4] - y) <= 7:
+                return h
+        return None
+
+    def add_bend(self, lid, x, y):
+        """A bend where the user clicked, in the step closest to it."""
+        pts = self.cable_controls(lid)
+        scr = [self.project(*p)[:2] for p in pts]
+        i = min(range(len(pts) - 1), key=lambda k: _seg_dist(
+            x, y, scr[k][0], scr[k][1], scr[k + 1][0], scr[k + 1][1]))
+        z = (pts[i][2] + pts[i + 1][2]) / 2
+        wx, wy = self.unproject(x, y, z)
+        if self.v_snap.get():
+            wx, wy = self.snap(wx), self.snap(wy)
+        self.push_undo()
+        l = self.links[lid]
+        bends, curve = cable_route(l)
+        bends.insert(i, (wx, wy, z))
+        set_cable_route(l, bends, curve)
+        self.changed()
+        return i
+
+    def remove_bend(self, lid, i):
+        l = self.links[lid]
+        bends, curve = cable_route(l)
+        if 0 <= i < len(bends):
+            self.push_undo()
+            del bends[i]
+            set_cable_route(l, bends, curve)
+            self.changed()
+
+    def set_cable_curve(self, lid, curve):
+        l = self.links[lid]
+        bends, _ = cable_route(l)
+        self.push_undo()
+        set_cable_route(l, bends, curve)
+        self.say('Cable %s.' % ('curved through its bends' if curve
+                                else 'in straight steps'))
+        self.changed()
+
+    def straighten_cable(self, lid):
+        self.push_undo()
+        self.links[lid].pop('route', None)
+        self.changed()
+
     def pic_at(self, x, y):
         """Topmost picture whose screen quad contains (x, y)."""
         for pid in sorted(self.pics, reverse=True):
@@ -4516,6 +4601,23 @@ class Editor(object):
             self.pick_cb(*self.unproject(e.x, e.y, self.pick_z))
             return self.redraw()
         self.longpress.begin(e)
+        h = self.bend_handle_at(e.x, e.y) if self.tool == 'select' else None
+        if h:                                    # a cable's bend or step
+            kind, lid, i = h[:3]
+            if kind == 'mid':                    # new bend in that step
+                pts = self.cable_controls(lid)
+                m = tuple((pts[i][k] + pts[i + 1][k]) / 2 for k in range(3))
+                self.push_undo()
+                l = self.links[lid]
+                bends, curve = cable_route(l)
+                bends.insert(i, m)
+                set_cable_route(l, bends, curve)
+                self.drag = {'mode': 'bend', 'lid': lid, 'i': i,
+                             'moved': True, 'undone': True}
+            else:
+                self.drag = {'mode': 'bend', 'lid': lid, 'i': i,
+                             'moved': False, 'undone': False}
+            return
         w = self.sel_wall()
         if w and self.tool == 'select' and not w.get('locked'):
             h = self.wall_handle_at(e.x, e.y)
@@ -4669,6 +4771,29 @@ class Editor(object):
         elif d['mode'] == 'link':
             d['to'] = (e.x, e.y)
             self.hover = self.node_at(e.x, e.y)
+        elif d['mode'] == 'bend':
+            l = self.links.get(d['lid'])
+            if l is None:
+                return
+            if not d['moved']:
+                if not far:
+                    return
+                d['moved'] = True
+            if not d['undone']:
+                d['undone'] = True
+                self.push_undo()
+            bends, curve = cable_route(l)
+            if not 0 <= d['i'] < len(bends):
+                return
+            z = bends[d['i']][2]
+            wx, wy = self.unproject(e.x, e.y, z)
+            if self.v_snap.get():
+                wx, wy = self.snap(wx), self.snap(wy)
+            bends[d['i']] = (wx, wy, z)
+            set_cable_route(l, bends, curve)
+            self.dirty = True
+            self.redraw()
+            return
         elif d['mode'] == 'range':
             n = self.nodes.get(d['id'])
             if n is None:
@@ -4926,7 +5051,7 @@ class Editor(object):
             if to and to != d['from']:
                 self.add_link(d['from'], to)
                 return
-        if d['mode'] in ('node', 'axis', 'range') and d['moved']:
+        if d['mode'] in ('node', 'axis', 'range', 'bend') and d['moved']:
             self.changed()
             return
         self.redraw()
@@ -4989,6 +5114,11 @@ class Editor(object):
             self.pick_cb = None
             return self.say('Path done.')
         m = self._menu(self.root)
+        h = self.bend_handle_at(x, y)
+        if h and h[0] == 'bend':                 # one bend of a cable
+            m.add_command(label='Remove this bend',
+                          command=lambda: self.remove_bend(h[1], h[2]))
+            return popup_menu(m, int(xr), int(yr))
         nid = self.node_at(x, y, include_locked=True)
         wid = None if nid else self.wall_at(x, y, include_locked=True)
         pid = None if nid or wid is not None else self.pic_at(x, y)
@@ -5042,6 +5172,16 @@ class Editor(object):
             if self.links[lid]['kind'] == 'wired':
                 m.add_command(label='Ports...', command=lambda: ask_ports(
                     self, lid))
+                bends, curve = cable_route(self.links[lid])
+                m.add_separator()
+                m.add_command(label='Add a bend here',
+                              command=lambda: self.add_bend(lid, x, y))
+                m.add_command(
+                    label='Straight steps' if curve else 'Smooth curve',
+                    command=lambda: self.set_cable_curve(lid, not curve))
+                if bends:
+                    m.add_command(label='Straighten (remove the bends)',
+                                  command=lambda: self.straighten_cable(lid))
             m.add_separator()
             m.add_command(label='Delete link', command=self.delete_selection)
         else:
@@ -5370,7 +5510,15 @@ class Editor(object):
 
     def open_device_settings(self):
         if self.sel and self.sel[0] == 'node' and self.sel[1] in self.nodes                 and self.nodes[self.sel[1]]['kind'] != 'ctrl':
-            return DeviceSettings(self, self.sel[1])
+            nid = self.sel[1]
+            open_ = getattr(self, 'device_settings', {})
+            old = open_.get(nid)
+            if old is not None and old.top.winfo_exists():
+                raise_window(old.top)     # already open: bring it forward
+                return old
+            ds = open_[nid] = DeviceSettings(self, nid)
+            self.device_settings = open_
+            return ds
         self.say('!  Select an AP, station, car, host or switch first.')
 
     def show_controls(self):
@@ -5572,11 +5720,18 @@ class Editor(object):
                 continue
             x1, y1, _ = self.project(*pos[l['a']])
             x2, y2, _ = self.project(*pos[l['b']])
-            if not on_screen((x1, x2), (y1, y2), W, H, 10):
+            sp = [(x1, y1), (x2, y2)]
+            if l['kind'] == 'wired' and l.get('route'):
+                bends, curve = cable_route(l)
+                sp = [self.project(*p)[:2] for p in cable_path(
+                    pos[l['a']], pos[l['b']], bends, curve)]
+            flat = [v for q in sp for v in q]
+            if not on_screen(tuple(q[0] for q in sp), tuple(q[1] for q in sp),
+                             W, H, 10):
                 continue                         # culled: off screen
             if lid == sel_link:
-                cv.create_line(x1, y1, x2, y2, fill=C['halo'], width=10,
-                               capstyle='round')
+                cv.create_line(*flat, fill=C['halo'], width=10,
+                               capstyle='round', joinstyle='round')
             if l['kind'] == 'wifi':
                 ap = self.nodes[l['b']]
                 rssi, wl, whit = self.est_rssi(self.nodes[l['a']], ap)
@@ -5603,14 +5758,15 @@ class Editor(object):
                 self.link_hits.append((lid, x1, y1, x2, y2))
                 continue
             if l['kind'] == 'wired':
-                cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                cv.create_line(*flat, fill=C['wired'], width=3,
+                               joinstyle='round', capstyle='round')
                 if self.v_port_labels.get():
                     p1, n1, p2, n2 = link_ports(l)
                     na_, nb_ = self.nodes[l['a']], self.nodes[l['b']]
                     for (sx, sy), (ox, oy), txt in (
-                            ((x1, y1), (x2, y2),
+                            ((x1, y1), sp[1],
                              port_label(na_['name'], p1, n1)),
-                            ((x2, y2), (x1, y1),
+                            ((x2, y2), sp[-2],
                              port_label(nb_['name'], p2, n2))):
                         dist = math.hypot(ox - sx, oy - sy) or 1
                         f = min(0.4, 30 / dist)
@@ -5630,9 +5786,12 @@ class Editor(object):
                             if lk['kind'] == 'wired':
                                 for nid in (lk['a'], lk['b']):
                                     deg[nid] = deg.get(nid, 0) + 1
-                        mx, my = tag_point((x1, y1), (x2, y2),
-                                           deg.get(l['a'], 0),
-                                           deg.get(l['b'], 0))
+                        if len(sp) > 2:
+                            mx, my = polyline_middle(sp)
+                        else:
+                            mx, my = tag_point((x1, y1), (x2, y2),
+                                               deg.get(l['a'], 0),
+                                               deg.get(l['b'], 0))
                         self._wall_late.append(
                             lambda mx=mx, my=my, tag=tag, port=port:
                             draw_vlan_tag(cv, mx, my, tag,
@@ -5647,11 +5806,13 @@ class Editor(object):
                 txt = '%s  %s  ch %s' % (l['kind'], l['p'].get('ssid') or '',
                                          l['p'].get('channel') or '-')
             if txt and (self.lod >= 2 or lid == sel_link):
-                self.decl.add(0 if lid == sel_link else 4, (x1 + x2) / 2,
-                              (y1 + y2) / 2 - 10, txt, 8,
-                              fill=C['wired'] if l['kind'] == 'wired'
+                mx, my = polyline_middle(sp)
+                self.decl.add(0 if lid == sel_link else 4, mx, my - 10, txt,
+                              8, fill=C['wired'] if l['kind'] == 'wired'
                               else C['rf'], font=(FONT[0], 8, 'bold'))
-            self.link_hits.append((lid, x1, y1, x2, y2))
+            for (ax, ay), (bx, by) in zip(sp, sp[1:]):
+                self.link_hits.append((lid, ax, ay, bx, by))
+        self.draw_bend_handles(sel_link, pos)
 
         # automatic associations (no explicit link, inside an AP range)
         if self.v_clients.get() and show_links:
@@ -7003,8 +7164,11 @@ class Editor(object):
                   'xyz': list(n['xyz']), 'p': copy.deepcopy(n['p']),
                   'locked': bool(n.get('locked'))}
                  for _, n in sorted(self.nodes.items())]
-        links = [{'kind': l['kind'], 'a': self.nodes[l['a']]['name'],
-                  'b': self.nodes[l['b']]['name'], 'p': copy.deepcopy(l['p'])}
+        links = [dict({'kind': l['kind'], 'a': self.nodes[l['a']]['name'],
+                       'b': self.nodes[l['b']]['name'],
+                       'p': copy.deepcopy(l['p'])},
+                      **({'route': copy.deepcopy(l['route'])}
+                         if l.get('route') else {}))
                  for _, l in sorted(self.links.items())]
         pics = [dict((k, pc[k]) for k in PIC_KEYS)
                 for _, pc in sorted(self.pics.items())]
@@ -7043,6 +7207,8 @@ class Editor(object):
                 p.update(l['p'])
                 self.links[lid] = {'id': lid, 'kind': l['kind'],
                                    'a': ids[l['a']], 'b': ids[l['b']], 'p': p}
+                if l.get('route') and l['kind'] == 'wired':
+                    set_cable_route(self.links[lid], *cable_route(l))
         self.pics, self._pic_tk = {}, {}
         for pc in doc.get('pictures') or []:
             pid = self.next_id
@@ -8924,6 +9090,8 @@ ROUTINE_FIELDS = [
     UF('after_s', 'After (s)', 'float', 0.0, hint='play = after'),
     UF('start_at', 'Start at (HH:MM)', 'str', '', hint='play = clock'),
     UF('repeat_days', 'Every simulated day', 'bool', False),
+    UF('smooth', 'Smooth turns', 'bool', True,
+       hint='curves instead of sharp corners'),
     UF('generated', 'Made by', 'choice', 'manual', ('manual', 'random')),
     UF('waypoints', 'Waypoints', 'table', [], sub=WAYPOINT_FIELDS),
 ]
@@ -9542,13 +9710,22 @@ def routine_of(ed, name):
     return None
 
 
-def routine_path(r, start=None):
-    """Points the station walks through (start -> waypoints), sampled."""
-    pts = [(w['x'], w['y'], w.get('z', 0.0)) for w in r.get('waypoints') or []]
+def routine_path(r, start=None, walls=()):
+    """Points the station walks through (start -> waypoints), sampled;
+    with rounded turns unless the routine turns smoothing off (the same
+    curves as the simulation, custom_gui.smooth_corners)."""
+    wps = r.get('waypoints') or []
+    pts = [(w['x'], w['y'], w.get('z', 0.0)) for w in wps]
+    off = 0
     if start is not None:
         pts.insert(0, tuple(start))
+        off = 1
     if len(pts) < 2:
         return pts
+    if r.get('smooth', True) is not False:
+        keep = set(i + off for i, w in enumerate(wps)
+                   if w.get('pause_s') or w.get('at'))
+        pts, _ = smooth_corners(pts, keep, walls)
     step = max(0.25, path_length(pts) / 200)
     return sample(pts, step, 1.0)
 
@@ -9561,7 +9738,7 @@ def draw_routine(ed, nid):
     r = routine_of(ed, n['name'])
     if not r:
         return
-    pts = routine_path(r, n['xyz'])
+    pts = routine_path(r, n['xyz'], walls_of(ed))
     if len(pts) < 2:
         return
     cv = ed.canvas
@@ -9962,6 +10139,7 @@ class NetworkSettings(object):
         self.ed = ed
         top = self.top = tk.Toplevel(ed.root)
         top.title('Network settings')
+        top.transient(ed.root)            # never behind the editor
         nb = self.nb = ttk.Notebook(top)
         nb.pack(fill='both', expand=True, padx=8, pady=8)
         self.pages = {}
@@ -10300,6 +10478,16 @@ class FixupProgress(object):
             pass
 
 
+def raise_window(top):
+    """Show a dialog in front, focused (also when it was minimized)."""
+    try:
+        top.deiconify()
+        top.lift()
+        top.focus_force()
+    except Exception:                     # closed meanwhile
+        pass
+
+
 class DeviceSettings(object):
     """Device settings: SSIDs (AP), credentials (station / car), preplanned
     commands (every configurable device)."""
@@ -10310,6 +10498,9 @@ class DeviceSettings(object):
         self.n = n
         top = self.top = tk.Toplevel(ed.root)
         top.title('%s settings' % n['name'])
+        # above the editor: without this the window manager may open it
+        # behind a maximized editor, and the click seems to do nothing
+        top.transient(ed.root)
         nb = ttk.Notebook(top)
         nb.pack(fill='both', expand=True, padx=8, pady=8)
         if n['kind'] == 'ap':
@@ -10360,6 +10551,7 @@ class DeviceSettings(object):
                       foreground='gray').pack(anchor='w')
         ttk.Button(top, text='Close', command=top.destroy).pack(
             side='right', padx=8, pady=(0, 8))
+        raise_window(top)
 
     def _edit(self):
         self.ed.push_undo()
@@ -10469,6 +10661,19 @@ def link_ports(l):
     ex = l['p'].get('extra') or {}
     return (ex.get('port1'), ex.get('intfName1'), ex.get('port2'),
             ex.get('intfName2'))
+
+
+# ------------------------------------------------ cable shapes ----
+# A cable (wired link) may have bend points: it then runs in steps from one
+# device through each bend to the other, or, when "curve" is on, along a
+# smooth curve through them. Saved as the link's "route" (editor only: the
+# simulation ignores it).
+def set_cable_route(l, bends, curve):
+    if bends or curve:
+        l['route'] = {'bends': [[round(float(c), 3) for c in b]
+                                for b in bends], 'curve': bool(curve)}
+    else:
+        l.pop('route', None)
 
 
 def set_link_ports(l, p1, n1, p2, n2):
