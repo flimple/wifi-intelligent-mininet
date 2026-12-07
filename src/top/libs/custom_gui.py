@@ -4298,6 +4298,7 @@ class Heatmaps(object):
 
 
 TICK_S = 0.5
+RT_ALL = 'All routines'         # Routines tab: the slider moves every one
 PLAY_MODES = ('start', 'after', 'loop', 'clock', 'manual')
 DEFAULT_SPEED = 1.2
 DAY = 86400.0
@@ -13930,7 +13931,19 @@ class WifiGUI(object):
             if vs.get('clock'):
                 data['clock'] = vs['clock']
             if vs.get('routes'):
-                data['routes'] = vs['routes']
+                # a path (hundreds of points once smoothed) only when it
+                # changed: sent on every update it slowed the viewer down
+                # while routines walk; the window keeps the last one
+                sent = self.__dict__.setdefault('_sent_paths', {})
+                routes = {}
+                for n, r in vs['routes'].items():
+                    sig = tuple(map(tuple, r.get('path') or ()))
+                    if sent.get(n) == sig:
+                        r = dict(r, path=None, path_same=True)
+                    else:
+                        sent[n] = sig
+                    routes[n] = r
+                data['routes'] = routes
             if vs.get('heatmaps'):
                 data['heatmaps'] = vs['heatmaps']
         try:
@@ -14379,6 +14392,10 @@ class WifiGUI(object):
                                                  'routines to play.'})
             if msg[1] == 'seek':
                 try:
+                    if msg[2] == RT_ALL:
+                        for n in list(rt.routines):
+                            rt.seek_routine(n, msg[3])
+                        return
                     rt.seek_routine(msg[2], msg[3])
                 except Exception as e:
                     print('*** routines: seek %s: %s' % (msg[2], e),
@@ -15058,6 +15075,10 @@ class _Window(object):
                     old = self.data
                     self.data = item
                     self.data.setdefault('traffic', [])
+                    olds = old.get('routes') or {}
+                    for n, r in (item.get('routes') or {}).items():
+                        if r.get('path_same'):  # unchanged: keep our copy
+                            r['path'] = (olds.get(n) or {}).get('path') or []
                     self.update_rate_label()
                     if not self.v_rates.get() and _without_traffic(item) == \
                             _without_traffic(old):
@@ -16518,12 +16539,19 @@ class _Window(object):
         self.rt_scale.bind('<ButtonRelease-1>', lambda e: (
             setattr(self, '_rt_drag', False), self._rt_send()))
 
+    def _rt_progress(self, name):
+        """0-1 along the routine; for All, the average of every routine."""
+        routes = self.data.get('routes') or {}
+        rs = list(routes.values()) if name == RT_ALL else \
+            [routes.get(name) or {}]
+        rs = [r for r in rs if r] or [{}]
+        return sum(float(r.get('progress') or 0) for r in rs) / len(rs)
+
     def _rt_selected(self):
         name = self.rt_var.get()
-        if name and self.node(name):
+        if name and name != RT_ALL and self.node(name):
             self.selected = name           # shows its path on the map
-        r = (self.data.get('routes') or {}).get(name) or {}
-        self.rt_pos.set(round(100 * float(r.get('progress') or 0), 1))
+        self.rt_pos.set(round(100 * self._rt_progress(name), 1))
         self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
 
     def _rt_slide(self, _value=None):
@@ -16549,16 +16577,18 @@ class _Window(object):
         if getattr(self, 'rt_box', None) is None:
             return
         routes = self.data.get('routes') or {}
-        names = sorted(routes)
+        names = ([RT_ALL] if len(routes) > 1 else []) + sorted(routes)
         if list(self.rt_box.cget('values') or ()) != names:
             self.rt_box.configure(values=names)
             if names and self.rt_var.get() not in names:
                 self.rt_var.set(names[0])
                 self._rt_selected()
-        r = routes.get(self.rt_var.get())
-        if r and not self._rt_drag and self._rt_job is None and \
-                r.get('state') == 'running':
-            self.rt_pos.set(round(100 * float(r.get('progress') or 0), 1))
+        name = self.rt_var.get()
+        rs = list(routes.values()) if name == RT_ALL else \
+            [routes.get(name)] if routes.get(name) else []
+        if rs and not self._rt_drag and self._rt_job is None and \
+                any(r.get('state') == 'running' for r in rs):
+            self.rt_pos.set(round(100 * self._rt_progress(name), 1))
             self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
 
     def draw_route(self):
