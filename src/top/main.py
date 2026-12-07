@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Run the simulation of a topology made in the editor.
-
-Started by the launcher (mininet-launcher) as root. The topology is the one
-chosen in the launcher, else data/topology.json (the editor's default
-save), else the example in resources/.
-"""
 import configparser
 import os
 
@@ -33,7 +27,7 @@ def topology():
     gui = server = None
     try:
         gui = WifiGUI(net)
-        gui.load_json(path, apply_walls=False)      # build_network did it
+        gui.load_json(path, apply_walls=False)
         server = serve(net, gui=gui, data=data, topology=path)
         gui.start()
         CLI(net)

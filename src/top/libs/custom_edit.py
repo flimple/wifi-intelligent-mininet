@@ -154,16 +154,16 @@ try:                                    # imported as a package (libs.*)
         apply_ui_scale, apply_walls, atomic_write, bind_navigation, build_tree,
         C, cam_pan, cam_rotate, cam_zoom, camera_state, connected_bssid,
         Declutter, detail_level, DeviceCommands, DHCP_SERVERS, draw_icon,
-        editor_steps, fade_in, Firewall, flat_button, FONT, FONT_BOLD,
+        editor_steps, fade_in, Firewall, DevicePort, flat_button, FONT, FONT_BOLD,
         FONT_SMALL, Guide, key_of, KIND_RANK, LABEL_MODES, label_of, LANE_COL,
         load_prefs, makedirs_owned, match_owner, Motion, NAV_ACTIONS, NAV_HELP,
         nav_key, NAV_MODES, NAV_TIPS, on_screen, open_db, open_preview,
         parse_intent, parse_options, path_length, Perf, PIC_EDIT_DEFAULTS,
         PIC_EDIT_KEYS, pic_edits_key, PITCH_MAX, plan_path, PortVlan,
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
-        random_routine, run_command, sample, save_prefs, scroll_event,
+        random_routine, run_command, sample, save_prefs, scroll_event, smooth_corners, cable_route, cable_path, polyline_middle,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, APP_VERSION, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 except ImportError:                     # libs/ on sys.path
@@ -176,16 +176,16 @@ except ImportError:                     # libs/ on sys.path
         apply_ui_scale, apply_walls, atomic_write, bind_navigation, build_tree,
         C, cam_pan, cam_rotate, cam_zoom, camera_state, connected_bssid,
         Declutter, detail_level, DeviceCommands, DHCP_SERVERS, draw_icon,
-        editor_steps, fade_in, Firewall, flat_button, FONT, FONT_BOLD,
+        editor_steps, fade_in, Firewall, DevicePort, flat_button, FONT, FONT_BOLD,
         FONT_SMALL, Guide, key_of, KIND_RANK, LABEL_MODES, label_of, LANE_COL,
         load_prefs, makedirs_owned, match_owner, Motion, NAV_ACTIONS, NAV_HELP,
         nav_key, NAV_MODES, NAV_TIPS, on_screen, open_db, open_preview,
         parse_intent, parse_options, path_length, Perf, PIC_EDIT_DEFAULTS,
         PIC_EDIT_KEYS, pic_edits_key, PITCH_MAX, plan_path, PortVlan,
         PREFS_PATH, Properties, QUALITY, QUALITY_LABELS, QUALITY_ORDER,
-        random_routine, run_command, sample, save_prefs, scroll_event,
+        random_routine, run_command, sample, save_prefs, scroll_event, smooth_corners, cable_route, cable_path, polyline_middle,
         show_help, smooth_camera, Ssid, StationCredentials, style_ttk, THEMES,
-        TitleBar, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
+        TitleBar, APP_CLASS, APP_VERSION, popup_menu, set_app_icon, service_icons, vlan_tag, draw_vlan_tag, tag_point, SERVICE_NAMES, host_services, install_wmediumd_bss, startup_progress, saved_geometry, cleanup_leftovers, dhcp_device_conflicts, dhcp_station_names, dhcp_vlan_names, ssid_records, station_ssid, Toasts, TOP_LEVEL_KEYS, TopologyExtras, typing_in, UI_SCALES,
         validate_network, wall_contains_point, wall_corners, wall_crossed,
         wall_db, wall_loss, WALL_MODES, wall_zrange, walls_overlap, write_view)
 #!/usr/bin/env python3
@@ -202,6 +202,9 @@ except ImportError:                     # libs/ on sys.path
 FORMAT = 'mininet-wifi-topology'
 VERSION = 2          # contracts.schema.FORMAT_VERSION: knows vlans, x keys...
 GENERATOR = 'custom_edit.py'
+# APP_VERSION (custom_gui) is written silently into every file the editor
+# saves. Files without it, or older, come from before cable ports (0.7.2)
+# and are fixed up when read (migrate_normalized).
 
 KINDS = ('ap', 'sta', 'car', 'host', 'switch', 'ctrl')
 WIRELESS_KINDS = ('ap', 'sta', 'car')
@@ -595,11 +598,76 @@ def parse_pos(pos):
     return vals[:3]
 
 
+def draw_port_label(cv, x, y, text):
+    """A small port tag near a cable end (eth3, wan)."""
+    w = 6 * len(text) + 6
+    cv.create_rectangle(x - w / 2, y - 7, x + w / 2, y + 7, fill=C['bar'],
+                        outline=C['wired'])
+    cv.create_text(x, y, text=text, fill=C['text'], font=(FONT[0], 7, 'bold'))
+
+
+def node_icon(n):
+    """Icon of an editor node: a host with the Internet role is a cloud."""
+    if n['kind'] == 'host' and ((n['p'].get('_x') or {}).get('role')
+                                == 'cloud'):
+        return 'cloud'
+    return n['kind']
+
+
 def band_of_channel(ch):
     try:
         return '2.4' if int(ch) <= 14 else '5'
     except (TypeError, ValueError):
         return '2.4'
+
+
+# The editor shows n / ax on every band; Mininet-WiFi derives the band from
+# the mode name (frequency.py): n2 / ax2 = 2.4 GHz, n / ac / ax5 = 5 GHz,
+# ax / be = 6 GHz. A 2.4 GHz "ax" AP became a 6 GHz radio on channel 1.
+_MW_MODE = {('2.4', 'n'): 'n2', ('2.4', 'ax'): 'ax2', ('5', 'ax'): 'ax5'}
+
+
+def mw_mode(band, mode):
+    """Mininet-WiFi mode name for an editor (band, mode)."""
+    return _MW_MODE.get((band or '2.4', mode), mode)
+
+
+def mw_ap_params(entry):
+    """params of a saved AP entry with the mode Mininet-WiFi expects."""
+    params = dict(entry.get('params') or {})
+    if params.get('mode'):
+        band = entry.get('band') or band_of_channel(params.get('channel'))
+        params['mode'] = mw_mode(band, params['mode'])
+    # Security comes from the AP's SSID list (x.ssids): a leftover legacy
+    # "encrypt" without a password only makes Mininet-WiFi write station
+    # configs with no key, and those stations never join.
+    if (entry.get('x') or {}).get('ssids') and params.get('encrypt') and \
+            not params.get('passwd'):
+        params.pop('encrypt')
+    return params
+
+
+def ap_problems(nd):
+    """[(level, text, device name)]: AP channels that do not exist on the
+    AP's band (hostapd then stops at once: no Wi-Fi from that AP)."""
+    out = []
+    for e in nd.get('accessPoints') or []:
+        p = e.get('params') or {}
+        band = e.get('band') or band_of_channel(p.get('channel'))
+        ch = str(p.get('channel') or '')
+        if ch and ch not in CHANNELS.get(band, []):
+            out.append(('bad', '%s: channel %s does not exist on %s GHz '
+                        '(use %s): the AP will not start.' % (
+                            e['name'], ch, band,
+                            ', '.join(CHANNELS.get(band, [])[:4]) + '...'),
+                        e['name']))
+        mode = p.get('mode')
+        if mode and mode not in MODES.get(band, ALL_MODES) and \
+                mode not in _MW_MODE.values():
+            out.append(('bad', '%s: mode %s is not a %s GHz mode (use %s).'
+                        % (e['name'], mode, band,
+                           ', '.join(MODES.get(band, []))), e['name']))
+    return out
 
 
 def coerce(f, v):
@@ -723,6 +791,7 @@ def doc_to_normalized(doc):
             if net.get(k) is not None:
                 prop[k] = num(net[k])
     out = {'format': FORMAT, 'schema': 'normalized', 'version': VERSION,
+           'editor_version': APP_VERSION,
            'generator': GENERATOR,
            'created': meta.get('created') or _now(),
            'network': {'mininet_wifi': mw,
@@ -775,10 +844,11 @@ def doc_to_normalized(doc):
         if l['kind'] == 'wired':
             params = _clean(LINK_SCHEMA['wired'], l['p'])
             tc = any(k in params for k in TC_KEYS)
-            out['links'].append({'type': 'wired', 'node1': l['a'],
-                                 'node2': l['b'],
-                                 'cls': 'TCLink' if tc else None,
-                                 'params': params})
+            entry = {'type': 'wired', 'node1': l['a'], 'node2': l['b'],
+                     'cls': 'TCLink' if tc else None, 'params': params}
+            if l.get('route'):              # the cable's shape (editor only)
+                entry['route'] = copy.deepcopy(l['route'])
+            out['links'].append(entry)
         else:
             params = _clean(LINK_SCHEMA[l['kind']], l['p'],
                             skip=('intf1', 'intf2'))
@@ -835,6 +905,7 @@ def normalized_to_doc(d):
             nodes.append({'kind': kind, 'name': name, 'xyz': xyz, 'p': p,
                           'locked': bool(e.get('locked'))})
     links = []
+    kind_of = dict((n['name'], n['kind']) for n in nodes)
     for l in d.get('links') or []:
         t = l.get('type', 'wired')
         if t not in LINK_SCHEMA:
@@ -842,6 +913,12 @@ def normalized_to_doc(d):
         params = dict(l.get('params') or {})
         if t in ('wired', 'wifi'):
             a, b = l['node1'], l['node2']
+            # a Wi-Fi link is station -> AP everywhere (associations, check,
+            # build): a file with AP -> station drew the line but counted
+            # the station as unlinked (auto-joined to another AP)
+            if t == 'wifi' and kind_of.get(a) == 'ap' and \
+                    kind_of.get(b) in ('sta', 'car'):
+                a, b = b, a
         else:
             a, b = l['nodes'][:2]
             intf = l.get('intf') or {}
@@ -854,7 +931,9 @@ def normalized_to_doc(d):
             if k in fm and k != 'extra':
                 p[k] = coerce(fm[k], params.pop(k))
         p['extra'] = params
-        links.append({'kind': t, 'a': a, 'b': b, 'p': p})
+        links.append(dict({'kind': t, 'a': a, 'b': b, 'p': p},
+                          **({'route': copy.deepcopy(l['route'])}
+                             if t == 'wired' and l.get('route') else {})))
     return {'net': net, 'nodes': nodes, 'links': links,
             'meta': _meta_from_normalized(d),
             'pictures': _pics_in((d.get('editor') or {}).get('pictures')),
@@ -880,6 +959,7 @@ def doc_to_custom(doc):
     """Editor document -> custom file (grouped, typed, every field)."""
     norm = doc_to_normalized(doc)          # for start lists / dpids
     out = {'format': FORMAT, 'schema': 'custom', 'version': VERSION,
+           'editor_version': APP_VERSION,
            'generator': GENERATOR,
            'created': (doc.get('meta') or {}).get('created') or _now(),
            'units': {'position': 'm', 'range': 'm', 'txpower': 'dBm',
@@ -1002,16 +1082,30 @@ def custom_to_doc(d):
                                 for w in d.get('walls') or []])}
 
 
-def read_doc(path):
+def read_doc(path, progress=None, notes=None):
+    """Read a project file for the editor. A file from an older version is
+    fixed up first (migrate_normalized; progress(fraction, text) follows
+    it, notes collects what changed); a file that cannot be fixed raises
+    CorruptFile."""
     with open(path) as fh:
         d = json.load(fh)
-    if d.get('format') not in (None, FORMAT):
-        raise ValueError('not a %s file' % FORMAT)
+    if not isinstance(d, dict) or d.get('format') not in (None, FORMAT):
+        raise CorruptFile('not a %s file' % FORMAT)
     schema = d.get('schema', 'normalized')
-    if schema == 'custom':
-        doc, fmt = custom_to_doc(d), 'custom'
+    fmt = 'custom' if schema == 'custom' else 'normalized'
+    if needs_migration(d) or _ver(file_version(d)) > _ver(APP_VERSION):
+        if fmt == 'custom':
+            tag = d.get('editor_version')
+            d = doc_to_normalized(custom_to_doc(d))
+            d['editor_version'] = tag
+        d, done = migrate_normalized(d, progress)
+        if notes is not None:
+            notes.extend(done or ['version tag added'])
+        doc = normalized_to_doc(d)
+    elif fmt == 'custom':
+        doc = custom_to_doc(d)
     else:
-        doc, fmt = normalized_to_doc(d), 'normalized'
+        doc = normalized_to_doc(d)
     base = os.path.dirname(os.path.abspath(path))
     for pc in doc['pictures']:                 # paths are stored relative
         if pc['path'] and not os.path.isabs(pc['path']):
@@ -1043,12 +1137,108 @@ def write_doc(doc, path, fmt):
     atomic_write(path, json.dumps(data, indent=2) + '\n')
 
 
+class CorruptFile(ValueError):
+    """A project file that cannot be fixed automatically."""
+
+
+def _ver(text):
+    try:
+        return tuple(int(x) for x in str(text).split('.'))
+    except ValueError:
+        return (0,)
+
+
+def file_version(d):
+    """App version of a project file ('0' when it has no tag: older than
+    0.7.2, the first version that writes one)."""
+    return str(d.get('editor_version') or '0')
+
+
+def needs_migration(d):
+    return _ver(file_version(d)) < _ver(APP_VERSION)
+
+
+def migrate_normalized(d, progress=None):
+    """Bring a normalized project file from an older version up to
+    APP_VERSION, filling in defaults. Returns (data, notes). Raises
+    CorruptFile when it cannot be fixed. progress(fraction, text).
+
+    Before 0.7.2 cables had no ports: Mininet numbered them itself in cable
+    order. They get exactly those numbers, so old networks keep behaving
+    the same (radios first on APs and stations, hosts from eth0, switches
+    from eth1)."""
+    say = progress or (lambda f, t: None)
+    if not isinstance(d, dict):
+        raise CorruptFile('the file is not a topology (no JSON object)')
+    if d.get('format') not in (None, FORMAT):
+        raise CorruptFile('not a %s file' % FORMAT)
+    if _ver(file_version(d)) > _ver(APP_VERSION):
+        raise CorruptFile('made by a newer version (%s) than this one (%s)'
+                          % (file_version(d), APP_VERSION))
+    d = copy.deepcopy(d)
+    notes = []
+    say(0.1, 'Reading devices')
+    kinds = {}
+    for key, kind in (('hosts', 'host'), ('switches', 'switch'),
+                      ('accessPoints', 'ap'), ('stations', 'sta'),
+                      ('cars', 'car'), ('controllers', 'ctrl')):
+        items = d.get(key) or []
+        if not isinstance(items, list):
+            raise CorruptFile('"%s" is not a list' % key)
+        for e in items:
+            if not isinstance(e, dict) or not e.get('name'):
+                raise CorruptFile('a device in "%s" has no name' % key)
+            kinds[e['name']] = (kind, e)
+    links = d.get('links') or []
+    if not isinstance(links, list):
+        raise CorruptFile('"links" is not a list')
+    say(0.3, 'Checking cables and links')
+    kept = []
+    for l in links:
+        ends = l.get('nodes') or [l.get('node1'), l.get('node2')]
+        missing = [n for n in ends if n not in kinds]
+        if missing:
+            notes.append('removed a link to a missing device (%s)'
+                         % ', '.join(map(str, missing)))
+            continue
+        kept.append(l)
+    d['links'] = kept
+    say(0.55, 'Giving cables the ports they used')
+    used = {}                       # device -> port numbers taken
+    count = 0
+    for l in kept:
+        if l.get('type') != 'wired':
+            continue                # Wi-Fi, ad-hoc, mesh: no port
+        p = l.setdefault('params', {})
+        for end, key in (('node1', 'port1'), ('node2', 'port2')):
+            name = l[end]
+            taken = used.setdefault(name, [])
+            if p.get(key) is None:
+                kind, e = kinds[name]
+                n = {'kind': kind, 'p': dict(e.get('params') or {})}
+                p[key] = max(taken) + 1 if taken else port_base(n)
+                count += 1
+            taken.append(int(p[key]))
+    if count:
+        notes.append('%d cable end%s got the port Mininet gave them'
+                     % (count, '' if count == 1 else 's'))
+    say(0.85, 'Adding the version tag')
+    d['editor_version'] = APP_VERSION
+    say(1.0, 'Done')
+    return d, notes
+
+
 def load_normalized(path):
-    """Any file saved by the editor -> normalized dict."""
+    """Any file saved by the editor -> normalized dict, fixed up when it
+    comes from an older version."""
     with open(path) as fh:
         d = json.load(fh)
     if d.get('schema') == 'custom':
-        return doc_to_normalized(custom_to_doc(d))
+        tag = d.get('editor_version')
+        d = doc_to_normalized(custom_to_doc(d))
+        d['editor_version'] = tag
+    if needs_migration(d):
+        d = migrate_normalized(d)[0]
     return d
 
 
@@ -1259,7 +1449,8 @@ def script_from_normalized(nd):
     w(I + "info('*** Creating nodes\\n')")
     for kind in KINDS:
         for e in nd.get(LIST_KEY[kind]) or []:
-            parts = [repr(e['name'])] + _kwargs(e.get('params') or {})
+            parts = [repr(e['name'])] + _kwargs(
+                mw_ap_params(e) if kind == 'ap' else e.get('params') or {})
             w(I + '%s = net.%s(%s)' % (_pyvar(e['name']), ADD_CALL[kind],
                                       ', '.join(parts)))
     prop = nw.get('propagation') or {}
@@ -1517,6 +1708,25 @@ def _record_wifi_association(radio, ap_radio):
         ap_radio.associatedStations.append(radio)
 
 
+def entry_port(nd, name, port):
+    """The settings of port number `port` of device `name` (x.ports), or
+    the default port (1000 Mb/s, enabled)."""
+    if port is None:
+        return {}
+    for key, kind in (('hosts', 'host'), ('switches', 'switch'),
+                      ('accessPoints', 'ap'), ('stations', 'sta'),
+                      ('cars', 'car')):
+        for e in nd.get(key) or []:
+            if e.get('name') != name:
+                continue
+            n = {'kind': kind, 'p': dict(e.get('params') or {},
+                                         _x=e.get('x') or {})}
+            ports = (e.get('x') or {}).get('ports') or []
+            i = int(port) - port_base(n)
+            return dict(ports[i]) if 0 <= i < len(ports) else {}
+    return {}
+
+
 def build_network(nd, validate=None):
     """Normalized dict -> built and started Mininet-WiFi network."""
     from mininet.node import (Controller, RemoteController, OVSController,
@@ -1543,7 +1753,8 @@ def build_network(nd, validate=None):
     dhcp_names = dhcp_station_names(nd)
     for kind in KINDS:
         for e in nd.get(LIST_KEY[kind]) or []:
-            params = dict(e.get('params') or {})
+            params = mw_ap_params(e) if kind == 'ap' else \
+                dict(e.get('params') or {})
             if e.get('name') in dhcp_names:
                 params['ip'] = None
             for ck in ('cls', 'controller'):
@@ -1576,6 +1787,7 @@ def build_network(nd, validate=None):
     # never leak into this one.
     apply_walls(nd.get('walls') or [])
     install_wifi_fixes()
+    install_wmediumd_bss(nd)          # extra SSIDs audible (custom_gui)
     if nd.get('walls') and nw.get('wmediumd') and nw.get('interference'):
         from mininet.log import info
         info('*** Note: wmediumd interference mode computes signals '
@@ -1583,6 +1795,7 @@ def build_network(nd, validate=None):
     # leftovers of an earlier run (a hostapd holding a radio, interfaces)
     # break this one: clear them first (root only, never beside another
     # running simulation)
+    startup_progress(0.03, 'Cleaning up after earlier simulations')
     cleanup_leftovers()
     kw = dict(nw.get('mininet_wifi') or {})
     if nw.get('wmediumd'):
@@ -1592,25 +1805,53 @@ def build_network(nd, validate=None):
     net = Mininet_wifi(**kw)
     try:
         nodes = {}
-        for kind, name, params in specs:
+        for i, (kind, name, params) in enumerate(specs):
+            startup_progress(0.08 + 0.22 * i / max(len(specs), 1),
+                             'Creating devices: %s (%d of %d)'
+                             % (name, i + 1, len(specs)))
             nodes[name] = getattr(net, ADD_CALL[kind])(name, **params)
+        for e in nd.get('hosts') or []:          # the Internet: cloud icon
+            if (e.get('x') or {}).get('role') == 'cloud' and \
+                    e['name'] in nodes:
+                nodes[e['name']].wim_icon = 'cloud'
         prop = dict(nw.get('propagation') or {})
         if prop.get('model'):
             net.setPropagationModel(**prop)
+        startup_progress(0.32, 'Starting the radios%s' % (
+            ' and wmediumd' if nw.get('wmediumd') else ''))
         (getattr(net, 'configureNodes', None) or net.configureWifiNodes)()
+        startup_progress(0.42, 'Connecting cables and Wi-Fi links')
+        down = []                                 # shut-down port ends
         for l in nd.get('links') or []:
             params = dict(l.get('params') or {})
             if l.get('type') == 'wifi':            # station -> AP association
                 net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
             elif l.get('type') == 'wired':
+                cfg = [entry_port(nd, l.get(k), params.get(p))
+                       for k, p in (('node1', 'port1'), ('node2', 'port2'))]
+                # a cable runs at the slower port (auto-negotiation);
+                # tc shapes up to 1000 Mb/s, faster runs unshaped
+                speed = min(int(c.get('speed') or 1000) for c in cfg)
+                if 'bw' not in params and speed < 1000:
+                    params['bw'] = speed
+                    l = dict(l, cls='TCLink')
                 if l.get('cls') == 'TCLink':
                     params['cls'] = TCLink
-                net.addLink(nodes[l['node1']], nodes[l['node2']], **params)
+                link = net.addLink(nodes[l['node1']], nodes[l['node2']],
+                                   **params)
+                for c, intf in zip(cfg, (getattr(link, 'intf1', None),
+                                         getattr(link, 'intf2', None))):
+                    if c.get('enabled') is False and intf is not None:
+                        down.append(intf)
             else:
                 for n in l['nodes']:
                     net.addLink(nodes[n], cls=wl[l['type']],
                                 intf=l['intf'][n], **params)
+        startup_progress(0.5, 'Building the network')
         net.build()
+        for intf in down:                         # shut down: link down
+            intf.node.cmd('ip link set dev %s down' % intf.name)
+        startup_progress(0.56, 'Starting switches and access points')
         for c in net.controllers:
             c.start()
         wait_for_controllers(net.controllers)
@@ -1627,7 +1868,8 @@ def build_network(nd, validate=None):
         # VLANs, SSIDs / security, DHCP, firewalls, commands (schema.py);
         # net.stop() then also stops what this started
         apply_sections(net, nd)
-    except BaseException:
+    except BaseException as exc:
+        startup_progress(1, 'Failed: %s' % exc, state='failed')
         # A half-built network keeps radios, bridges and processes alive
         # until "mn -c". Tear it down before passing the error on.
         try:
@@ -1901,7 +2143,8 @@ class Editor(object):
         self.target = (50.0, 50.0, 0.0)
 
         self.props = Properties('editor')
-        root = self.root = tk.Tk()
+        root = self.root = tk.Tk(className=APP_CLASS)
+        set_app_icon(root)
         apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.geometry(self.props.get('window', 'geometry', '1300x840'))
         root.minsize(640, 480)
@@ -1956,6 +2199,10 @@ class Editor(object):
         self.v_clients = tk.BooleanVar(value=True)
         self.v_outline = tk.BooleanVar(value=False)
         self.v_walls = tk.BooleanVar(value=True)
+        self.v_wall_names = tk.BooleanVar(value=False)  # name, material, dB
+        self.v_vlan_tags = tk.BooleanVar(value=True)    # VLANs on cables
+        self.v_port_labels = tk.BooleanVar(value=True)  # eth3 at cable ends
+        self.v_ask_ports = tk.BooleanVar(value=True)    # pick ports on connect
         self.wall_mode_label = tk.StringVar(value=WALL_MODES[1][1])
         self.v_dark = tk.BooleanVar(
             value=self.props.get('ui', 'theme', 'light') == 'dark')
@@ -1975,6 +2222,10 @@ class Editor(object):
             ('ranges', self.v_ranges), ('outline', self.v_outline),
             ('sphere', self.v_sphere), ('labels', self.v_labels),
             ('clients', self.v_clients), ('walls', self.v_walls),
+            ('wall_names', self.v_wall_names),
+            ('vlan_tags', self.v_vlan_tags),
+            ('port_labels', self.v_port_labels),
+            ('ask_ports', self.v_ask_ports),
             ('links', self.v_links), ('snap', self.v_snap),
             ('wall_mode', self.wall_mode_label),
             ('link_kind', self.link_kind),
@@ -2281,6 +2532,11 @@ class Editor(object):
             '\n\nTypical attenuation per wall at 2.4 GHz (5 GHz is usually '
             'a few dB worse). Choose "custom" to type your own value.',
             parent=self.root))
+        hm.add_separator()
+        hm.add_command(label='About...', command=lambda: self.mb.showinfo(
+            'About', 'MiniEdit-WiFi topology editor\nVersion %s\n\nFiles '
+            'are saved with this version; files from older versions are '
+            'fixed up when opened.' % APP_VERSION, parent=self.root))
         m.add_cascade(label='Help', menu=hm)
         if getattr(self, 'titlebar', None):
             self.titlebar.attach_menu(m)          # menus in the title bar
@@ -2347,6 +2603,10 @@ class Editor(object):
                         ('Links', self.v_links),
                         ('AP clients', self.v_clients),
                         ('Walls', self.v_walls),
+                        ('Wall names', self.v_wall_names),
+                        ('VLAN labels on cables', self.v_vlan_tags),
+                        ('Port labels on cables', self.v_port_labels),
+                        ('Ask for ports when connecting', self.v_ask_ports),
                         ('Snap %g m' % self.SNAP, self.v_snap))
         self.build_menu()
         self.tool_widgets = {}
@@ -2514,6 +2774,9 @@ class Editor(object):
         g = rb.group(wt, 'DISPLAY')
         r1, r2 = rows(g)
         check(r1, 'Show walls', self.v_walls)
+        check(r1, 'Names', self.v_wall_names,
+              hint='Wall names, material and loss on the walls (a selected '
+                   'wall always shows its own).')
         tk.Label(r2, text='camera:', bg=C['bar'], fg=C['muted'],
                  font=('TkDefaultFont', 8)).pack(side='left', padx=(2, 2))
         self.cb_wallmode = ttk.Combobox(
@@ -2568,6 +2831,19 @@ class Editor(object):
         check(r2, 'Links', self.v_links)
         check(r2, 'AP clients', self.v_clients)
         check(r2, 'Snap %g m' % self.SNAP, self.v_snap)
+        g = rb.group(vt, 'TEXT & BADGES')
+        r1, r2 = rows(g)
+        check(r1, 'VLAN labels', self.v_vlan_tags,
+              hint='VLAN badges on cables: "VLAN 20 · guest" (access) or '
+                   '"trunk · staff, guest".')
+        check(r1, 'Wall names', self.v_wall_names,
+              hint='Name, material and loss on each wall (a selected wall '
+                   'always shows its own).')
+        check(r2, 'Port labels', self.v_port_labels,
+              hint='The port at each end of a cable (eth3, wan...).')
+        check(r2, 'AP client count', self.v_clients,
+              hint='The number badge on access points and the lines to '
+                   'their clients.')
         g = rb.group(vt, 'THEME')
         check(g, 'Dark mode', self.v_dark, self.toggle_theme)
 
@@ -2875,11 +3151,213 @@ class Editor(object):
                       command=lambda: self.save_node_preset(n))
         m.add_command(label='Duplicate', command=lambda: self.duplicate_node(
             n))
+        if n['kind'] == 'host':
+            m.add_cascade(label='Set as', menu=self.set_as_menu(m, n))
         m.add_command(label='Unlock' if n.get('locked') else 'Lock',
                       command=lambda: (self.select(('node', nid)),
                                        self.toggle_lock()))
         m.add_command(label='Delete', command=lambda: (
             self.select(('node', nid)), self.delete_selection()))
+
+    # ------------------------------------------- right-click > Set as ----
+    def set_as_menu(self, parent, n):
+        """Attach a service to a host in one step: the same records as
+        Network settings, filled in for this host. A tick marks what it
+        already does; choosing it again offers to remove it."""
+        name = n['name']
+        top = self.meta.setdefault('top', {})
+        m = self._menu(parent)
+
+        def has(key, field):
+            return [r for r in top.get(key) or [] if r.get(field) == name]
+
+        def item(label, key, field, fields, title, extra=None):
+            mine = has(key, field)
+            if mine:
+                m.add_command(label='\u2713 %s  (remove)' % label,
+                              command=lambda: self.drop_service(
+                                  name, key, field, label))
+            else:
+                m.add_command(label=label + '...', command=lambda: self.add_service(
+                    name, key, field, fields, title, extra))
+        item('DHCP server', 'dhcp', 'node', DHCP_FIELDS, 'DHCP server',
+             {'name': 'dhcp-%s' % name})
+        item('Firewall', 'firewalls', 'node', FIREWALL_FIELDS, 'Firewall')
+        item('NAT / PAT router', 'nat', 'router', NAT_FIELDS, 'NAT / PAT',
+             {'name': 'nat-%s' % name})
+        item('RADIUS server', 'auth', 'node', AUTH_FIELDS,
+             'Auth service (FreeRADIUS)',
+             {'kind': 'freeradius', 'name': 'radius-%s' % name})
+        # router of VLANs: one tick per VLAN
+        vl = top.get('vlans') or []
+        if vl:
+            sub = self._menu(m)
+            for v in vl:
+                on = v.get('router') == name
+                sub.add_command(label='%s%s (VLAN %s)' % (
+                    '\u2713 ' if on else '', v.get('name'), v.get('id')),
+                    command=lambda v=v, on=on: self.route_vlan(v, name, on))
+            m.add_cascade(label='Router of VLAN', menu=sub)
+        else:
+            m.add_command(label='Router of VLAN (add VLANs first)',
+                          state='disabled')
+        # DMZ server: a port forward on a NAT entry
+        nats = top.get('nat') or []
+        if nats:
+            sub = self._menu(m)
+            for nt in nats:
+                sub.add_command(label='through %s (%s)...' % (
+                    nt.get('name'), nt.get('router')),
+                    command=lambda nt=nt: self.add_forward(nt, name))
+            m.add_cascade(label='DMZ server (port forward)', menu=sub)
+        else:
+            m.add_command(label='DMZ server (add a NAT / PAT first)',
+                          state='disabled')
+        m.add_separator()
+        cloud = node_icon(n) == 'cloud'
+        m.add_command(label='\u2713 Internet / WAN  (remove)' if cloud else
+                      'Internet / WAN (cloud)',
+                      command=lambda: self.set_cloud(n, not cloud))
+        up = bool(node_x(n).get('uplink'))
+        if cloud or up:
+            m.add_command(label='\u2713 Real Internet via this computer  '
+                          '(remove)' if up else
+                          'Real Internet via this computer...',
+                          command=lambda: self.set_uplink(n, not up))
+        if up:
+            m.add_command(label='DNS servers for the real Internet...',
+                          command=lambda: self.set_uplink_dns(n))
+        m.add_separator()
+        m.add_command(label='All network settings...',
+                      command=lambda: NetworkSettings(self))
+        return m
+
+    def add_service(self, name, key, field, fields, title, extra=None):
+        rec = dict(new_record(fields), **(extra or {}))
+        rec[field] = name
+        dlg = RecordForm(self.root, '%s on %s' % (title, name), fields, rec)
+        if dlg.result is None:
+            return
+        self.push_undo()
+        section(self, key).append(dlg.result)
+        self.changed()
+        self.redraw()
+        self.say('%s is now a %s.' % (name, title.split(' (')[0]))
+
+    def drop_service(self, name, key, field, label):
+        from tkinter import messagebox
+        if not messagebox.askyesno('Remove', 'Remove the %s from %s?'
+                                   % (label, name), parent=self.root):
+            return
+        self.push_undo()
+        rows = section(self, key)
+        rows[:] = [r for r in rows if r.get(field) != name]
+        self.changed()
+        self.redraw()
+        self.say('%s is no longer a %s.' % (name, label))
+
+    def route_vlan(self, v, name, on):
+        self.push_undo()
+        v['router'] = '' if on else name
+        self.changed()
+        self.redraw()
+        self.say('%s %s VLAN %s.' % (name, 'no longer routes' if on else
+                                     'routes', v.get('name')))
+
+    def add_forward(self, nat, name):
+        rec = dict(new_record(NAT_FORWARD_FIELDS), to=name)
+        dlg = RecordForm(self.root, 'Port forward to %s' % name,
+                         NAT_FORWARD_FIELDS, rec)
+        if dlg.result is None:
+            return
+        self.push_undo()
+        nat.setdefault('forwards', []).append(dlg.result)
+        self.changed()
+        self.redraw()
+        self.say('%s/%s on %s now reaches %s.' % (
+            dlg.result.get('proto'), dlg.result.get('port'), nat.get('router'),
+            name))
+
+    def set_uplink(self, n, on):
+        """The Internet host reaches the real Internet through this
+        computer while a simulation runs (custom_gui NetConfig.apply_uplink).
+        Asks first: it changes the computer's forwarding while it runs."""
+        if on and not self.mb.askyesno(
+                'Real Internet via this computer',
+                'While a simulation runs, %s will reach the real Internet '
+                'through this computer:\n\n'
+                '- a virtual cable from %s to this computer\n'
+                '- this computer forwards and translates that traffic out of '
+                'its own Internet connection (IP forwarding on, rules '
+                'before ufw)\n'
+                '- %s runs a DNS resolver; every simulated device uses it '
+                '(its own private resolv.conf, this computer\'s is not '
+                'touched)\n'
+                '- everything is undone when the simulation stops\n\n'
+                'Simulated devices then send real traffic on your network. '
+                'Add NAT / PAT on the router towards %s.\n\nTurn it on?'
+                % (n['name'], n['name'], n['name'], n['name'])):
+            return
+        self.push_undo()
+        set_node_x(n, 'uplink', True if on else None)
+        if not on:
+            set_node_x(n, 'uplink_dns', None)
+        if not n['p'].get('_x'):
+            n['p'].pop('_x', None)
+        self.changed()
+        self.redraw()
+        self.say('%s %s.' % (n['name'], 'reaches the real Internet in the '
+                             'simulation' if on else
+                             'is a simulated Internet only again'))
+
+    def set_uplink_dns(self, n):
+        """Upstream servers of the uplink host's resolver (x.uplink_dns);
+        empty = the default (custom_gui.UPLINK_DNS_DEFAULT)."""
+        import ipaddress
+        from tkinter import simpledialog
+        cur = node_x(n).get('uplink_dns') or []
+        text = simpledialog.askstring(
+            'DNS servers', 'Public DNS servers %s forwards names to\n'
+            '(comma separated; empty = 1.1.1.1, 9.9.9.9):' % n['name'],
+            initialvalue=', '.join(cur), parent=self.root)
+        if text is None:
+            return
+        servers = [s.strip() for s in text.replace(';', ',').split(',')
+                   if s.strip()]
+        try:
+            for s in servers:
+                ipaddress.ip_address(s)
+        except ValueError as e:
+            self.mb.showerror('DNS servers', 'Not an IP address: %s' % e)
+            return
+        self.push_undo()
+        set_node_x(n, 'uplink_dns', servers or None)
+        self.changed()
+        self.say('%s forwards DNS to %s.' % (
+            n['name'], ', '.join(servers) or 'the default servers'))
+
+    def set_cloud(self, n, on):
+        """A host as the Internet: cloud icon in the editor and the viewer,
+        the outside of NAT / PAT (Network settings > NAT). Give it a
+        public-looking address (documentation ranges such as 203.0.113.10/24
+        never reach the real Internet)."""
+        self.push_undo()
+        x = n['p'].setdefault('_x', {})
+        if on:
+            x['role'] = 'cloud'
+            if not n['p'].get('ip'):
+                n['p']['ip'] = '203.0.113.10/24'
+        else:
+            x.pop('role', None)
+            x.pop('uplink', None)           # only the Internet host has it
+            x.pop('uplink_dns', None)
+            if not x:
+                n['p'].pop('_x', None)
+        self.changed()
+        self.redraw()
+        self.say('%s %s.' % (n['name'], 'is the Internet now (cloud, fake '
+                             'public address %s)' % n['p'].get('ip')
+                             if on else 'is a normal host again'))
 
     def remove_link(self, lid):
         if lid in self.links:
@@ -2982,7 +3460,8 @@ class Editor(object):
         self.select(('node', nid), quiet=True)
         self.changed()
 
-    def add_link(self, a, b):
+    def add_link(self, a, b, port_a=None):
+        """port_a: (port, name) already picked on a (link tool)."""
         kind = self.link_kind.get()
         na, nb = self.nodes[a], self.nodes[b]
         ks = (na['kind'], nb['kind'])
@@ -3014,6 +3493,30 @@ class Editor(object):
                 self.msg = '!  %s and %s already have a %s link.' % (
                     na['name'], nb['name'], kind)
                 return self.redraw()
+        ports = None
+        if kind == 'wired':                 # only cables use ports
+            fix_ports(self, a)              # old automatic ends get numbers
+            fix_ports(self, b)
+            if self.v_ask_ports.get():
+                pa = port_a or pick_port(self, a, 'Cable from %s: which '
+                                         'port?' % na['name'])
+                if pa is None:
+                    self.msg = 'No cable: no port chosen on %s.' % na['name']
+                    return self.redraw()
+                pb = pick_port(self, b, 'Cable to %s: which port?'
+                               % nb['name'])
+                if pb is None:
+                    self.msg = 'No cable: no port chosen on %s.' % nb['name']
+                    return self.redraw()
+            else:
+                fa, fb = free_port(self, a), free_port(self, b)
+                if fa is None or fb is None:
+                    self.msg = ('!  %s has no free port: add one in Device '
+                                'settings > Ports.' % (
+                                    na if fa is None else nb)['name'])
+                    return self.redraw()
+                pa, pb = (fa, None), (fb, None)
+            ports = (pa[0], pa[1], pb[0], pb[1])
         self.push_undo()
         lid = self.next_id
         self.next_id += 1
@@ -3023,6 +3526,10 @@ class Editor(object):
         self.select(('link', lid), quiet=True)
         self.changed()
         if kind == 'wired':
+            set_link_ports(self.links[lid], *ports)
+            self.msg = 'Cable %s %s - %s %s.' % (
+                na['name'], port_label(na['name'], ports[0], ports[1]),
+                nb['name'], port_label(nb['name'], ports[2], ports[3]))
             ask_port_vlan(self, lid)
 
     def delete_selection(self):
@@ -3972,6 +4479,88 @@ class Editor(object):
                 best, bd = lid, d
         return best
 
+    # ------------------------------------------------ cable bends ----
+    def cable_controls(self, lid):
+        """[device a, bend..., device b] (world) of a cable."""
+        l = self.links[lid]
+        bends, _ = cable_route(l)
+        return [tuple(self.nodes[l['a']]['xyz'])] + bends + \
+            [tuple(self.nodes[l['b']]['xyz'])]
+
+    def draw_bend_handles(self, lid, pos):
+        """Selected cable: a square on every bend (drag it; right-click to
+        remove) and a small circle in the middle of every step (drag it to
+        add a bend there)."""
+        self.bend_hits = []
+        if lid not in self.links or self.tool != 'select' or \
+                self.links[lid]['kind'] != 'wired':
+            return
+        l = self.links[lid]
+        if l['a'] not in pos or l['b'] not in pos:
+            return
+        cv = self.canvas
+        pts = self.cable_controls(lid)
+        for i in range(len(pts) - 1):
+            m = tuple((pts[i][k] + pts[i + 1][k]) / 2 for k in range(3))
+            sx, sy, _ = self.project(*m)
+            cv.create_oval(sx - 4, sy - 4, sx + 4, sy + 4, fill=C['bg'],
+                           outline=C['wired'], width=1.5)
+            cv.create_line(sx - 2, sy, sx + 2, sy, fill=C['wired'])
+            cv.create_line(sx, sy - 2, sx, sy + 2, fill=C['wired'])
+            self.bend_hits.append(('mid', lid, i, sx, sy))
+        for i, b in enumerate(pts[1:-1]):
+            sx, sy, _ = self.project(*b)
+            cv.create_rectangle(sx - 5, sy - 5, sx + 5, sy + 5,
+                                fill=C['select'], outline=C['bg'], width=1.5)
+            self.bend_hits.append(('bend', lid, i, sx, sy))
+
+    def bend_handle_at(self, x, y):
+        for h in reversed(getattr(self, 'bend_hits', [])):
+            if math.hypot(h[3] - x, h[4] - y) <= 7:
+                return h
+        return None
+
+    def add_bend(self, lid, x, y):
+        """A bend where the user clicked, in the step closest to it."""
+        pts = self.cable_controls(lid)
+        scr = [self.project(*p)[:2] for p in pts]
+        i = min(range(len(pts) - 1), key=lambda k: _seg_dist(
+            x, y, scr[k][0], scr[k][1], scr[k + 1][0], scr[k + 1][1]))
+        z = (pts[i][2] + pts[i + 1][2]) / 2
+        wx, wy = self.unproject(x, y, z)
+        if self.v_snap.get():
+            wx, wy = self.snap(wx), self.snap(wy)
+        self.push_undo()
+        l = self.links[lid]
+        bends, curve = cable_route(l)
+        bends.insert(i, (wx, wy, z))
+        set_cable_route(l, bends, curve)
+        self.changed()
+        return i
+
+    def remove_bend(self, lid, i):
+        l = self.links[lid]
+        bends, curve = cable_route(l)
+        if 0 <= i < len(bends):
+            self.push_undo()
+            del bends[i]
+            set_cable_route(l, bends, curve)
+            self.changed()
+
+    def set_cable_curve(self, lid, curve):
+        l = self.links[lid]
+        bends, _ = cable_route(l)
+        self.push_undo()
+        set_cable_route(l, bends, curve)
+        self.say('Cable %s.' % ('curved through its bends' if curve
+                                else 'in straight steps'))
+        self.changed()
+
+    def straighten_cable(self, lid):
+        self.push_undo()
+        self.links[lid].pop('route', None)
+        self.changed()
+
     def pic_at(self, x, y):
         """Topmost picture whose screen quad contains (x, y)."""
         for pid in sorted(self.pics, reverse=True):
@@ -4018,6 +4607,23 @@ class Editor(object):
             self.pick_cb(*self.unproject(e.x, e.y, self.pick_z))
             return self.redraw()
         self.longpress.begin(e)
+        h = self.bend_handle_at(e.x, e.y) if self.tool == 'select' else None
+        if h:                                    # a cable's bend or step
+            kind, lid, i = h[:3]
+            if kind == 'mid':                    # new bend in that step
+                pts = self.cable_controls(lid)
+                m = tuple((pts[i][k] + pts[i + 1][k]) / 2 for k in range(3))
+                self.push_undo()
+                l = self.links[lid]
+                bends, curve = cable_route(l)
+                bends.insert(i, m)
+                set_cable_route(l, bends, curve)
+                self.drag = {'mode': 'bend', 'lid': lid, 'i': i,
+                             'moved': True, 'undone': True}
+            else:
+                self.drag = {'mode': 'bend', 'lid': lid, 'i': i,
+                             'moved': False, 'undone': False}
+            return
         w = self.sel_wall()
         if w and self.tool == 'select' and not w.get('locked'):
             h = self.wall_handle_at(e.x, e.y)
@@ -4058,6 +4664,30 @@ class Editor(object):
                 return
         nid = self.node_at(e.x, e.y, include_locked=self.tool == 'link')
         if self.tool == 'link':
+            sticky = self.drag if self.drag and self.drag.get('sticky') \
+                else None
+            if sticky:                      # second click: the other end
+                # a click that leaks out of the port dialog as it closes
+                # (some desktops pass it on to the map) must not count
+                if time.monotonic() - sticky.get('since', 0) < 0.5:
+                    return
+                if nid and nid != sticky['from']:
+                    # finish on the release: no dialog inside a mouse press
+                    self.drag = dict(sticky, mode='link_end', sticky=False,
+                                     target=nid)
+                else:                       # empty spot: keep the cable
+                    self.msg = ('Click the device to plug the other end '
+                                'into (Esc or right-click cancels).')
+                    self.redraw()
+                return
+            if nid and self.link_kind.get() == 'wired' and \
+                    self.ed_ask_ports():
+                # the port picker opens on the release: a dialog opened
+                # inside the press kept the mouse grabbed by the map on
+                # X11 / XWayland and the cable never followed
+                self.longpress.cancel()
+                self.drag = {'mode': 'link_wait', 'from': nid}
+                return
             if nid:
                 self.drag = {'mode': 'link', 'from': nid, 'to': (e.x, e.y)}
             else:
@@ -4147,6 +4777,29 @@ class Editor(object):
         elif d['mode'] == 'link':
             d['to'] = (e.x, e.y)
             self.hover = self.node_at(e.x, e.y)
+        elif d['mode'] == 'bend':
+            l = self.links.get(d['lid'])
+            if l is None:
+                return
+            if not d['moved']:
+                if not far:
+                    return
+                d['moved'] = True
+            if not d['undone']:
+                d['undone'] = True
+                self.push_undo()
+            bends, curve = cable_route(l)
+            if not 0 <= d['i'] < len(bends):
+                return
+            z = bends[d['i']][2]
+            wx, wy = self.unproject(e.x, e.y, z)
+            if self.v_snap.get():
+                wx, wy = self.snap(wx), self.snap(wy)
+            bends[d['i']] = (wx, wy, z)
+            set_cable_route(l, bends, curve)
+            self.dirty = True
+            self.redraw()
+            return
         elif d['mode'] == 'range':
             n = self.nodes.get(d['id'])
             if n is None:
@@ -4323,9 +4976,64 @@ class Editor(object):
                 self.inspector.refresh()
         self.redraw()
 
+    def follow_cable(self):
+        """While a cable waits for its second end, draw it to the pointer.
+        Read the pointer itself: after the port dialog (which held the
+        mouse) some X11 / XWayland setups send the map no motion events
+        until it is clicked, and the cable stayed behind."""
+        d = self.drag
+        if not (d and d.get('sticky')):
+            return
+        try:
+            px, py = self.canvas.winfo_pointerxy()
+            x = px - self.canvas.winfo_rootx()
+            y = py - self.canvas.winfo_rooty()
+            if (x, y) != tuple(d['to']):
+                d['to'] = (x, y)
+                self.hover = self.node_at(x, y)
+                self.redraw()
+        except Exception:
+            pass
+        self.root.after(33, self.follow_cable)
+
+    def ed_ask_ports(self):
+        return bool(getattr(self, 'v_ask_ports', None) and
+                    self.v_ask_ports.get())
+
+    def start_cable(self, nid):
+        """First end of a cable: pick its port, then the cable follows the
+        pointer until the device at the other end is clicked."""
+        if nid not in self.nodes:
+            return
+        n = self.nodes[nid]
+        pa = pick_port(self, nid, 'Cable from %s: which port?' % n['name'])
+        if pa is None:
+            self.msg = 'No cable: no port chosen on %s.' % n['name']
+            return self.redraw()
+        x, y = self.mouse
+        self.drag = {'mode': 'link', 'from': nid, 'to': (x, y),
+                     'sticky': True, 'port': pa, 'since': time.monotonic()}
+        self.msg = ('%s %s: now click the device at the other end (Esc or '
+                    'right-click cancels).' % (n['name'], port_label(
+                        n['name'], *pa)))
+        self.follow_cable()
+        self.redraw()
+
     def on_release(self, e):
         self.longpress.cancel()
         self.navpad.release()
+        d = self.drag
+        if d and d.get('mode') == 'link_wait':      # first end: pick a port
+            self.drag = None
+            self.root.after(1, lambda: self.start_cable(d['from']))
+            return
+        if d and d.get('mode') == 'link_end':       # other end: finish
+            self.drag = None
+            self.root.after(1, lambda: self.add_link(d['from'], d['target'],
+                                                     d['port']))
+            return
+        if self.drag and self.drag.get('sticky'):
+            return                          # waits for the second click
         d, self.drag = self.drag, None
         if not d:
             return
@@ -4349,7 +5057,7 @@ class Editor(object):
             if to and to != d['from']:
                 self.add_link(d['from'], to)
                 return
-        if d['mode'] in ('node', 'axis', 'range') and d['moved']:
+        if d['mode'] in ('node', 'axis', 'range', 'bend') and d['moved']:
             self.changed()
             return
         self.redraw()
@@ -4391,6 +5099,10 @@ class Editor(object):
         right = 2 if self.root.tk.call('tk', 'windowingsystem') == 'aqua' \
             else 3                      # macOS numbers the right button 2
         if not getattr(self, 'pan_moved', True) and e.num == right:
+            if self.drag and self.drag.get('sticky'):   # cancel the cable
+                self.drag = None
+                self.msg = 'Cable cancelled.'
+                return self.redraw()
             self.context_menu(e.x, e.y, e.x_root, e.y_root)
 
     def zoom(self, e, direction):
@@ -4408,6 +5120,11 @@ class Editor(object):
             self.pick_cb = None
             return self.say('Path done.')
         m = self._menu(self.root)
+        h = self.bend_handle_at(x, y)
+        if h and h[0] == 'bend':                 # one bend of a cable
+            m.add_command(label='Remove this bend',
+                          command=lambda: self.remove_bend(h[1], h[2]))
+            return popup_menu(m, int(xr), int(yr))
         nid = self.node_at(x, y, include_locked=True)
         wid = None if nid else self.wall_at(x, y, include_locked=True)
         pid = None if nid or wid is not None else self.pic_at(x, y)
@@ -4423,6 +5140,8 @@ class Editor(object):
                 m.add_command(label='Device settings (SSIDs, credentials, '
                               'commands)...',
                               command=lambda: DeviceSettings(self, nid))
+            if n['kind'] == 'host':          # attach services in one step
+                m.add_cascade(label='Set as', menu=self.set_as_menu(m, n))
             m.add_command(label='Duplicate', command=self.duplicate_selection)
             m.add_command(label='Unlock' if n.get('locked') else 'Lock',
                           command=self.toggle_lock)
@@ -4456,6 +5175,19 @@ class Editor(object):
         elif lid is not None:
             self.select(('link', lid))
             m.add_command(label='Link inspector', command=self.open_inspector)
+            if self.links[lid]['kind'] == 'wired':
+                m.add_command(label='Ports...', command=lambda: ask_ports(
+                    self, lid))
+                bends, curve = cable_route(self.links[lid])
+                m.add_separator()
+                m.add_command(label='Add a bend here',
+                              command=lambda: self.add_bend(lid, x, y))
+                m.add_command(
+                    label='Straight steps' if curve else 'Smooth curve',
+                    command=lambda: self.set_cable_curve(lid, not curve))
+                if bends:
+                    m.add_command(label='Straighten (remove the bends)',
+                                  command=lambda: self.straighten_cable(lid))
             m.add_separator()
             m.add_command(label='Delete link', command=self.delete_selection)
         else:
@@ -4476,10 +5208,7 @@ class Editor(object):
             m.add_command(label='Check network', command=self.check_network)
             m.add_command(label='Search actions...  (Ctrl+K)',
                           command=self.open_palette)
-        try:
-            m.tk_popup(int(xr), int(yr))
-        finally:
-            m.grab_release()
+        popup_menu(m, int(xr), int(yr))
 
     def menu_for_selection(self):
         cv = self.canvas
@@ -4499,6 +5228,10 @@ class Editor(object):
 
     def on_motion(self, e):
         self.mouse = (e.x, e.y)
+        if self.drag and self.drag.get('sticky'):   # cable follows the mouse
+            self.drag['to'] = (e.x, e.y)
+            self.hover = self.node_at(e.x, e.y)
+            return self.redraw()
         act = self.navpad.at(e.x, e.y) if self.v_navpad.get() else None
         self._nav_hover(act)
         if act:
@@ -4783,7 +5516,15 @@ class Editor(object):
 
     def open_device_settings(self):
         if self.sel and self.sel[0] == 'node' and self.sel[1] in self.nodes                 and self.nodes[self.sel[1]]['kind'] != 'ctrl':
-            return DeviceSettings(self, self.sel[1])
+            nid = self.sel[1]
+            open_ = getattr(self, 'device_settings', {})
+            old = open_.get(nid)
+            if old is not None and old.top.winfo_exists():
+                raise_window(old.top)     # already open: bring it forward
+                return old
+            ds = open_[nid] = DeviceSettings(self, nid)
+            self.device_settings = open_
+            return ds
         self.say('!  Select an AP, station, car, host or switch first.')
 
     def show_controls(self):
@@ -4866,11 +5607,32 @@ class Editor(object):
             self.perf.record(time.perf_counter() - t0)
         self.cam_saver.check()
 
+    def light_nd(self):
+        """The parts of the topology that say what each host is used for
+        (sections and host extras), without a full export."""
+        nd = dict(self.meta.get('top') or {})
+        nd['hosts'] = [{'name': n['name'], 'params': {'ip': n['p'].get('ip')},
+                        'x': n['p'].get('_x') or {}}
+                       for n in self.nodes.values() if n['kind'] == 'host']
+        nd['links'] = []                    # cables: the router's WAN port
+        for l in self.links.values():
+            a, b = self.nodes.get(l['a']), self.nodes.get(l['b'])
+            if l['kind'] == 'wired' and a and b:
+                p = dict(l['p'].get('extra') or {}, **{
+                    k: v for k, v in l['p'].items() if k != 'extra'})
+                nd['links'].append({'type': 'wired', 'node1': a['name'],
+                                    'node2': b['name'], 'params': p})
+        return nd
+
     def redraw_now(self):
         if not hasattr(self, 'canvas'):
             return
         cv = self.canvas
         cv.delete('all')
+        try:                                # service icons of the hosts
+            self._svc_icons = service_icons(self.light_nd())
+        except Exception:
+            self._svc_icons = {}
         pos = self.positions()
         sel_node = self.sel[1] if self.sel and self.sel[0] == 'node' else None
         sel_link = self.sel[1] if self.sel and self.sel[0] == 'link' else None
@@ -4964,11 +5726,18 @@ class Editor(object):
                 continue
             x1, y1, _ = self.project(*pos[l['a']])
             x2, y2, _ = self.project(*pos[l['b']])
-            if not on_screen((x1, x2), (y1, y2), W, H, 10):
+            sp = [(x1, y1), (x2, y2)]
+            if l['kind'] == 'wired' and l.get('route'):
+                bends, curve = cable_route(l)
+                sp = [self.project(*p)[:2] for p in cable_path(
+                    pos[l['a']], pos[l['b']], bends, curve)]
+            flat = [v for q in sp for v in q]
+            if not on_screen(tuple(q[0] for q in sp), tuple(q[1] for q in sp),
+                             W, H, 10):
                 continue                         # culled: off screen
             if lid == sel_link:
-                cv.create_line(x1, y1, x2, y2, fill=C['halo'], width=10,
-                               capstyle='round')
+                cv.create_line(*flat, fill=C['halo'], width=10,
+                               capstyle='round', joinstyle='round')
             if l['kind'] == 'wifi':
                 ap = self.nodes[l['b']]
                 rssi, wl, whit = self.est_rssi(self.nodes[l['a']], ap)
@@ -4995,7 +5764,44 @@ class Editor(object):
                 self.link_hits.append((lid, x1, y1, x2, y2))
                 continue
             if l['kind'] == 'wired':
-                cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                cv.create_line(*flat, fill=C['wired'], width=3,
+                               joinstyle='round', capstyle='round')
+                if self.v_port_labels.get():
+                    p1, n1, p2, n2 = link_ports(l)
+                    na_, nb_ = self.nodes[l['a']], self.nodes[l['b']]
+                    for (sx, sy), (ox, oy), txt in (
+                            ((x1, y1), sp[1],
+                             port_label(na_['name'], p1, n1)),
+                            ((x2, y2), sp[-2],
+                             port_label(nb_['name'], p2, n2))):
+                        dist = math.hypot(ox - sx, oy - sy) or 1
+                        f = min(0.4, 30 / dist)
+                        self._wall_late.append(
+                            lambda px=sx + (ox - sx) * f,
+                            py=sy + (oy - sy) * f, txt=txt:
+                            draw_port_label(cv, px, py, txt))
+                port = link_vlan(l)
+                # like the other labels: shown up close or when selected
+                if port and self.v_vlan_tags.get() and (
+                        getattr(self, 'lod', 3) >= 2 or lid == sel_link):
+                    tag = vlan_tag(port, (self.meta.get('top') or {}).get(
+                        'vlans'))
+                    if tag:
+                        deg = {}
+                        for lk in self.links.values():
+                            if lk['kind'] == 'wired':
+                                for nid in (lk['a'], lk['b']):
+                                    deg[nid] = deg.get(nid, 0) + 1
+                        if len(sp) > 2:
+                            mx, my = polyline_middle(sp)
+                        else:
+                            mx, my = tag_point((x1, y1), (x2, y2),
+                                               deg.get(l['a'], 0),
+                                               deg.get(l['b'], 0))
+                        self._wall_late.append(
+                            lambda mx=mx, my=my, tag=tag, port=port:
+                            draw_vlan_tag(cv, mx, my, tag,
+                                          port.get('mode') == 'trunk'))
                 txt = ' '.join(s for s in (
                     ('%s Mb/s' % fmt_num(l['p'].get('bw')))
                     if l['p'].get('bw') is not None else '',
@@ -5006,11 +5812,13 @@ class Editor(object):
                 txt = '%s  %s  ch %s' % (l['kind'], l['p'].get('ssid') or '',
                                          l['p'].get('channel') or '-')
             if txt and (self.lod >= 2 or lid == sel_link):
-                self.decl.add(0 if lid == sel_link else 4, (x1 + x2) / 2,
-                              (y1 + y2) / 2 - 10, txt, 8,
-                              fill=C['wired'] if l['kind'] == 'wired'
+                mx, my = polyline_middle(sp)
+                self.decl.add(0 if lid == sel_link else 4, mx, my - 10, txt,
+                              8, fill=C['wired'] if l['kind'] == 'wired'
                               else C['rf'], font=(FONT[0], 8, 'bold'))
-            self.link_hits.append((lid, x1, y1, x2, y2))
+            for (ax, ay), (bx, by) in zip(sp, sp[1:]):
+                self.link_hits.append((lid, ax, ay, bx, by))
+        self.draw_bend_handles(sel_link, pos)
 
         # automatic associations (no explicit link, inside an AP range)
         if self.v_clients.get() and show_links:
@@ -5237,7 +6045,8 @@ class Editor(object):
 
     def wall_label(self, w, x, y, col):
         sel = w.get('id') in set(self.sel_wall_ids())
-        if getattr(self, 'lod', 3) < 3 and not sel:
+        if (getattr(self, 'lod', 3) < 3 or not self.v_wall_names.get()) \
+                and not sel:
             return
         self.decl.add(
             0 if sel else 5, x, y, '%s · %s %s dB%s%s' % (
@@ -5449,7 +6258,9 @@ class Editor(object):
         if selected:
             cv.create_oval(x - 19, y - 19, x + 19, y + 19, fill='',
                            outline=C['select'], dash=(2, 3))
-        draw_icon(cv, n['kind'], x, y, ow=C['select'] if hl else C['outline'])
+        draw_icon(cv, getattr(self, '_svc_icons', {}).get(n['name'])
+                  or node_icon(n), x, y,
+                  ow=C['select'] if hl else C['outline'])
         if n['kind'] == 'ap' and self.v_clients.get():
             cnt = len(getattr(self, '_assoc', {}).get(nid, []))
             bx, by = x + 15, y - 13
@@ -6092,7 +6903,8 @@ class Editor(object):
             ids = dict((n['name'], n['id']) for n in nodes)
             for text in schema_problems(nd):
                 issues.append(('bad', text, None))
-            for level, text, name in station_problems(nd):
+            for level, text, name in ap_problems(nd) + port_problems(nd) + \
+                    station_problems(nd):
                 issues.append((level, text, ids.get(name)))
         if not issues:
             issues.append(('ok', 'No problems found. The network should '
@@ -6358,8 +7170,11 @@ class Editor(object):
                   'xyz': list(n['xyz']), 'p': copy.deepcopy(n['p']),
                   'locked': bool(n.get('locked'))}
                  for _, n in sorted(self.nodes.items())]
-        links = [{'kind': l['kind'], 'a': self.nodes[l['a']]['name'],
-                  'b': self.nodes[l['b']]['name'], 'p': copy.deepcopy(l['p'])}
+        links = [dict({'kind': l['kind'], 'a': self.nodes[l['a']]['name'],
+                       'b': self.nodes[l['b']]['name'],
+                       'p': copy.deepcopy(l['p'])},
+                      **({'route': copy.deepcopy(l['route'])}
+                         if l.get('route') else {}))
                  for _, l in sorted(self.links.items())]
         pics = [dict((k, pc[k]) for k in PIC_KEYS)
                 for _, pc in sorted(self.pics.items())]
@@ -6398,6 +7213,8 @@ class Editor(object):
                 p.update(l['p'])
                 self.links[lid] = {'id': lid, 'kind': l['kind'],
                                    'a': ids[l['a']], 'b': ids[l['b']], 'p': p}
+                if l.get('route') and l['kind'] == 'wired':
+                    set_cable_route(self.links[lid], *cable_route(l))
         self.pics, self._pic_tk = {}, {}
         for pc in doc.get('pictures') or []:
             pid = self.next_id
@@ -6515,12 +7332,31 @@ class Editor(object):
             self.open_path(path)
 
     def open_path(self, path):
+        notes, bar = [], None
         try:
-            doc, fmt = read_doc(path)
+            with open(path) as fh:
+                old = needs_migration(json.load(fh))
+        except Exception:
+            old = False
+        if old:                          # older file: show the fix-up
+            bar = FixupProgress(self.root)
+        try:
+            doc, fmt = read_doc(path, bar.step if bar else None, notes)
+        except CorruptFile as e:
+            if bar:
+                bar.close()
+            self.mb.showerror('Open', '%s is corrupted and cannot be fixed '
+                              'automatically:\n\n%s' % (path, e),
+                              parent=self.root)
+            return
         except Exception as e:
+            if bar:
+                bar.close()
             self.mb.showerror('Open', 'Could not read %s\n\n%s' % (path, e),
                               parent=self.root)
             return
+        if bar:
+            bar.close()
         self.cam_saver.flush()                  # old file keeps its camera
         self.from_doc(doc)
         self.path, self.fmt = path, fmt
@@ -6528,7 +7364,10 @@ class Editor(object):
         self.msg = 'Opened %s (%s).' % (os.path.basename(path), fmt)
         self.user_view = False
         self.changed()
-        self.dirty = False
+        self.dirty = bool(notes)            # fixed up: save to keep it
+        if notes:
+            self.msg = ('Updated from an older version (%s). Save to keep '
+                        'the update.' % '; '.join(notes))
         self.update_title()
         self.root.update_idletasks()
         cam = self._view_last or self.view_saved
@@ -6926,7 +7765,10 @@ class StartPage(object):
                  font=('TkDefaultFont', 14, 'bold')).pack(anchor='w',
                                                          pady=(6, 0))
         tk.Label(left, text='topology editor', bg=C['bar'], fg=C['muted']
-                 ).pack(anchor='w', pady=(0, 18))
+                 ).pack(anchor='w')
+        tk.Label(left, text='version %s' % APP_VERSION, bg=C['bar'],
+                 fg=C['muted'], font=('TkDefaultFont', 7)).pack(
+            anchor='w', pady=(0, 18))
         def template(key):
             top.destroy()
             ed.dirty = False                     # nothing to lose yet
@@ -7064,7 +7906,7 @@ class StartPage(object):
             self.ed.open_recent(f) and self.top.destroy()))
         m.add_command(label='Remove from the list', command=lambda: (
             self.ed.forget_recent(f), self.draw()))
-        m.tk_popup(e.x_root, e.y_root)
+        popup_menu(m, e.x_root, e.y_root)
 
     def open_other(self):
         before = self.ed.path
@@ -7422,7 +8264,7 @@ class Inspector(object):
         m.add_command(label='Manage presets...', command=ed.manage_presets)
         x = self.b_apply.winfo_rootx()
         y = self.b_apply.winfo_rooty() - 10
-        m.tk_popup(x, y)
+        popup_menu(m, x, y)
 
     def dyn_row(self, fn):
         """A read-only text block refreshed with every change."""
@@ -7604,7 +8446,9 @@ class Inspector(object):
         kind, oid = self.target
         if kind == 'node':
             n = self.ed.nodes[oid]
-            draw_icon(cv, n['kind'], *icon_center(n['kind'], 42, 38))
+            icon = getattr(self.ed, '_svc_icons', {}).get(n['name']) or \
+                node_icon(n)
+            draw_icon(cv, icon, *icon_center(n['kind'], 42, 38))
             self.title.config(text=n['name'])
             self.sub.config(text=KIND_LABEL[n['kind']])
         elif kind == 'link':
@@ -8162,13 +9006,18 @@ VLAN_FIELDS = [
     UF('dhcp', 'DHCP server (name)', 'str', '', hint='blank = static'),
     UF('ssids', 'SSIDs', 'list', []),
     UF('isolated', 'Isolate clients', 'bool', False),
+    UF('dmz', 'DMZ (public servers)', 'bool', False,
+       hint='servers here may not open connections to the other VLANs; the '
+            'Internet reaches them only through NAT port forwards'),
 ]
 DHCP_FIELDS = [
     UF('name', 'Name', 'str', 'dhcp1'),
     UF('software', 'Software', 'choice', 'dnsmasq', DHCP_SERVERS),
     UF('node', 'Runs on (host)', 'str', ''),
     UF('vlan', 'VLAN (name)', 'str', '', hint='blank = untagged network'),
-    UF('range', 'Range (first, last)', 'list', []),
+    UF('range', 'Range (first, last)', 'list', [],
+       hint='blank = from the VLAN subnet, or without VLAN from the '
+            'host\'s own network (from .100 up)'),
     UF('lease_s', 'Lease (s)', 'int', 3600),
     UF('gateway', 'Gateway', 'str', ''),
     UF('dns', 'DNS servers', 'list', []),
@@ -8223,6 +9072,10 @@ CRED_FIELDS = [
     UF('auto', 'Auto-connect to what is in range', 'bool', True,
        hint='when not connected: the strongest SSID in range whose '
             'security the credentials fit, or an open one'),
+    UF('manual', 'Connect only when told', 'bool', False,
+       hint='on: the station never joins, roams or reconnects by itself; '
+            'it joins when you use Connect / Associate with in the 3D '
+            'viewer or force_connect() in the simulator API'),
 ]
 CMD_FIELDS = [
     UF('when', 'When', 'choice', 'start', ('start', 'after_build')),
@@ -8243,6 +9096,8 @@ ROUTINE_FIELDS = [
     UF('after_s', 'After (s)', 'float', 0.0, hint='play = after'),
     UF('start_at', 'Start at (HH:MM)', 'str', '', hint='play = clock'),
     UF('repeat_days', 'Every simulated day', 'bool', False),
+    UF('smooth', 'Smooth turns', 'bool', True,
+       hint='curves instead of sharp corners'),
     UF('generated', 'Made by', 'choice', 'manual', ('manual', 'random')),
     UF('waypoints', 'Waypoints', 'table', [], sub=WAYPOINT_FIELDS),
 ]
@@ -8252,6 +9107,15 @@ DAYNIGHT_FIELDS = [
     UF('speed', 'Sim seconds per real second', 'float', 60.0),
     UF('day_from', 'Day from', 'str', '07:00'),
     UF('night_from', 'Night from', 'str', '20:00'),
+]
+# top-level "connectivity": the startup validator (custom_gui.parse_options)
+CONNECTIVITY_FIELDS = [
+    UF('enabled', 'Check the network at startup', 'bool', True),
+    UF('timeout', 'Time budget for the checks (s, max 120)', 'float', 20.0,
+       hint='after the wait for Wi-Fi and DHCP; more devices need more'),
+    UF('command_timeout', 'Per command (s)', 'float', 2.0),
+    UF('max_pairs', 'Ping pairs at most', 'int', 64,
+       hint='n endpoints make n x (n-1) pairs; e.g. 15 -> 210'),
 ]
 ACCOUNT_FIELDS = [
     UF('identity', 'Identity', 'str', 'user@example.test',
@@ -8271,7 +9135,45 @@ RULE_FIELDS = [
     UF('allow', 'Allow', 'bool', True),
 ]
 
-SECTION_FIELDS = {'vlans': VLAN_FIELDS, 'dhcp': DHCP_FIELDS,
+NAT_FORWARD_FIELDS = [
+    UF('proto', 'Protocol', 'choice', 'tcp', ('tcp', 'udp')),
+    UF('port', 'Public port(s)', 'str', '80', hint='80, or 8000-8010'),
+    UF('to', 'Inside server (node or IP)', 'str', '',
+       hint='usually a server in a DMZ VLAN'),
+    UF('to_port', 'Inside port', 'str', '', hint='blank = the same port'),
+    UF('comment', 'Comment', 'str', ''),
+]
+NAT_FIELDS = [
+    UF('name', 'Name', 'str', 'nat1'),
+    UF('router', 'Router (host)', 'str', '',
+       hint='the host with the link to the Internet (cloud)'),
+    UF('mode', 'Mode', 'choice', 'pat', ('pat', 'static', 'dynamic'),
+       hint='pat: everyone shares one public address (overload); static: '
+            '1 inside = 1 public; dynamic: inside takes a free address '
+            'from the pool'),
+    UF('inside', 'Inside networks', 'list', [],
+       hint='CIDRs, vlan:<name> or node names; blank = every VLAN the '
+            'router routes'),
+    UF('outside', 'Outside interface', 'str', '',
+       hint='blank = the router link to the Internet (cloud) host'),
+    UF('public_ip', 'Public address (pat)', 'str', '',
+       hint='blank = the outside interface address'),
+    UF('pool', 'Public pool (dynamic)', 'list', [],
+       hint='addresses or ranges: 198.51.100.10-198.51.100.20'),
+    UF('static', 'Static map (inside = public)', 'map', {}),
+    UF('forwards', 'Port forwards (PAT / DMZ)', 'table', [],
+       sub=NAT_FORWARD_FIELDS),
+]
+# the icon a host gets for each item of a Network settings list
+SECTION_ICONS = {
+    'vlans': lambda r: 'svc_dmz' if r.get('dmz') else 'svc_router',
+    'dhcp': lambda r: 'svc_dhcp',
+    'firewalls': lambda r: 'svc_firewall',
+    'auth': lambda r: 'svc_radius' if r.get('kind') == 'freeradius'
+    else 'ap',
+    'nat': lambda r: 'svc_nat',
+}
+SECTION_FIELDS = {'vlans': VLAN_FIELDS, 'dhcp': DHCP_FIELDS, 'nat': NAT_FIELDS,
                   'firewalls': FIREWALL_FIELDS, 'auth': AUTH_FIELDS,
                   'routines': ROUTINE_FIELDS}
 
@@ -8510,7 +9412,11 @@ def _check(v, typ, where, out):
 NODE_X_TYPES = {'ssids': typing.List[Ssid],
                 'credentials': StationCredentials,
                 'commands': DeviceCommands,
-                'firewall': Firewall}
+                'firewall': Firewall,
+                'role': typing.Literal['cloud'],
+                'uplink': bool,             # real Internet via the computer
+                'uplink_dns': typing.List[str],   # its resolver's upstreams
+                'ports': typing.List[DevicePort]}
 
 
 def _all_nodes(nd):
@@ -8810,13 +9716,22 @@ def routine_of(ed, name):
     return None
 
 
-def routine_path(r, start=None):
-    """Points the station walks through (start -> waypoints), sampled."""
-    pts = [(w['x'], w['y'], w.get('z', 0.0)) for w in r.get('waypoints') or []]
+def routine_path(r, start=None, walls=()):
+    """Points the station walks through (start -> waypoints), sampled;
+    with rounded turns unless the routine turns smoothing off (the same
+    curves as the simulation, custom_gui.smooth_corners)."""
+    wps = r.get('waypoints') or []
+    pts = [(w['x'], w['y'], w.get('z', 0.0)) for w in wps]
+    off = 0
     if start is not None:
         pts.insert(0, tuple(start))
+        off = 1
     if len(pts) < 2:
         return pts
+    if r.get('smooth', True) is not False:
+        keep = set(i + off for i, w in enumerate(wps)
+                   if w.get('pause_s') or w.get('at'))
+        pts, _ = smooth_corners(pts, keep, walls)
     step = max(0.25, path_length(pts) / 200)
     return sample(pts, step, 1.0)
 
@@ -8829,7 +9744,7 @@ def draw_routine(ed, nid):
     r = routine_of(ed, n['name'])
     if not r:
         return
-    pts = routine_path(r, n['xyz'])
+    pts = routine_path(r, n['xyz'], walls_of(ed))
     if len(pts) < 2:
         return
     cv = ed.canvas
@@ -8915,8 +9830,31 @@ def _dhcp_record_problems(r):
             ipaddress.ip_address(ip)
         except ValueError:
             out.append('Range: %s is not an IP address.' % ip)
-    if not rng and not r.get('vlan'):
-        out.append('Range: needed when no VLAN (with a subnet) is set.')
+    return out
+
+
+def _nat_record_problems(r):
+    out = []
+    if not r.get('router'):
+        out.append('Router: the host with the link to the Internet.')
+    mode = r.get('mode') or 'pat'
+    if mode == 'dynamic' and not r.get('pool'):
+        out.append('Public pool: needed in dynamic mode.')
+    if mode == 'static' and not r.get('static'):
+        out.append('Static map: needed in static mode (inside = public).')
+    for ip in [r.get('public_ip')] + list((r.get('static') or {}).values()):
+        if ip:
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                out.append('%s is not an IP address.' % ip)
+    for f in r.get('forwards') or []:
+        if not f.get('to'):
+            out.append('Port forward %s/%s: set the inside server.'
+                       % (f.get('proto', 'tcp'), f.get('port', '')))
+        for p in (f.get('port'), f.get('to_port')):
+            if p and not re.fullmatch(r'\d{1,5}(-\d{1,5})?', str(p)):
+                out.append('Port %s: a number or a range (8000-8010).' % p)
     return out
 
 
@@ -8944,6 +9882,7 @@ def record_problems(fields, rec):
     for fl, fn in ((SSID_FIELDS, _ssid_record_problems),
                    (VLAN_FIELDS, _vlan_record_problems),
                    (DHCP_FIELDS, _dhcp_record_problems),
+                   (NAT_FIELDS, _nat_record_problems),
                    (CRED_FIELDS, _cred_record_problems),
                    (ACCOUNT_FIELDS, _account_record_problems)):
         if fields is fl:
@@ -9062,15 +10001,30 @@ class Table(object):
     """List of records in a Treeview with Add / Edit / Delete / Up / Down."""
 
     def __init__(self, parent, fields, rows, on_change=None, columns=None,
-                 new=None, extra_buttons=()):
+                 new=None, extra_buttons=(), icon_for=None):
         tk, ttk, _, _ = _tk()
         self.fields, self.rows = fields, rows
         self.on_change, self.new = on_change, new
+        self.icon_for = icon_for          # row -> icon kind (draw_icon)
         self.frame = ttk.Frame(parent)
         cols = columns or [f['key'] for f in fields[:4]]
         self.cols = cols
+        self.icons = None
+        if icon_for:                      # the icon each item gives a host
+            self.icons = tk.Canvas(self.frame, width=42, bg=C['bg'],
+                                   highlightthickness=0)
+            self.icons.pack(side='left', fill='y')
+            ttk.Style().configure('Icons.Treeview', rowheight=26)
         self.tv = ttk.Treeview(self.frame, columns=cols, show='headings',
-                               height=8, selectmode='browse')
+                               height=8, selectmode='browse',
+                               style='Icons.Treeview' if icon_for
+                               else 'Treeview')
+        if icon_for:
+            def scrolled(*a):
+                self.frame.after_idle(self.draw_icons)
+            self.tv.configure(yscrollcommand=scrolled)
+            self.tv.bind('<Configure>', lambda e: self.frame.after_idle(
+                self.draw_icons))
         fm = dict((f['key'], f) for f in fields)
         for c in cols:
             self.tv.heading(c, text=fm[c]['label'])
@@ -9093,6 +10047,27 @@ class Table(object):
             self.tv.insert('', 'end', iid=str(i), values=[
                 str(to_text(fm[c], r.get(c))).replace('\n', '; ')
                 for c in self.cols])
+        if self.icons is not None:
+            self.frame.after_idle(self.draw_icons)
+
+    def draw_icons(self):
+        """Next to each row, the icon its host gets on the map."""
+        cv = self.icons
+        if cv is None or not cv.winfo_exists():
+            return
+        cv.delete('all')
+        dy = self.tv.winfo_y() - cv.winfo_y()
+        for i, r in enumerate(self.rows):
+            box = self.tv.bbox(str(i))
+            if not box:
+                continue                   # scrolled out of view
+            try:
+                kind = self.icon_for(r)
+            except Exception:
+                kind = None
+            if kind:
+                draw_icon(cv, kind, 21, dy + box[1] + box[3] / 2 + 1,
+                          ow=C['outline'], s=0.75)
 
     def index(self):
         s = self.tv.selection()
@@ -9170,6 +10145,7 @@ class NetworkSettings(object):
         self.ed = ed
         top = self.top = tk.Toplevel(ed.root)
         top.title('Network settings')
+        top.transient(ed.root)            # never behind the editor
         nb = self.nb = ttk.Notebook(top)
         nb.pack(fill='both', expand=True, padx=8, pady=8)
         self.pages = {}
@@ -9179,7 +10155,8 @@ class NetworkSettings(object):
             nb.add(fr, text=title)
             rows = section(ed, key)
             t = Table(fr, fields, rows, columns=columns,
-                      on_change=lambda r, k=key: self.changed(k, r), **kw)
+                      on_change=lambda r, k=key: self.changed(k, r),
+                      icon_for=SECTION_ICONS.get(key), **kw)
             t.frame.pack(fill='both', expand=True)
             self.pages[key] = (fr, t)
             return t
@@ -9194,13 +10171,22 @@ class NetworkSettings(object):
              ['node', 'default', 'rules', 'banned'])
         page('Auth services', 'auth', AUTH_FIELDS,
              ['name', 'kind', 'node', 'database'])
+        page('NAT / PAT', 'nat', NAT_FIELDS,
+             ['name', 'router', 'mode', 'inside', 'forwards'])
         self.routines = page(
             'Routines', 'routines', ROUTINE_FIELDS,
             ['name', 'station', 'play', 'waypoints'],
             extra_buttons=(('Random walk...', self.gen_random),
                            ('Pick on map...', self.pick_on_map),
                            ('Plan around walls', self.replan)))
+        ttk.Label(self.pages['routines'][0], foreground='gray', text=(
+            'No numbers needed: with no routine selected, Pick on map... '
+            'asks for the station, then click rooms on the map (walls are '
+            'avoided); Esc or right-click ends. Play = loop repeats it. '
+            'Random walk... makes a path inside the building.')
+            , wraplength=560, justify='left').pack(anchor='w', pady=(6, 0))
         self._daynight(nb)
+        self._validation(nb)
         self._accounts(nb)
         bar = ttk.Frame(top, padding=(8, 0, 8, 8))
         bar.pack(fill='x')
@@ -9255,6 +10241,43 @@ class NetworkSettings(object):
                 self.ed.changed()
         ttk.Button(fr, text='Edit...', command=edit).pack(anchor='w', pady=6)
 
+    def _validation(self, nb):
+        """Startup validation options (top-level "connectivity")."""
+        tk, ttk, _, _ = _tk()
+        fr = ttk.Frame(nb, padding=8)
+        nb.add(fr, text='Validation')
+        cur = (self.ed.meta.get('top') or {}).get('connectivity') or {}
+        self.cv_label = ttk.Label(fr, text=self._cv_text(cur),
+                                  justify='left')
+        self.cv_label.pack(anchor='w')
+
+        def edit():
+            old = (self.ed.meta.get('top') or {}).get('connectivity') or {}
+            rec = dict(new_record(CONNECTIVITY_FIELDS), **old)
+            dlg = RecordForm(self.top, 'Startup validation',
+                             CONNECTIVITY_FIELDS, rec)
+            if dlg.result is None:
+                return
+            new = dict(old, **dlg.result)
+            try:                            # the same check the simulator runs
+                parse_options({'connectivity': new})
+            except ValueError as e:
+                self.mb.showerror('Startup validation', str(e))
+                return
+            set_section(self.ed, 'connectivity', new)
+            self.cv_label.config(text=self._cv_text(new))
+            self.ed.changed()
+        ttk.Button(fr, text='Edit...', command=edit).pack(anchor='w', pady=6)
+
+    @staticmethod
+    def _cv_text(cv):
+        if cv.get('enabled') is False:
+            return 'Startup validation: off'
+        return ('Startup validation: on. Budget %g s, %g s per command, '
+                'at most %d ping pairs.' % (
+                    cv.get('timeout', 20), cv.get('command_timeout', 2),
+                    cv.get('max_pairs', 64)))
+
     @staticmethod
     def _dn_text(dn):
         if not dn.get('enabled'):
@@ -9273,8 +10296,12 @@ class NetworkSettings(object):
                            'DATA_DIR', '.')
         fr = ttk.Frame(nb, padding=8)
         nb.add(fr, text='Accounts')
+        # the database the network's auth service uses (Auth services tab),
+        # not always the default auth/auth.json
+        rel = next((a.get('database') for a in section(self.ed, 'auth')
+                    if a.get('database')), 'auth/auth.json')
         try:
-            self.db = db = open_auth_db(data_dir)
+            self.db = db = open_auth_db(data_dir, rel)
         except OSError as e:             # e.g. left root-owned by a run
             self.db = None
             ttk.Label(fr, text='The accounts file cannot be read:\n%s\n\n'
@@ -9358,8 +10385,40 @@ class NetworkSettings(object):
         self.routines.rows[i] = dict(r, waypoints=wps[1:])
         self.routines.changed()
 
+    def _new_routine(self):
+        """Pick on map with no routine selected: make one for a station
+        (no numbers to type: the points come from clicks on the map)."""
+        names = [n['name'] for n in self.ed.nodes.values()
+                 if n['kind'] in ('sta', 'car')]
+        if not names:
+            self.mb.showinfo('Routines', 'Add a station first.',
+                             parent=self.top)
+            return None, None
+        have = set(r.get('station') for r in self.routines.rows)
+        free = [x for x in names if x not in have] or names
+        name = self.sd.askstring(
+            'Pick on map', 'Station that walks (%s):' % ', '.join(names),
+            initialvalue=free[0], parent=self.top)
+        if not name:
+            return None, None
+        name = name.strip()
+        if name not in names:
+            self.mb.showerror('Routines', 'No station named %r.' % name,
+                              parent=self.top)
+            return None, None
+        r = dict(new_record(ROUTINE_FIELDS), name='walk_%s' % name,
+                 station=name, speed_mps=1.0, play='loop', waypoints=[])
+        self.routines.rows.append(r)
+        self.routines.changed()
+        i = len(self.routines.rows) - 1
+        self.routines.tv.selection_set(str(i))
+        return i, r
+
     def pick_on_map(self):
-        i, r = self._routine()
+        if self.routines.index() is None:
+            i, r = self._new_routine()
+        else:
+            i, r = self._routine()
         n = r and self._station(r)
         if not n:
             return
@@ -9389,6 +10448,52 @@ class NetworkSettings(object):
         self.top.lower()
 
 
+class FixupProgress(object):
+    """Loading bar shown while an older project file is fixed up."""
+
+    def __init__(self, parent):
+        tk, ttk, _, _ = _tk()
+        top = self.top = tk.Toplevel(parent)
+        top.title('Opening an older project')
+        top.transient(parent)
+        top.resizable(False, False)
+        fr = ttk.Frame(top, padding=16)
+        fr.pack(fill='both', expand=True)
+        ttk.Label(fr, text='Fixing up old markups and data in the project '
+                  'file...', font=FONT_BOLD).pack(anchor='w')
+        self.bar = ttk.Progressbar(fr, length=360, mode='determinate',
+                                   maximum=100)
+        self.bar.pack(fill='x', pady=8)
+        self.text = ttk.Label(fr, text='', foreground='gray')
+        self.text.pack(anchor='w')
+        top.update()
+
+    def step(self, fraction, text):
+        try:
+            self.bar['value'] = 100 * fraction
+            self.text.config(text=text)
+            self.top.update()
+            time.sleep(0.12)                 # readable, not a flash
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.top.destroy()
+        except Exception:
+            pass
+
+
+def raise_window(top):
+    """Show a dialog in front, focused (also when it was minimized)."""
+    try:
+        top.deiconify()
+        top.lift()
+        top.focus_force()
+    except Exception:                     # closed meanwhile
+        pass
+
+
 class DeviceSettings(object):
     """Device settings: SSIDs (AP), credentials (station / car), preplanned
     commands (every configurable device)."""
@@ -9399,6 +10504,9 @@ class DeviceSettings(object):
         self.n = n
         top = self.top = tk.Toplevel(ed.root)
         top.title('%s settings' % n['name'])
+        # above the editor: without this the window manager may open it
+        # behind a maximized editor, and the click seems to do nothing
+        top.transient(ed.root)
         nb = ttk.Notebook(top)
         nb.pack(fill='both', expand=True, padx=8, pady=8)
         if n['kind'] == 'ap':
@@ -9421,7 +10529,21 @@ class DeviceSettings(object):
                 anchor='w', pady=6)
             ttk.Button(fr, text='Routine...', command=lambda: (
                 NetworkSettings(ed, 'routines'))).pack(anchor='w')
-        if n['kind'] != 'ctrl':
+        if n['kind'] != 'ctrl':           # Ethernet ports (cables only)
+            fr = ttk.Frame(nb, padding=8)
+            nb.add(fr, text='Ports')
+            self.ports = ports_of(ed, nid)
+            Table(fr, PORT_FIELDS, self.ports,
+                  columns=['label', 'speed', 'enabled'],
+                  on_change=self.set_ports,
+                  new=lambda: {'label': '', 'speed': '1000',
+                               'enabled': True}).frame.pack(
+                fill='both', expand=True)
+            self.ports_note = ttk.Label(
+                fr, foreground='gray', text='Ports eth%d and up, in this '
+                'order. Wi-Fi uses the radio, never a port. A cable runs at '
+                'the slower of its two ports.' % port_base(n))
+            self.ports_note.pack(anchor='w')
             fr = ttk.Frame(nb, padding=8)
             nb.add(fr, text='Commands')
             cmds = node_x(n).get('commands')
@@ -9435,6 +10557,7 @@ class DeviceSettings(object):
                       foreground='gray').pack(anchor='w')
         ttk.Button(top, text='Close', command=top.destroy).pack(
             side='right', padx=8, pady=(0, 8))
+        raise_window(top)
 
     def _edit(self):
         self.ed.push_undo()
@@ -9445,6 +10568,22 @@ class DeviceSettings(object):
         if rows:                            # keep the Inspector's SSID in step
             self.n['p']['ssid'] = rows[0].get('ssid', self.n['p'].get('ssid'))
         self.ed.changed()
+
+    def set_ports(self, rows):
+        """Ports changed. A port with a cable cannot disappear: unplug the
+        cable first, as on real hardware."""
+        n = self.n
+        top = max(used_ports(self.ed, n['id']) or [-1]) - port_base(n) + 1
+        if len(rows) < top:
+            self.mb.showwarning('Ports', 'Port eth%d still has a cable: '
+                                'remove or move the cable first.'
+                                % (port_base(n) + top - 1), parent=self.top)
+            rows.extend({'label': '', 'speed': '1000', 'enabled': True}
+                        for _ in range(top - len(rows)))
+        self._edit()
+        set_node_x(n, 'ports', copy.deepcopy(rows))
+        self.ed.changed()
+        self.ed.redraw()
 
     def set_cmds(self, rows):
         self._edit()
@@ -9469,6 +10608,312 @@ class DeviceSettings(object):
             set_node_x(self.n, 'credentials', dlg.result)
             self.cred_label.config(text=self._cred_text())
             self.ed.changed()
+
+
+# ------------------------------------------------- ports of a cable ----
+# Only cables use ports: Wi-Fi, ad-hoc and mesh links never do. A device
+# has DEFAULT_PORTS identical Ethernet ports unless its settings list
+# more (x.ports: speed, enabled, label), like a real switch or NIC.
+DEFAULT_PORTS = 5
+PORT_SPEEDS = (10, 100, 1000, 2500, 10000)      # Mb/s, real Ethernet rates
+PORT_FIELDS = [
+    {'key': 'label', 'label': 'Label', 'type': 'str', 'default': '',
+     'opts': None, 'sub': None,
+     'hint': 'what it is for (uplink, wan...); blank = eth<n>'},
+    {'key': 'speed', 'label': 'Speed (Mb/s)', 'type': 'choice',
+     'default': '1000', 'opts': tuple(str(v) for v in PORT_SPEEDS),
+     'sub': None, 'hint': 'a cable runs at the slower of its two ports'},
+    {'key': 'enabled', 'label': 'Enabled', 'type': 'bool', 'default': True,
+     'opts': None, 'sub': None,
+     'hint': 'off = shut down: the cable stays, the link is down'},
+]
+
+
+def port_base(n):
+    """First Ethernet port number of a device, as Mininet / Mininet-WiFi
+    number them: hosts from 0, switches from 1, and the radios of APs and
+    stations come first (ap1-wlan1 is port 1, so its cables start at 2)."""
+    kind = n['kind']
+    wl = int(n['p'].get('wlans') or 1) if kind in ('ap', 'sta', 'car') \
+        else 0
+    return {'switch': 1, 'ap': 1 + wl, 'sta': wl, 'car': wl}.get(kind, 0)
+
+
+def device_ports(n):
+    """The device's ports: [{'label', 'speed', 'enabled'}], DEFAULT_PORTS
+    identical ones unless its settings say otherwise."""
+    ports = (n['p'].get('_x') or {}).get('ports')
+    if ports:
+        return ports
+    return [{'label': '', 'speed': '1000', 'enabled': True}
+            for _ in range(DEFAULT_PORTS)]
+
+
+def ports_of(ed, nid):
+    """The device's ports, extended with default ones up to the highest
+    port a cable uses: files from before ports (0.7.2) can have more
+    cables on a switch than the 5 default ports."""
+    n = ed.nodes[nid]
+    ports = [dict(p) for p in device_ports(n)]
+    users = port_users(ed, nid)
+    top = max(users) - port_base(n) + 1 if users else 0
+    while len(ports) < top:
+        ports.append({'label': '', 'speed': '1000', 'enabled': True})
+    return ports
+
+
+def link_ports(l):
+    """(port on a, name on a, port on b, name on b); None = automatic."""
+    ex = l['p'].get('extra') or {}
+    return (ex.get('port1'), ex.get('intfName1'), ex.get('port2'),
+            ex.get('intfName2'))
+
+
+# ------------------------------------------------ cable shapes ----
+# A cable (wired link) may have bend points: it then runs in steps from one
+# device through each bend to the other, or, when "curve" is on, along a
+# smooth curve through them. Saved as the link's "route" (editor only: the
+# simulation ignores it).
+def set_cable_route(l, bends, curve):
+    if bends or curve:
+        l['route'] = {'bends': [[round(float(c), 3) for c in b]
+                                for b in bends], 'curve': bool(curve)}
+    else:
+        l.pop('route', None)
+
+
+def set_link_ports(l, p1, n1, p2, n2):
+    ex = l['p'].setdefault('extra', {})
+    for k, v in (('port1', p1), ('intfName1', n1), ('port2', p2),
+                 ('intfName2', n2)):
+        if v is None or v == '':
+            ex.pop(k, None)
+        else:
+            ex[k] = v
+
+
+def port_users(ed, nid, skip=None):
+    """{port number: (link id, the device at the other end)}."""
+    out = {}
+    for l in ed.links.values():
+        if l['kind'] != 'wired' or l['id'] == skip:
+            continue
+        p1, _, p2, _ = link_ports(l)
+        if l['a'] == nid and p1 is not None:
+            out[int(p1)] = (l['id'], ed.nodes[l['b']]['name'])
+        if l['b'] == nid and p2 is not None:
+            out[int(p2)] = (l['id'], ed.nodes[l['a']]['name'])
+    return out
+
+
+def used_ports(ed, nid, skip=None):
+    return set(port_users(ed, nid, skip))
+
+
+def free_port(ed, nid, skip=None):
+    """The first free enabled port, else the first free one, else None."""
+    n = ed.nodes[nid]
+    used = used_ports(ed, nid, skip)
+    b = port_base(n)
+    ports = ports_of(ed, nid)
+    for want_enabled in (True, False):
+        for i, pc in enumerate(ports):
+            if b + i not in used and (bool(pc.get('enabled', True)) or
+                                      not want_enabled):
+                return b + i
+    return None
+
+
+def port_label(node_name, port, name):
+    """How a cable end is shown: its name ("wan") or eth<port>."""
+    if name:
+        n = str(name)
+        return n[len(node_name) + 1:] if n.startswith(node_name + '-') else n
+    return 'auto' if port is None else 'eth%d' % int(port)
+
+
+def fix_ports(ed, nid):
+    """Give the automatic cable ends of a device the numbers Mininet would
+    (in cable order), so chosen and automatic ports never collide."""
+    for l in sorted(ed.links.values(), key=lambda l: l['id']):
+        if l['kind'] != 'wired':
+            continue
+        p1, n1, p2, n2 = link_ports(l)
+        if l['a'] == nid and p1 is None:
+            set_link_ports(l, free_port(ed, nid) or port_base(ed.nodes[nid]),
+                           n1, p2, n2)
+        elif l['b'] == nid and p2 is None:
+            set_link_ports(l, p1, n1, free_port(ed, nid) or
+                           port_base(ed.nodes[nid]), n2)
+
+
+def draw_port_glyph(cv, x, y, state):
+    """RJ45 socket: free (green), used (grey), shut down (red),
+    radio (no cable: an antenna)."""
+    if state == 'radio':
+        cv.create_line(x, y + 7, x, y - 4, fill=C['muted'], width=2)
+        for r in (4, 7):
+            cv.create_arc(x - r, y - 4 - r, x + r, y - 4 + r, start=45,
+                          extent=90, style='arc', outline=C['muted'])
+        return
+    col = {'free': '#16a34a', 'used': '#64748b', 'down': '#dc2626'}[state]
+    cv.create_rectangle(x - 9, y - 7, x + 9, y + 7, fill=col,
+                        outline=C['outline'])
+    cv.create_rectangle(x - 6, y - 4, x + 6, y + 3, fill='#111418',
+                        outline='')
+    cv.create_rectangle(x - 3, y + 3, x + 3, y + 5, fill='#111418',
+                        outline='')
+    for i in range(4):                           # contacts
+        cv.create_line(x - 4.5 + i * 3, y - 4, x - 4.5 + i * 3, y - 1,
+                       fill='#facc15')
+    if state == 'down':
+        cv.create_line(x - 9, y + 7, x + 9, y - 7, fill='#ffffff', width=2)
+
+
+def pick_port(ed, nid, title, skip=None, current=None):
+    """Ask which port of a device a cable plugs into. Lists every port
+    with its icon, speed and what is connected; used ports cannot be
+    chosen (one cable per port), radios are shown but take no cable.
+    Returns (port number, interface name or None) or None (cancelled)."""
+    tk, ttk, mb, _ = _tk()
+    n = ed.nodes[nid]
+    fix_ports(ed, nid)
+    users = port_users(ed, nid, skip)
+    b = port_base(n)
+    rows = []
+    if n['kind'] in ('ap', 'sta', 'car'):
+        for w in range(int(n['p'].get('wlans') or 1)):
+            nm = '%s-wlan%d' % (n['name'], w + (1 if n['kind'] == 'ap'
+                                                else 0))
+            rows.append(('radio', None, nm, 'Wi-Fi radio: no cable'))
+    ports = ports_of(ed, nid)
+    for i, pc in enumerate(ports):
+        num = b + i
+        lab = pc.get('label') or ''
+        speed = '%s Mb/s' % pc.get('speed', '1000')
+        if num in users:
+            st, note = 'used', '%s, to %s' % (speed, users[num][1])
+        elif not pc.get('enabled', True):
+            st, note = 'down', '%s, shut down' % speed
+        else:
+            st, note = 'free', speed
+        rows.append((st, num, 'eth%d%s' % (num, '  (%s)' % lab if lab
+                                           else ''), note))
+    top = tk.Toplevel(ed.root)
+    top.title(title)
+    top.transient(ed.root)
+    fr = ttk.Frame(top, padding=10)
+    fr.pack(fill='both', expand=True)
+    ttk.Label(fr, text=title, font=FONT_BOLD).pack(anchor='w')
+    ttk.Label(fr, text='Click a free port. Device settings > Ports adds '
+              'ports or changes their speed.', foreground='gray').pack(
+                  anchor='w', pady=(0, 6))
+    RH = 30
+    cv = tk.Canvas(fr, width=380, height=RH * len(rows) + 4, bg=C['bg'],
+                   highlightthickness=0)
+    cv.pack(fill='both', expand=True)
+    box = {'sel': None, 'res': None}
+    default = current if current is not None else free_port(ed, nid, skip)
+
+    def draw():
+        cv.delete('all')
+        for i, (st, num, name, note) in enumerate(rows):
+            y = 2 + i * RH + RH / 2
+            if num is not None and num == box['sel']:
+                cv.create_rectangle(0, y - RH / 2 + 1, 380, y + RH / 2 - 1,
+                                    fill=C['halo'], outline=C['ap'])
+            draw_port_glyph(cv, 18, y, st)
+            muted = st in ('used', 'radio')
+            cv.create_text(40, y, text=name, anchor='w',
+                           fill=C['muted'] if muted else C['text'],
+                           font=(FONT[0], 10, 'bold'))
+            cv.create_text(370, y, text=note, anchor='e',
+                           fill=C['muted'] if muted else C['text'],
+                           font=(FONT[0], 9))
+
+    def at(e):
+        i = int((e.y - 2) // RH)
+        return rows[i] if 0 <= i < len(rows) else None
+
+    def click(e):
+        r = at(e)
+        if r and r[0] in ('free', 'down'):
+            box['sel'] = r[1]
+            draw()
+
+    def ok(e=None):
+        if box['sel'] is None:
+            return
+        pc = ports[box['sel'] - b]
+        lab = (pc.get('label') or '').strip()
+        name = None
+        if lab and re.fullmatch(r'[A-Za-z0-9_.]+', lab):
+            name = ('%s-%s' % (n['name'], lab))[:15]   # e.g. r1-wan
+        box['res'] = (box['sel'], name)
+        top.destroy()
+    box['sel'] = default
+    draw()
+    cv.bind('<Button-1>', click)
+    cv.bind('<Double-Button-1>', lambda e: (click(e), ok()))
+    bar = ttk.Frame(fr)
+    bar.pack(fill='x', pady=(8, 0))
+    ttk.Button(bar, text='Use this port', command=ok).pack(side='right')
+    ttk.Button(bar, text='Cancel', command=top.destroy).pack(
+        side='right', padx=6)
+    if default is None:
+        ttk.Label(bar, text='No free port: add one in Device settings.',
+                  foreground='#dc2626').pack(side='left')
+    top.bind('<Return>', ok)
+    top.bind('<Escape>', lambda e: top.destroy())
+    top.grab_set()
+    top.wait_window()
+    return box['res']
+
+
+def ask_ports(ed, lid):
+    """Change the ports of an existing cable: one picker per end."""
+    l = ed.links[lid]
+    p1, n1, p2, n2 = link_ports(l)
+    a = pick_port(ed, l['a'], 'Port on %s' % ed.nodes[l['a']]['name'],
+                  skip=lid, current=p1)
+    if a is None:
+        return
+    b = pick_port(ed, l['b'], 'Port on %s' % ed.nodes[l['b']]['name'],
+                  skip=lid, current=p2)
+    if b is None:
+        return
+    ed.push_undo()
+    set_link_ports(l, a[0], a[1] or n1 if a[0] == p1 else a[1],
+                   b[0], b[1] or n2 if b[0] == p2 else b[1])
+    ed.msg = 'Cable %s %s - %s %s.' % (
+        ed.nodes[l['a']]['name'], port_label(ed.nodes[l['a']]['name'],
+                                             *link_ports(l)[:2]),
+        ed.nodes[l['b']]['name'], port_label(ed.nodes[l['b']]['name'],
+                                             *link_ports(l)[2:]))
+    ed.changed()
+    ed.redraw()
+
+
+def port_problems(nd):
+    """[(level, text, device)]: two cables on the same port of a device."""
+    out, seen = [], {}
+    for l in nd.get('links') or []:
+        if l.get('type') != 'wired':
+            continue
+        p = l.get('params') or {}
+        for node, port, name in ((l.get('node1'), p.get('port1'),
+                                  p.get('intfName1')),
+                                 (l.get('node2'), p.get('port2'),
+                                  p.get('intfName2'))):
+            for key in (('#', port) if port is not None else None,
+                        ('@', name) if name else None):
+                if key is None:
+                    continue
+                other = seen.setdefault((node, key), l)
+                if other is not l:
+                    out.append(('bad', '%s: two cables on port %s.' % (
+                        node, name or 'eth%s' % port), node))
+    return out
 
 
 def ask_port_vlan(ed, lid):

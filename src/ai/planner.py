@@ -146,6 +146,28 @@ def features_at(p, aps, env):
             _sum_dbm(co), int(best['band'] == '5')], best
 
 
+def features_via(p, target, aps, env):
+    """features_at as if the station at p were associated with `target`
+    (an entry of aps), whether or not it is the strongest AP: the target
+    plays the "best" AP, the strongest other AP the second one, and the
+    co-channel term sums the other APs on the target's channel. Used to
+    score every candidate AP of a handoff."""
+    r_t = modeled_rssi(target, p, env)
+    others = sorted((modeled_rssi(a, p, env) for a in aps
+                     if a['name'] != target['name'] and a['channel'] !=
+                     target['channel']), reverse=True)
+    co_r = [modeled_rssi(a, p, env) for a in aps
+            if a['name'] != target['name'] and
+            a['channel'] == target['channel']]
+    second = max(others + co_r) if others or co_r else -120.0
+    co = [r for r in co_r if r >= AUDIBLE]
+    audible = int(r_t >= AUDIBLE) + sum(1 for r in others + co_r
+                                        if r >= AUDIBLE)
+    return [r_t, second, wall_loss(env['walls'], target['xyz'], p)[0],
+            math.dist(target['xyz'], p), audible, _sum_dbm(co),
+            int(target['band'] == '5')]
+
+
 def throughput(best_rssi, cochannel_dbm, noise):
     """Modeled TCP Mbit/s from the SINR (0 below the noise floor)."""
     if best_rssi < noise:
@@ -160,7 +182,11 @@ def throughput(best_rssi, cochannel_dbm, noise):
 
 def truth_at(p, aps, env, rng, shadow_db=3.0):
     """Modeled measurement with shadowing: (throughput, poor)."""
-    f, _ = features_at(p, aps, env)
+    return truth_of(features_at(p, aps, env)[0], env, rng, shadow_db)
+
+
+def truth_of(f, env, rng, shadow_db=3.0):
+    """(throughput, poor) of a feature vector, with shadowing."""
     best = f[0] + rng.gauss(0, shadow_db)
     co = f[5] + rng.gauss(0, shadow_db) if f[5] > -200 else f[5]
     mbps = throughput(best, co, env['noise'])
@@ -197,13 +223,26 @@ COLUMNS = ('x', 'y', 'z') + FEATURES + ('ap', 'throughput_mbps', 'poor',
                                         'source')
 
 
-def dataset_offline(nd, step=1.0, seed=0, shadow_db=3.0, points=None):
+def dataset_offline(nd, step=1.0, seed=0, shadow_db=3.0, points=None,
+                    per_ap=False):
+    """One row per point (the best AP), or with per_ap one row per point
+    and per AP heard there (features_via): the handoff model must also
+    know what a weaker AP would give."""
     aps, env = aps_of(nd), radio_env(nd)
     rng = random.Random(seed)
     pts = points if points is not None else free_points(
         grid(bounds_of(nd), step), env['walls'])
     rows = []
     for p in pts:
+        if per_ap:
+            for a in aps:
+                f = features_via(p, a, aps, env)
+                if f[0] < AUDIBLE - 10:
+                    continue
+                mbps, poor = truth_of(f, env, rng, shadow_db)
+                rows.append(dict(zip(COLUMNS, list(p) + f + [
+                    a['name'], round(mbps, 2), poor, 'model-ap'])))
+            continue
         f, best = features_at(p, aps, env)
         mbps, poor = truth_at(p, aps, env, rng, shadow_db)
         rows.append(dict(zip(COLUMNS, list(p) + f + [
@@ -217,13 +256,14 @@ def dataset_live(sim, nd, station, points, settle_s=2.0, count=3):
     topology model (so offline and live rows train the same model)."""
     aps, env = aps_of(nd), radio_env(nd)
     rows = []
-    sim.take_control(station)
+    sim.take_control(station=station)
     try:
         for p in points:
-            sim.set_position(station, p[0], p[1], p[2])
+            sim.set_position(station=station, x=p[0], y=p[1], z=p[2])
             time.sleep(settle_s)
             got = dict((m['kind'], m['values']) for m in sim.get_measures(
-                station, ('association', 'rssi', 'throughput'), count=count))
+                device=station, kinds=['association', 'rssi', 'throughput'],
+                count=count))
             assoc = (got.get('association') or {}).get('ap')
             mbps = float((got.get('throughput') or {}).get('tcp_mbps') or 0) \
                 if assoc else 0.0
@@ -235,7 +275,7 @@ def dataset_live(sim, nd, station, points, settle_s=2.0, count=3):
                 assoc or '', round(mbps, 2), int(mbps < TARGET_MBPS),
                 'live'])))
     finally:
-        sim.release_control(station)
+        sim.release_control(station=station)
     return rows
 
 
@@ -264,6 +304,23 @@ def train(rows, seed=0, n_trees=25, sklearn=None):
     X, y = xy(rows)
     m = RandomForest(n_trees=n_trees, max_depth=8, min_leaf=3, seed=seed,
                      features=FEATURES)
+    if sklearn is not False:
+        try:
+            return m.fit_sklearn(X, y)
+        except ImportError:
+            if sklearn:
+                raise
+    return m.fit(X, y)
+
+
+def train_throughput(rows, seed=0, n_trees=25, sklearn=None):
+    """Regression forest: FEATURES -> throughput_mbps (the quality of a
+    connection, not only good / bad)."""
+    X = [[float(r[k]) for k in FEATURES] for r in rows]
+    y = [float(r['throughput_mbps']) for r in rows]
+    m = RandomForest(n_trees=n_trees, max_depth=10, min_leaf=3, seed=seed,
+                     features=FEATURES, task='regression',
+                     target='throughput_mbps')
     if sklearn is not False:
         try:
             return m.fit_sklearn(X, y)
@@ -318,8 +375,8 @@ def write_heatmap(h, path):
 
 def push_heatmap(sim, h):
     """Show it live in the viewer (simapi.heatmap_load / heatmap_enable)."""
-    name = sim.heatmap_load(h, 'json', h.get('name'))
-    sim.heatmap_enable(True, name)
+    name = sim.heatmap_load(data=h, fmt='json', name=h.get('name'))
+    sim.heatmap_enable(enabled=True, name=name)
     return name
 
 
@@ -465,8 +522,8 @@ def decide_switch(ap, measures, plan, busy_pct=70.0, noise_dbm=-80.0):
 
 def apply_switch(sim, ap, action):
     if action[0] == 'band':
-        return sim.set_band(ap, action[1])
-    return sim.set_channel(ap, action[1])
+        return sim.set_band(ap=ap, band=action[1])
+    return sim.set_channel(ap=ap, channel=action[1])
 
 
 def auto_switch(sim, plan, rounds=1, interval_s=30.0):
@@ -475,7 +532,7 @@ def auto_switch(sim, plan, rounds=1, interval_s=30.0):
     for k in range(int(rounds)):
         for ap in sim.devices().get('aps') or []:
             got = dict((m['kind'], m['values']) for m in sim.get_measures(
-                ap, ('channel', 'airtime', 'noise', 'clients')))
+                device=ap, kinds=['channel', 'airtime', 'noise', 'clients']))
             act = decide_switch(ap, got, plan)
             if act:
                 log.append({'round': k, 'ap': ap, 'action': act[0],

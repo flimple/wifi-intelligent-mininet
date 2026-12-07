@@ -34,6 +34,7 @@ import queue
 import random
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -375,63 +376,152 @@ def _bounds_of(walls, pts):
             max(xs) + _MARGIN, max(ys) + _MARGIN)
 
 
+_GRIDS = {}          # walls + bounds -> blocked grid (planning is repeated)
+
+
+def _walls_key(walls):
+    return tuple((float(w['x']), float(w['y']), float(w['length']),
+                  float(w['thickness']), float(w.get('rotation') or 0),
+                  float(w.get('height') or 0), float(w.get('z') or 0))
+                 for w in walls)
+
+
+class _Grid(object):
+    """Nodes every `step` metres; blocked = inside a wall grown by
+    `clearance`. Built once per walls / bounds / height and cached, so a
+    plan is a cheap A* on a byte array (it used to test every wall for
+    every move: seconds per leg, minutes for a random walk)."""
+
+    def __init__(self, walls, bounds, clearance, step, z):
+        self.xmin, self.ymin, xmax, ymax = (float(v) for v in bounds)
+        self.step, self.z = step, z
+        self.nx = max(1, int(math.ceil((xmax - self.xmin) / step)))
+        self.ny = max(1, int(math.ceil((ymax - self.ymin) / step)))
+        self.blocked = bytearray((self.nx + 1) * (self.ny + 1))
+        for w in walls:
+            g = _grow(w, clearance)
+            r = math.hypot(float(g['length']), float(g['thickness'])) / 2
+            i0, j0 = self.near((float(w['x']) - r, float(w['y']) - r))
+            i1, j1 = self.near((float(w['x']) + r, float(w['y']) + r))
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    k = self.idx(i, j)
+                    if not self.blocked[k]:
+                        p = self.pt(i, j)
+                        if wall_crossed(g, p, p):
+                            self.blocked[k] = 1
+
+    def idx(self, i, j):
+        return i * (self.ny + 1) + j
+
+    def pt(self, i, j):
+        return (self.xmin + i * self.step, self.ymin + j * self.step, self.z)
+
+    def near(self, p):
+        i = min(self.nx, max(0, int(round((p[0] - self.xmin) / self.step))))
+        j = min(self.ny, max(0, int(round((p[1] - self.ymin) / self.step))))
+        return i, j
+
+    def free(self, n):
+        return (0 <= n[0] <= self.nx and 0 <= n[1] <= self.ny
+                and not self.blocked[self.idx(*n)])
+
+    def neighbours(self, cur):
+        i, j = cur
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                if not (di or dj):
+                    continue
+                nb = (i + di, j + dj)
+                if not self.free(nb):
+                    continue
+                # diagonal: no cutting the corner of a wall
+                if di and dj and not (self.free((i + di, j))
+                                      and self.free((i, j + dj))):
+                    continue
+                yield nb, (1.4142135623730951 if di and dj else 1.0)
+
+    def link(self, p, walls, rings=3):
+        """A free node the point reaches without crossing a real wall."""
+        ci, cj = self.near(p)
+        best = None
+        for i in range(ci - rings, ci + rings + 1):
+            for j in range(cj - rings, cj + rings + 1):
+                if self.free((i, j)) and _free(walls, p, self.pt(i, j)):
+                    q = self.pt(i, j)
+                    d = math.hypot(q[0] - p[0], q[1] - p[1])
+                    if best is None or d < best[0]:
+                        best = (d, (i, j))
+        return best and best[1]
+
+    def reachable(self, s):
+        seen, todo = {s}, [s]
+        while todo:
+            cur = todo.pop()
+            for nb, _ in self.neighbours(cur):
+                if nb not in seen:
+                    seen.add(nb)
+                    todo.append(nb)
+        return seen
+
+
+def _grid(walls, bounds, clearance, step, z):
+    key = (_walls_key(walls), tuple(round(float(v), 6) for v in bounds),
+           clearance, step, round(float(z), 3))
+    g = _GRIDS.get(key)
+    if g is None:
+        if len(_GRIDS) > 16:
+            _GRIDS.clear()
+        g = _GRIDS[key] = _Grid(walls, bounds, clearance, step, z)
+    return g
+
+
+def _pull(raw, walls, grown):
+    """String pulling: grid points keep the clearance, the ends only need
+    to miss the real walls."""
+    # keep only the turns of the grid path first (few points to pull)
+    pts = [raw[0]]
+    for k in range(1, len(raw) - 1):
+        a, b, c = pts[-1], raw[k], raw[k + 1]
+        if abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) \
+                > 1e-9:
+            pts.append(b)
+    pts.append(raw[-1])
+    out = [pts[0]]
+    i = 0
+    while i < len(pts) - 1:
+        j = len(pts) - 1
+        while j > i + 1:
+            check = walls if (i == 0 or j == len(pts) - 1) else grown
+            if _free(check, pts[i], pts[j]) and _free(walls, pts[i], pts[j]):
+                break
+            j -= 1
+        out.append(pts[j])
+        i = j
+    return out
+
+
 def plan_path(start, goal, walls, bounds=None, clearance=0.5, step=0.5):
     start = tuple(float(v) for v in start)
     goal = tuple(float(v) for v in goal)
     walls = list(walls or ())
     if _free(walls, start, goal):
         return [start, goal]
-    grown = [_grow(w, clearance) for w in walls]
-    xmin, ymin, xmax, ymax = bounds or _bounds_of(walls, (start, goal))
-    nx = max(1, int(math.ceil((xmax - xmin) / step)))
-    ny = max(1, int(math.ceil((ymax - ymin) / step)))
-    z = start[2]
-
-    def pt(i, j):
-        return (xmin + i * step, ymin + j * step, z)
-
-    def near(p):
-        i = min(nx, max(0, int(round((p[0] - xmin) / step))))
-        j = min(ny, max(0, int(round((p[1] - ymin) / step))))
-        return i, j
-
-    def ok_node(n):
-        p = pt(*n)
-        return _free(grown, p, p)
-
-    def link(p, rings=3):
-        """A free grid node the point reaches without crossing a real wall."""
-        ci, cj = near(p)
-        best = None
-        for i in range(ci - rings, ci + rings + 1):
-            for j in range(cj - rings, cj + rings + 1):
-                if 0 <= i <= nx and 0 <= j <= ny and ok_node((i, j)) \
-                        and _free(walls, p, pt(i, j)):
-                    d = math.hypot(pt(i, j)[0] - p[0], pt(i, j)[1] - p[1])
-                    if best is None or d < best[0]:
-                        best = (d, (i, j))
-        return best and best[1]
-
-    s, g = link(start), link(goal)
+    grid = _grid(walls, bounds or _bounds_of(walls, (start, goal)),
+                 clearance, step, start[2])
+    s, g = grid.link(start, walls), grid.link(goal, walls)
     if s is None or g is None:
         return []
     gx, gy = g
     came = {s: None}
     cost = {s: 0.0}
     heap = [(0.0, s)]
-    moves = [(di, dj) for di in (-1, 0, 1) for dj in (-1, 0, 1)
-             if di or dj]
     while heap:
         _, cur = heapq.heappop(heap)
         if cur == g:
             break
-        for di, dj in moves:
-            nb = (cur[0] + di, cur[1] + dj)
-            if not (0 <= nb[0] <= nx and 0 <= nb[1] <= ny):
-                continue
-            if not ok_node(nb) or not _free(grown, pt(*cur), pt(*nb)):
-                continue
-            c = cost[cur] + math.hypot(di, dj)
+        for nb, d in grid.neighbours(cur):
+            c = cost[cur] + d
             if c < cost.get(nb, float('inf')):
                 cost[nb] = c
                 came[nb] = cur
@@ -442,43 +532,52 @@ def plan_path(start, goal, walls, bounds=None, clearance=0.5, step=0.5):
     cells = []
     n = g
     while n is not None:
-        cells.append(pt(*n))
+        cells.append(grid.pt(*n))
         n = came[n]
     cells.reverse()
-    # string pulling: grid points keep the clearance, the ends only need to
-    # miss the real walls
-    raw = [start] + cells + [goal]
-    out = [start]
-    i = 0
-    while i < len(raw) - 1:
-        j = len(raw) - 1
-        while j > i + 1:
-            check = walls if (i == 0 or j == len(raw) - 1) else grown
-            if _free(check, raw[i], raw[j]) and _free(walls, raw[i], raw[j]):
-                break
-            j -= 1
-        out.append(raw[j])
-        i = j
-    return out
+    grown = [_grow(w, clearance) for w in walls]
+    return _pull([start] + cells + [goal], walls, grown)
+
+
+def _inside_walls(walls):
+    """Box of the wall ends (the building), or None without walls."""
+    xs, ys = [], []
+    for w in walls:
+        a = math.radians(float(w.get('rotation') or 0))
+        h = float(w['length']) / 2
+        for s in (-1, 1):
+            xs.append(float(w['x']) + s * h * math.cos(a))
+            ys.append(float(w['y']) + s * h * math.sin(a))
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
 
 def random_routine(start, walls, legs, bounds, seed=None, targets=()):
     rng = random.Random(seed)
     walls = list(walls or ())
-    xmin, ymin, xmax, ymax = bounds
     pos = tuple(float(v) for v in start)
     stops = [tuple(float(v) for v in t) + (pos[2],) * (3 - len(t))
              for t in targets]
+    grid = _grid(walls, bounds, 0.5, 0.5, pos[2])
+    # random goals: free nodes the station can walk to, inside the
+    # building when there are walls (never a goal behind closed walls)
+    s = grid.link(pos, walls)
+    cells = sorted(grid.reachable(s)) if s is not None else []
+    box = _inside_walls(walls)
+    if box:
+        inner = [c for c in cells
+                 if box[0] < grid.pt(*c)[0] < box[2]
+                 and box[1] < grid.pt(*c)[1] < box[3]]
+        cells = inner or cells
     path = [pos]
     for k in range(int(legs)):
         leg = []
         if k < len(stops):
             leg = plan_path(pos, stops[k], walls, bounds)
         tries = 0
-        while not leg and tries < 50:
+        while not leg and cells and tries < 10:
             tries += 1
-            goal = (rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), pos[2])
-            if not _free(walls, goal, goal):
+            goal = grid.pt(*rng.choice(cells))
+            if math.dist(goal[:2], pos[:2]) < 3.0:
                 continue
             leg = plan_path(pos, goal, walls, bounds)
         if not leg:
@@ -495,6 +594,113 @@ def random_routine(start, walls, legs, bounds, seed=None, targets=()):
 
 def path_length(points):
     return sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+
+
+# A cable (wired link) may have bend points ("route" in the topology file:
+# {"bends": [[x, y, z]...], "curve": bool}); editor and viewer draw it
+# through them, in straight steps or as a smooth curve.
+CABLE_CURVE_STEPS = 12
+
+
+def cable_route(l):
+    """(bends [(x, y, z)], curve) of a link."""
+    r = l.get('route') or {}
+    bends = []
+    for b in r.get('bends') or []:
+        try:
+            v = [float(c) for c in b]
+        except (TypeError, ValueError):
+            continue
+        bends.append(tuple((v + [0.0, 0.0, 0.0])[:3]))
+    return bends, bool(r.get('curve'))
+
+
+def cable_path(a, b, bends=(), curve=False, steps=CABLE_CURVE_STEPS):
+    """World points of a cable from a to b through its bends: straight
+    steps, or a Catmull-Rom curve that passes through every bend."""
+    pts = [tuple(a)] + [tuple(p) for p in bends] + [tuple(b)]
+    if not curve or len(pts) < 3:
+        return pts
+    out = [pts[0]]
+    for i in range(len(pts) - 1):
+        p0 = pts[i - 1] if i > 0 else pts[i]
+        p1, p2 = pts[i], pts[i + 1]
+        p3 = pts[i + 2] if i + 2 < len(pts) else pts[i + 1]
+        for s in range(1, steps + 1):
+            t = s / steps
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(0.5 * (
+                2 * p1[k] + (p2[k] - p0[k]) * t
+                + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2
+                + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t3)
+                for k in range(3)))
+    return out
+
+
+def polyline_middle(pts):
+    """The point halfway along a screen polyline [(x, y)]."""
+    total = sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
+    left = total / 2
+    for p, q in zip(pts, pts[1:]):
+        d = math.dist(p, q)
+        if d >= left and d > 0:
+            t = left / d
+            return (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+        left -= d
+    return pts[len(pts) // 2]
+
+
+
+CORNER_RADIUS_M = 2.5       # how far before a turn a routine starts to curve
+CORNER_STEPS = 8            # points per rounded corner
+
+
+def smooth_corners(points, keep=(), walls=(), radius=CORNER_RADIUS_M,
+                   steps=CORNER_STEPS):
+    """Round the turns of a path (routines walk curves, not sharp angles).
+
+    Each interior corner P between A and B becomes a quadratic Bezier from
+    the point `d` before P to the point `d` after it, P being the control
+    point (d = radius, at most half of each leg). A corner whose index is in
+    `keep` (a waypoint with a pause or a time) stays sharp: the station
+    stops there anyway. A curve that would cross a wall is tightened (d
+    halved, three times), then left sharp. Returns (points, where): where[i]
+    is the new index of old point i (the middle of its curve)."""
+    pts = [tuple(float(v) for v in p) for p in points]
+    if len(pts) < 3 or radius <= 0:
+        return pts, list(range(len(pts)))
+    out, where = [pts[0]], [0]
+    for i in range(1, len(pts) - 1):
+        a, p, b = pts[i - 1], pts[i], pts[i + 1]
+        la, lb = math.dist(a, p), math.dist(p, b)
+        curve = None
+        if i not in keep and la > 1e-6 and lb > 1e-6:
+            ua = tuple((a[k] - p[k]) / la for k in range(3))
+            ub = tuple((b[k] - p[k]) / lb for k in range(3))
+            straight_on = sum(ua[k] * ub[k] for k in range(3)) < -0.999
+            d = min(radius, la / 2, lb / 2)
+            while not straight_on and d > 0.05:
+                p0 = tuple(p[k] + ua[k] * d for k in range(3))
+                p2 = tuple(p[k] + ub[k] * d for k in range(3))
+                c = [tuple((1 - t) ** 2 * p0[k] + 2 * (1 - t) * t * p[k]
+                           + t * t * p2[k] for k in range(3))
+                     for t in (j / steps for j in range(steps + 1))]
+                if not any(wall_crossed(w, s, e) for w in walls
+                           for s, e in zip(c, c[1:])):
+                    curve = c
+                    break
+                d /= 2
+                if d < radius / 8:
+                    break
+        if curve is None:
+            out.append(p)
+            where.append(len(out) - 1)
+        else:
+            out.extend(curve)
+            where.append(len(out) - 1 - steps // 2)
+    out.append(pts[-1])
+    where.append(len(out) - 1)
+    return out, where
 
 
 def sample(points, speed_mps, dt):
@@ -555,6 +761,9 @@ class Vlan(TypedDict, total=False):
     dhcp: str                       # name of a DhcpServer entry, or "" for static
     ssids: List[str]                # SSIDs mapped to this VLAN on every AP that serves them
     isolated: bool                  # clients of this VLAN cannot reach each other
+    dmz: bool                       # public servers: may not open connections
+                                    # to the other VLANs; reached from the
+                                    # Internet through NAT port forwards
 
 
 class PortVlan(TypedDict, total=False):
@@ -620,12 +829,21 @@ class AuthService(TypedDict, total=False):
     secret_env: str                 # environment variable holding the RADIUS secret
 
 
+class DevicePort(TypedDict, total=False):
+    """One Ethernet port of a device (x.ports, in port order)."""
+    label: str                      # what it is for; a simple word also
+                                    # names the interface (r1-wan)
+    speed: str                      # Mb/s: 10, 100, 1000, 2500, 10000
+    enabled: bool                   # False = shut down (link down)
+
+
 class StationCredentials(TypedDict, total=False):
     """Under a station entry's x["credentials"]."""
     identity: str                   # e-mail / user name
     password: str                   # demo only; real ones come from the auth DB
     ssid: str                       # preferred SSID
     auto: bool                      # auto-connect to what is in range (default on)
+    manual: bool                    # joins only when told (no auto-connect)
 
 
 # ------------------------------------------------- preplanned commands ----
@@ -654,6 +872,7 @@ class Routine(TypedDict, total=False):
     after_s: float                  # play == "after"
     start_at: str                   # play == "clock": "HH:MM"
     repeat_days: bool               # play == "clock": again every simulated day
+    smooth: bool                    # curves at the turns (default True)
     generated: Literal['manual', 'random']   # how the editor made it
 
 
@@ -688,8 +907,34 @@ class Heatmap(TypedDict, total=False):
 
 
 # ------------------------------------------------------ top-level keys ----
+class NatForward(TypedDict, total=False):
+    """Port forward (PAT / DNAT): public port -> inside server."""
+    proto: Literal['tcp', 'udp']
+    port: str                       # public port or range: "80", "8000-8010"
+    to: str                         # inside node name or IP (a DMZ server)
+    to_port: str                    # "" = the same port
+    comment: str
+
+
+class Nat(TypedDict, total=False):
+    """Address translation on a router, towards the Internet (cloud).
+    pat: many inside addresses share the outside address (masquerade /
+    overload). static: one inside address = one public address (1:1).
+    dynamic: inside addresses take free addresses from a public pool."""
+    name: str
+    router: str                     # host that routes (has the outside link)
+    mode: Literal['pat', 'static', 'dynamic']
+    inside: List[str]               # CIDRs / "vlan:<name>" / node names
+    outside: str                    # interface; "" = the link to the cloud
+    public_ip: str                  # pat: "" = the outside address
+    pool: List[str]                 # dynamic: public addresses (a-b ranges ok)
+    static: Dict[str, str]          # static: inside IP / node -> public IP
+    forwards: List[NatForward]      # port forwards (DMZ servers)
+
+
 class TopologyExtras(TypedDict, total=False):
     vlans: List[Vlan]
+    nat: List[Nat]
     firewalls: List[Firewall]
     dhcp: List[DhcpServer]
     auth: List[AuthService]
@@ -699,8 +944,9 @@ class TopologyExtras(TypedDict, total=False):
 
 
 TOP_LEVEL_KEYS = ('vlans', 'firewalls', 'dhcp', 'auth', 'routines',
-                  'daynight', 'heatmaps')
-NODE_X_KEYS = ('ssids', 'credentials', 'commands', 'firewall')
+                  'daynight', 'heatmaps', 'nat')
+NODE_X_KEYS = ('ssids', 'credentials', 'commands', 'firewall', 'role',
+               'ports')
 LINK_X_KEYS = ('vlan',)
 
 
@@ -734,6 +980,27 @@ LINK_X_KEYS = ('vlan',)
 # "device", "kind", "time" (sim clock), "wall_time" (epoch) and "values".
 
 REGISTRY_DIR = '/tmp/wifi-intelligent-mininet/simulations'   # world-readable dir, files 0644
+# start-up stage of the simulation being built: the launcher's progress bar
+# reads it, whether the simulation runs hidden or in a terminal
+STARTUP_FILE = '/tmp/wifi-intelligent-mininet/startup.json'
+
+
+def startup_progress(fraction, text, state='starting'):
+    """Record how far the start-up is (0..1) and what it is doing; state is
+    starting, ready or failed. Never fails the simulation."""
+    try:
+        d = os.path.dirname(STARTUP_FILE)
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o755)
+        tmp = '%s.%d' % (STARTUP_FILE, os.getpid())
+        with open(tmp, 'w') as fh:
+            json.dump({'pid': os.getpid(), 'time': time.time(),
+                       'fraction': max(0.0, min(1.0, float(fraction))),
+                       'text': text, 'state': state}, fh)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STARTUP_FILE)
+    except (OSError, TypeError, ValueError):
+        pass
 DEFAULT_PORT_RANGE = (47800, 47899)
 
 # JSON-RPC error codes
@@ -842,6 +1109,13 @@ class Simulation(Protocol):
                       ssid: Optional[str] = None) -> bool: ...
 
     def force_disconnect(self, station: str) -> bool: ...
+
+    def set_autoconnect(self, station: str, enabled: bool) -> bool:
+        """enabled=False: the station connects only when told
+        (force_connect, or Connect in the viewer); it does not join, roam
+        or reconnect by itself. Returns the new setting."""
+
+    def get_autoconnect(self, station: str) -> bool: ...
 
     def ban_ip(self, device: str, ip: str) -> List[str]:
         """Add to the device's ban list; returns the whole ban list."""
@@ -1217,11 +1491,17 @@ open_db = authdb.open_db
 
 
 NODE_GROUPS = ('stations', 'cars', 'hosts', 'accessPoints', 'switches')
-PING_WORKERS = 8   # parallel probes: each waits up to 1 s when it fails
+PING_WORKERS = 16  # parallel probes: each waits up to ~1.2 s when it fails
 CONTROLLER_SETTLE = 10  # seconds a bridge may take to reach its controller
 WIFI_SETTLE = 20  # seconds stations may take to associate and get a DHCP lease
+WIFI_SETTLE_ENTERPRISE = 60  # the same with WPA2/3-Enterprise (RADIUS login)
 ASSOC_SYNC_S = 2  # how often the viewer reads associations from the radios
 LOCAL_HOLD_S = 10  # a dragged device keeps its place until the simulator reports it
+
+
+def _manual_entry(e):
+    """A saved station with auto-connect off (Connect only when told)."""
+    return bool(((e.get('x') or {}).get('credentials') or {}).get('manual'))
 
 
 def connected_bssid(output):
@@ -1294,6 +1574,7 @@ class Validator:
     def __init__(self, net, data, options, emit=print):
         self.net, self.data, self.options, self.emit = net, data, options, emit
         self.results = []
+        self.unsettled = {}      # station -> 'association' / 'IPv4' (settle)
         self.deadline = time.monotonic() + options['timeout']
 
     def report(self, status, check, explanation):
@@ -1316,6 +1597,8 @@ class Validator:
         waiting = {}
         for group in ('stations', 'cars'):
             for e in self.data.get(group, []):
+                if _manual_entry(e):         # joins only when told
+                    continue
                 if e['name'] not in wifi and \
                         station_ssid(self.data, e)[0] is None:
                     continue
@@ -1325,16 +1608,29 @@ class Validator:
                     node = None
                 if node is not None:
                     waiting[e['name']] = (node, e['name'] in dhcp)
-        limit = WIFI_SETTLE if limit is None else limit
+        if limit is None:
+            # WPA2/3-Enterprise logs in through RADIUS before DHCP can start:
+            # 20 s was too short for 8 such stations (all got leases later).
+            # The wait ends as soon as every station is ready.
+            enterprise = any(s.get('security') in ENTERPRISE
+                             for ap in self.data.get('accessPoints', [])
+                             for s in (ap.get('x') or {}).get('ssids') or [])
+            limit = WIFI_SETTLE_ENTERPRISE if enterprise else WIFI_SETTLE
         try:
-            all_aps = set(i.mac.lower() for ap in getattr(
-                self.net, 'aps', None) or []
-                for i in getattr(ap, 'wintfs', {}).values()
-                if isinstance(getattr(i, 'mac', None), str))
+            # every BSSID, extra SSIDs included: enforce_range ignores those
+            # too, so without them a station with no AP in range was never
+            # seen as such and the wait ran to its limit
+            all_aps = set(mac for ap in getattr(self.net, 'aps', None) or []
+                          for mac in ap_bssids(ap))
         except Exception:                  # a network without APs (tests)
             all_aps = set()
         start = time.monotonic()
+        total = len(waiting)
+        stage = dict((n, 'association') for n in waiting)  # what it waits for
         while waiting and time.monotonic() - start < limit:
+            startup_progress(0.84 + 0.1 * (total - len(waiting)) / max(total, 1),
+                             'Waiting for Wi-Fi and DHCP: %d of %d stations '
+                             'ready' % (total - len(waiting), total))
             try:
                 enforce_range(self.net)
             except Exception:
@@ -1350,6 +1646,7 @@ class Validator:
                     up = any(connected_bssid(run_command(
                         ['iw', 'dev', i.name, 'link'], 2, node))
                         for i in getattr(node, 'wintfs', {}).values())
+                    stage[name] = 'association' if not up else 'IPv4'
                     if up and dhcp:
                         up = any(a.get('family') == 'inet' and
                                  a.get('scope') != 'host'
@@ -1373,19 +1670,41 @@ class Validator:
         except Exception:
             pass
         took = time.monotonic() - start
+        self.unsettled = dict((n, stage.get(n, 'association'))
+                              for n in waiting)
         if took >= 1:
-            self.emit('*** waited %.0f s for Wi-Fi association and DHCP%s'
-                      % (took, ' (still waiting: %s)' % ', '.join(
-                          sorted(waiting)) if waiting else ''))
+            parts = []
+            for what, label in (('association', 'not associated'),
+                                ('IPv4', 'associated, no DHCP address')):
+                names = sorted(n for n, s in self.unsettled.items()
+                               if s == what)
+                if names:
+                    parts.append('%s: %s' % (label, ', '.join(names)))
+            self.emit('*** startup: waited %.0f s for Wi-Fi association and '
+                      'DHCP%s' % (took, ' (%s)' % '; '.join(parts)
+                                  if parts else ''))
         self.deadline = time.monotonic() + self.options['timeout']
 
     def run(self):
         self.settle()
+        dhcp = dhcp_station_names(self.data)
         entries = {e['name']: e for g in NODE_GROUPS for e in self.data.get(g, [])}
         nodes = {}
         graph = {name: set() for name in entries}
         addresses = {}
+        all_addresses = {}       # name -> [ip_interface] (routers have many)
         incomplete_graph = False
+
+        def target_address(dst, src):
+            """dst's address on src's subnet when it has one (a router's
+            gateway address for that VLAN, what one pings by hand; its WAN
+            address is often closed to ICMP), else its probe address."""
+            for mine in all_addresses.get(src, ()):
+                for theirs in all_addresses.get(dst, ()):
+                    if theirs.ip in mine.network:
+                        return str(theirs.ip)
+            return addresses[dst]
+
         for name, entry in entries.items():
             try:
                 node = nodes[name] = self.net.get(name)
@@ -1406,12 +1725,24 @@ class Validator:
                     self.report('PASS' if ok else 'FAIL', name + ' static IP',
                                 str(wanted) if ok else 'expected %s; check params.ip and interface configuration' % wanted)
                 if not actual and name in [e['name'] for g in ('hosts', 'stations', 'cars') for e in self.data.get(g, [])]:
-                    self.report('FAIL', name + ' IPv4', 'no endpoint IPv4 address; check params.ip')
+                    if configured:
+                        why = 'no endpoint IPv4 address; check params.ip'
+                    elif name in dhcp:
+                        why = ('no DHCP lease%s' % (
+                            ' (not associated: see the association check)'
+                            if self.unsettled.get(name) == 'association' else
+                            '; check the DHCP server, the SSID VLAN and the '
+                            'path to its interface'))
+                    else:
+                        why = 'no IPv4 address: set params.ip or a DHCP server'
+                    self.report('FAIL', name + ' IPv4', why)
                 if actual:
                     # Probe the configured address when it is present; a node
                     # can also carry VLAN or management addresses.
                     addresses[name] = str(wanted.ip) if configured and ok \
                         else actual[0]['local']
+                    all_addresses[name] = [ipaddress.ip_interface(
+                        '%s/%s' % (a['local'], a['prefixlen'])) for a in actual]
             except Exception as exc:
                 incomplete_graph = True
                 self.report('UNKNOWN', name + ' interfaces/IP', str(exc))
@@ -1436,11 +1767,58 @@ class Validator:
         ap_by_bssid = {}
         for ap in self.data.get('accessPoints', []):
             name = ap['name']
-            for radio in getattr(nodes.get(name), 'wintfs', {}).values():
+            radios = list(getattr(nodes.get(name), 'wintfs', {}).values())
+            for radio in radios:
                 mac = getattr(radio, 'mac', None)
                 if isinstance(mac, str):
                     ap_by_bssid[mac.lower()] = name
+            # the AP's 2nd, 3rd... SSID answers from its own BSSID
+            base = getattr(radios[0], 'mac', None) if radios else None
+            for k, s in enumerate(((ap.get('x') or {}).get('ssids') or [])[1:],
+                                  1):
+                mac = s.get('bssid') or (bss_mac(base, k)
+                                         if isinstance(base, str) else None)
+                if mac:
+                    ap_by_bssid[mac.lower()] = name
+        # AP readiness before association: an AP whose hostapd failed (e.g.
+        # "Failed to set beacon parameters") still has its interfaces.
+        for ap in self.data.get('accessPoints', []):
+            name = ap['name']
+            radios = list(getattr(nodes.get(name), 'wintfs', {}).values())
+            if not radios:
+                continue
+            ssids = (ap.get('x') or {}).get('ssids') or []
+            names = bss_names(radios[0].name, ssids) if ssids else \
+                [r.name for r in radios]
+            try:
+                try:
+                    text = self.command(['hostapd_cli', '-i', names[0],
+                                         'status'], nodes[name])
+                except RuntimeError:
+                    text = ''           # no control socket: hostapd is down
+                states = hostapd_bss_states(text, names)
+                for bss, st in states.items():
+                    if st == 'ENABLED':     # e.g. NetworkManager took it over
+                        try:
+                            t = iw_type(self.command(['iw', 'dev', bss,
+                                                      'info'], nodes[name]))
+                        except RuntimeError:
+                            t = ''
+                        if t and t != 'AP':
+                            states[bss] = ('type %s (not an access point: '
+                                           'NetworkManager or another '
+                                           'program changed it)' % t)
+                bad = ['%s %s' % (b, s or 'not running in hostapd')
+                       for b, s in states.items() if s != 'ENABLED']
+                self.report('FAIL' if bad else 'PASS', name + ' AP readiness',
+                            'not serving: %s; check hostapd output for this '
+                            'AP (channel, mode, driver)' % ', '.join(bad)
+                            if bad else 'hostapd ENABLED on %s'
+                            % ', '.join(names))
+            except Exception as exc:
+                self.report('UNKNOWN', name + ' AP readiness', str(exc))
         disconnected = set()
+        unassociated = set()
         links = self.data.get('links', [])
         alternate_paths = set().union(*runtime_pairs)
         alternate_paths.update(name for link in links
@@ -1449,11 +1827,17 @@ class Validator:
         for group in ('stations', 'cars'):
             for entry in self.data.get(group, []):
                 name = entry['name']
+                if _manual_entry(entry):
+                    self.report('SKIP', name + ' association',
+                                'auto-connect off: joins only when told')
+                    continue
                 try:
                     intfs = list(getattr(nodes[name], 'wintfs', {}).values())
                     outputs = [self.command(['iw', 'dev', intf.name, 'link'], nodes[name])
                                for intf in intfs]
                     bssids = {mac for output in outputs if (mac := connected_bssid(output))}
+                    if not bssids:
+                        unassociated.add(name)
                     peers = {ap_by_bssid[mac] for mac in bssids if mac in ap_by_bssid}
                     expected = {l['node2'] for l in links if l.get('type') == 'wifi' and l['node1'] == name}
                     if (expected and name not in alternate_paths and outputs
@@ -1470,6 +1854,60 @@ class Validator:
                 except Exception as exc:
                     incomplete_graph = True
                     self.report('UNKNOWN', name + ' association', str(exc))
+
+        # Gateway reachability, apart from association and IPv4: a station
+        # can show WPA COMPLETED and an address yet get no ARP reply.
+        def gateway(name):
+            check = name + ' gateway'
+            if name not in nodes or name not in addresses:
+                return ('UNKNOWN', check, 'skipped: no IPv4 address')
+            if name in unassociated:
+                return ('UNKNOWN', check, 'skipped: not associated')
+            try:
+                routes = json.loads(self.command(
+                    ['ip', '-4', '-j', 'route', 'show', 'default'],
+                    nodes[name]) or '[]')
+                gw = next((r['gateway'] for r in routes
+                           if r.get('gateway')), None)
+                if not gw:
+                    return ('FAIL' if name in dhcp else 'SKIP', check,
+                            'no default route%s; destinations outside the '
+                            'subnet are unreachable' % (
+                                ' (the DHCP lease gave no router)'
+                                if name in dhcp else ''))
+                try:
+                    self.command(['ping', '-n', '-c', '2', '-i', '0.3',
+                                  '-W', '1', gw], nodes[name])
+                    return ('PASS', check, '%s replied' % gw)
+                except RuntimeError:
+                    try:
+                        neigh = json.loads(self.command(
+                            ['ip', '-j', 'neigh', 'show', gw], nodes[name])
+                            or '[]')
+                        arp = ','.join(s for n in neigh
+                                       for s in n.get('state', [])) or 'none'
+                    except Exception:
+                        arp = 'unknown'
+                    if arp in ('REACHABLE', 'STALE', 'DELAY', 'PROBE',
+                               'PERMANENT'):
+                        hint = ('the layer-2 path works (ARP resolved): the '
+                                'gateway drops or does not answer ICMP; '
+                                'check its firewall rules')
+                    else:
+                        hint = ('check the AP SSID port VLAN, switch trunks '
+                                'and the router interface')
+                    return ('FAIL', check, '%s did not reply; ARP entry: '
+                            '%s; %s' % (gw, arp, hint))
+            except Exception as exc:
+                return ('UNKNOWN', check, str(exc))
+
+        endpoints_ip = [e['name'] for g in ('stations', 'cars', 'hosts')
+                        for e in self.data.get(g, [])]
+        if endpoints_ip:
+            with ThreadPoolExecutor(max_workers=min(
+                    PING_WORKERS, len(endpoints_ip))) as pool:
+                for result in pool.map(gateway, endpoints_ip):
+                    self.report(*result)
         if any(l.get('type') not in ('wired', 'wifi') for l in self.data.get('links', [])):
             incomplete_graph = True
             self.report('UNKNOWN', 'graph coverage', 'mesh/ad-hoc connectivity requires separate radio checks')
@@ -1485,17 +1923,67 @@ class Validator:
                             + ', '.join(sorted(offline)))
             else:
                 pairs.append((a, b))
+        # devices with several addresses route between their subnets; the
+        # policy (DMZ block, firewall rules) of these decides what a ping
+        # that fails was meant to do
+        routers = dict((n, v) for n, v in all_addresses.items() if len(v) > 1)
+
+        def blocked_by_policy(a, dst):
+            if a not in addresses:
+                return None
+            try:
+                return policy_verdict(self.data, addresses, addresses[a], dst,
+                                      routers)
+            except Exception:
+                return None
+
+        def ping_once(a, dst, count):
+            # Any reply passes: one lost frame on the simulated air does not
+            # fail a pair. (No -w: with -c and -w, ping exits 1 when fewer
+            # than -c replies arrive.)
+            try:
+                out = self.command(['ping', '-n', '-c', str(count), '-i', '0.2',
+                                    '-W', '1', dst], nodes[a])
+            except RuntimeError as exc:
+                return False, str(exc)
+            m = re.search(r'(\d+) (?:packets )?received', out)
+            return bool(m and int(m.group(1)) > 0), out.strip()
+
         def probe(pair):
             a, b = pair
+            name = a + ' -> ' + b
             try:
-                if a not in nodes or b not in addresses:
-                    raise ValueError('missing source node or destination IPv4 address')
-                out = self.command(['ping', '-n', '-c', '1', '-W', '1', '-w', '1', addresses[b]], nodes[a])
-                return ('PASS' if '1 received' in out or '1 packets received' in out else 'FAIL', a + ' -> ' + b, 'ICMP probe: ' + out.strip())
-            except RuntimeError as exc:
-                return ('FAIL', a + ' -> ' + b, 'ping failed; check association, IP/subnet, cables and forwarding: ' + str(exc))
+                if a not in nodes:
+                    raise ValueError('missing source node')
+                if a not in addresses:
+                    raise ValueError('source has no IPv4 address')
+                if b not in addresses:
+                    raise ValueError('destination has no IPv4 address')
+                dst = target_address(b, a)
+                ok, out = ping_once(a, dst, 2)
+                if not ok:
+                    # second chance: the first frames of a pair often go to
+                    # ARP and to stations that are still settling (16 probes
+                    # share the simulated air), which made results flip
+                    # between runs; a real outage fails both rounds
+                    ok, out = ping_once(a, dst, 3)
+                why = blocked_by_policy(a, dst)
+                if ok:
+                    if why:
+                        # the policy says drop, yet a reply came back: the
+                        # firewall / DMZ block is not doing its job
+                        return ('FAIL', name, 'reply received, but the '
+                                'policy should drop it (%s): check the '
+                                'firewall rules on the router. ICMP probe: %s'
+                                % (why, out))
+                    return ('PASS', name, 'ICMP probe: ' + out)
+                if why:
+                    return ('BLOCKED', name, 'dropped as the policy intends: '
+                            + why)
+                return ('FAIL', name, 'ping failed; check association, '
+                        'IP/subnet, cables and forwarding: ' + out)
             except Exception as exc:
-                return ('UNKNOWN', a + ' -> ' + b, str(exc))
+                return ('UNKNOWN', name, str(exc))
 
         # Probes run in parallel (each in its own process, never through the
         # node's interactive shell), so failing pings no longer use up the
@@ -1551,10 +2039,20 @@ class Validator:
                     self.report('UNKNOWN', name + ' flow table', str(exc))
         if len(endpoints) < 2:
             self.report('UNKNOWN', 'ping coverage', 'fewer than two endpoints')
+        counts = {}
+        for status, _, _ in self.results:
+            counts[status] = counts.get(status, 0) + 1
+        order = ('PASS', 'FAIL', 'BLOCKED', 'UNKNOWN', 'SKIP')
+        self.emit('*** validation summary: ' + ', '.join(
+            '%d %s' % (counts[k], k) for k in order + tuple(
+                sorted(set(counts) - set(order))) if counts.get(k)) +
+            ('  (BLOCKED = dropped by the firewall / DMZ policy, as '
+             'intended)' if counts.get('BLOCKED') else ''))
         return self.results
 
 
 def validate_network(net, data, enabled=None, emit=print):
+    startup_progress(0.84, 'Checking the network (startup validation)')
     options = parse_options(data, enabled)
     if not options['enabled']:
         emit('[SKIP] connectivity: startup validation disabled')
@@ -1932,6 +2430,7 @@ class NetOps(object):
     self._xyz_of(), self.check_idle(), self.walls(), self._entries."""
 
     NETOPS_API = ('refresh_network', 'force_connect', 'force_disconnect',
+                  'set_autoconnect', 'get_autoconnect',
                   'ban_ip', 'unban_ip', 'allow_ip', 'disallow_ip',
                   'get_ip_list', 'run_commands', 'set_channel', 'set_band')
     NETOPS_DIRECT = ('get_ip_list',)
@@ -2043,6 +2542,18 @@ class NetOps(object):
 
     def _wpa_socket(self, intf):
         return os.path.exists('/var/run/wpa_supplicant/%s' % intf.name)
+
+    def _wpa_state(self, sta, intf):
+        """wpa_supplicant's wpa_state for the interface ('' if unknown)."""
+        try:
+            out = _wpa_cli(sta, intf.name, 'status')
+        except Exception:
+            return ''
+        for line in out.splitlines():
+            k, _, v = line.partition('=')
+            if k.strip() == 'wpa_state':
+                return v.strip()
+        return ''
 
     # ---------------------------------------------------------- refresh ----
     def refresh_network(self):
@@ -2252,7 +2763,7 @@ class NetOps(object):
         the station's radio reports the AP's BSSID."""
         sta, _ = self.node(station, ('station',))
         apn, _ = self.node(ap, ('ap',))
-        ap_intf = self._wintf(apn, ssid)
+        ap_intf, target = self._ap_bss(apn, ssid)
         if ap_intf is None:
             raise NoDevice('%s/%s' % (ap, ssid), 'SSID')
         intf = self._wintf(sta)
@@ -2266,20 +2777,109 @@ class NetOps(object):
                            {'distance_m': d, 'range_m': rng})
         self.check_idle([sta, apn])
         self.forced_off.discard(sta.name)
-        if self._wpa_socket(intf):
-            self._pexec(sta, ['wpa_cli', '-i', intf.name, 'reconnect'])
-        if self._assoc_intf(intf) is not ap_intf:
+        wpa = self._wpa_socket(intf)
+        pinned = None
+        t0 = time.monotonic()
+        was = self._wpa_state(sta, intf) if wpa else ''
+        intf.wim_joining = t0        # enforce_range leaves the join alone
+        if wpa:
+            # wpa_supplicant joins (an iw connect cannot do WPA / EAP).
+            # A plain reconnect lets it pick the strongest BSS of the SSID,
+            # often not the AP asked for: pin the target BSSID while joining.
+            # A connected station only roams: a reconnect or scan first
+            # would delay it, and 802.11r needs the current link.
+            wpa_rejoin(sta, intf, target=apn, kick=was != 'COMPLETED')
+            try:
+                pinned = wpa_pin_bssid(sta, intf, target, ssid)
+            except (RuntimeError, TimeoutError) as e:
+                print('*** simapi: %s could not aim at %s (%s)'
+                      % (sta.name, target, e))
+        elif self._assoc_intf(intf) is not ap_intf:
             sta.setAssociation(apn, intf=intf.name)
-        mac = str(getattr(ap_intf, 'mac', '') or '').lower()
+        mac = target or str(getattr(ap_intf, 'mac', '') or '').lower()
+        # an EAP login (enterprise SSID) takes longer than a WPA2-PSK one
+        wait = MANUAL_GRACE_S if wpa else CONNECT_WAIT_S
         ok = False
-        for attempt in range(int(CONNECT_WAIT_S / 0.5) + 1):
-            bssid = self._linked_bssid(sta, intf)
-            if bssid and (not mac or bssid == mac):
-                ok = True
-                break
-            self._sleep(0.5)
+        try:
+            for attempt in range(int(wait / 0.5) + 1):
+                bssid = self._linked_bssid(sta, intf)
+                # with wpa_supplicant, associated is not enough: the EAP
+                # login and the key exchange come after it, and a join that
+                # fails there drops the station a few seconds later
+                if bssid and (not mac or bssid == mac) and (
+                        not wpa or self._wpa_state(sta, intf) == 'COMPLETED'):
+                    ok = True
+                    break
+                self._sleep(0.5)
+        finally:
+            intf.wim_joining = 0
+            if pinned is not None:     # roaming stays free afterwards
+                try:
+                    _wpa_cli(sta, intf.name, 'bssid', pinned, 'any')
+                except (RuntimeError, TimeoutError):
+                    pass
+        if wpa:
+            self._report_join(sta, intf, ap, ok, time.monotonic() - t0, was)
         self.refresh_network()
         return ok
+
+    def _report_join(self, sta, intf, ap, ok, secs, was):
+        """One line per handoff: how (802.11r or full login) and how long;
+        when it failed, wpa_supplicant's last events say why."""
+        st = {}
+        try:
+            for line in _wpa_cli(sta, intf.name, 'status').splitlines():
+                k, _, v = line.partition('=')
+                st[k.strip()] = v.strip()
+        except Exception:
+            pass
+        how = ('802.11r' if st.get('key_mgmt', '').startswith('FT-') else
+               st.get('key_mgmt') or '?')
+        if ok:
+            print('*** roam: %s -> %s in %.1f s (%s, from %s)' % (
+                sta.name, ap, secs, how, 'connected' if was == 'COMPLETED'
+                else 'not connected'), flush=True)
+            return
+        why = []
+        try:
+            with open(getattr(intf, 'wim_log', '') or os.devnull) as fh:
+                for line in fh.readlines()[-200:]:
+                    if 'CTRL-EVENT' in line or 'FT:' in line or \
+                            'reason=' in line or 'status_code' in line:
+                        why.append(line.strip()[:160])
+        except OSError:
+            pass
+        print('*** roam: %s -> %s FAILED after %.1f s (state %s); last '
+              'events:\n    %s' % (sta.name, ap, secs, st.get('wpa_state'),
+                                    '\n    '.join(why[-6:]) or '(none)'),
+              flush=True)
+
+    def _ap_bss(self, apn, ssid=None):
+        """(radio interface, BSSID) of the AP's BSS serving `ssid`. The
+        first SSID is the radio itself; the 2nd, 3rd... are extra BSSes
+        (hostapd bss=, BSSIDs in wim_extra_bss) that Mininet-WiFi does not
+        list in wintfs, so a lookup in wintfs alone missed them.
+        (None, None) when the AP does not serve that SSID."""
+        radio = self._wintf(apn)
+        if radio is None:
+            return None, None
+        own = str(getattr(radio, 'mac', '') or '').lower() or None
+        if ssid is None:
+            return radio, own
+        hit = self._wintf(apn, ssid)
+        if hit is not None:
+            return hit, str(getattr(hit, 'mac', '') or '').lower() or None
+        ssids = next(([str(s.get('ssid')) for s in
+                       ((e.get('x') or {}).get('ssids') or [])]
+                      for e in (getattr(self, 'data', None) or {})
+                      .get('accessPoints') or []
+                      if e.get('name') == apn.name), [])
+        extra = list(getattr(apn, 'wim_extra_bss', None) or [])
+        if str(ssid) in ssids[1:]:
+            k = ssids.index(str(ssid), 1)
+            if k - 1 < len(extra):
+                return radio, extra[k - 1].lower()
+        return None, None
 
     def force_disconnect(self, station):
         """Disconnect a station; it stays off (also with WPA) until
@@ -2293,6 +2893,18 @@ class NetOps(object):
         self.forced_off.add(sta.name)
         self.refresh_network()
         return was
+
+    def set_autoconnect(self, station, enabled=True):
+        """Off: the station connects only when told (force_connect, or
+        Connect in the viewer). It keeps a connection it has, but does not
+        join, roam or reconnect by itself."""
+        sta, _ = self.node(station, ('station',))
+        set_manual(sta, not bool(enabled))
+        return bool(enabled)
+
+    def get_autoconnect(self, station):
+        sta, _ = self.node(station, ('station',))
+        return not is_manual(sta)
 
     # --------------------------------------------------------- IP lists ----
     def _list_change(self, device, ip, which, add):
@@ -2556,14 +3168,21 @@ class NetOps(object):
         with open(conf, 'w') as fh:
             fh.write('\n'.join(keep) + '\n')
         base = os.path.basename(conf)
-        for pid, (_, argv) in self._processes().items():
-            if argv and os.path.basename(argv[0]) == 'hostapd' and \
-                    any(os.path.basename(a) == base for a in argv[1:]):
-                self._kill(pid)
-        for _ in range(20):                       # its socket goes away
-            if not os.path.exists('/var/run/hostapd/%s' % intf.name):
+        pids = [pid for pid, (_, argv) in self._processes().items()
+                if argv and os.path.basename(argv[0]) == 'hostapd' and
+                any(os.path.basename(a) == base for a in argv[1:])]
+        for pid in pids:
+            self._kill(pid)
+        # Same race as NetConfig._restart_hostapd: the old hostapd removes
+        # the extra SSID interfaces as it exits; a new one started before
+        # that fails with "<intf>-1: Could not connect to kernel driver".
+        for _ in range(25):
+            if not os.path.exists('/var/run/hostapd/%s' % intf.name) and \
+                    not any(os.path.exists('/proc/%d' % p) for p in pids):
                 break
             self._sleep(0.2)
+        for name in extra_bss_intfs(intf.name):   # left behind: remove it
+            self._run(['iw', 'dev', name, 'del'])
         flags = str((getattr(ap, 'params', None) or {})
                     .get('hostapd_flags', '') or '').split()
         out, err, code = self._pexec(ap, ['hostapd', '-B', conf] + flags,
@@ -2572,8 +3191,23 @@ class NetOps(object):
             print('*** simapi: hostapd restart on %s failed: %s'
                   % (ap.name, (err or out).strip()))
             return False
-        return self._wait_freq(ap, intf,
-                               int(round(freq_ghz(channel) * 1000)), 8.0)
+        ok = self._wait_freq(ap, intf,
+                             int(round(freq_ghz(channel) * 1000)), 8.0)
+        if ok:
+            ssids = next((((e.get('x') or {}).get('ssids') or [])
+                          for e in (getattr(self, 'data', None) or {})
+                          .get('accessPoints') or []
+                          if e.get('name') == ap.name), [])
+            names = bss_names(intf.name, ssids)
+            text, _, c = self._pexec(ap, ['hostapd_cli', '-i', intf.name,
+                                          'status'])
+            states = hostapd_bss_states(text if c == 0 else '', names)
+            bad = ['%s %s' % (n, s or 'not running')
+                   for n, s in states.items() if s != 'ENABLED']
+            if bad:
+                print('*** simapi: hostapd on %s restarted but these SSIDs '
+                      'are not serving: %s' % (ap.name, ', '.join(bad)))
+        return ok
 
 
 def _text(b):
@@ -2873,6 +3507,10 @@ class Measures(object):
                     mac = str(getattr(w, 'mac', '') or '').lower()
                     if mac:
                         owners[mac] = n.name
+                # an AP's 2nd and 3rd SSIDs: without them a station on such
+                # a BSS measured as associated to "none"
+                for mac in getattr(n, 'wim_extra_bss', None) or []:
+                    owners[str(mac).lower()] = n.name
         return owners
 
     def _ip_owner(self, ip):
@@ -2939,12 +3577,27 @@ class Measures(object):
         srv = self._spawn(server, ['iperf3', '-s', '-1', '-p', str(port)])
         self._spawned.append(srv)
         try:
-            self._sleep(0.5)
+            # a fixed 0.5 s was too short on a busy host: "unable to connect
+            # to server" (sta1, 2026-12-03). Wait until it listens (3 s max)
+            for _ in range(15):
+                self._sleep(0.2)
+                try:
+                    lst, _, _ = self._pexec(server, ['ss', '-Hltn',
+                                                     'sport = :%d' % port],
+                                            timeout=2)
+                except Exception:
+                    break                  # no ss: the waits so far suffice
+                if lst.strip():
+                    break
             argv = ['iperf3', '-c', target, '-p', str(port), '-t',
                     str(ctx['count']), '-J']
             if udp:
                 argv += ['-u', '-b', UDP_RATE]
             out, err, code = self._pexec(node, argv, timeout=ctx['count'] + 15)
+            if 'unable to connect' in (out + err) and srv.poll() is None:
+                self._sleep(1.0)           # one retry: the server is still up
+                out, err, code = self._pexec(node, argv,
+                                             timeout=ctx['count'] + 15)
             try:
                 res = json.loads(out)
             except ValueError:
@@ -3114,6 +3767,14 @@ class Measures(object):
         w = self._wlan(node)
         dump = parse_station_dump(self._cmd(
             node, ['iw', 'dev', w.name, 'station', 'dump']))
+        # the clients of its other SSIDs (hostapd BSS apN-wlan1-1, -2, ...)
+        for k in range(1, len(getattr(node, 'wim_extra_bss', None) or []) + 1):
+            try:
+                dump += parse_station_dump(self._cmd(
+                    node, ['iw', 'dev', '%s-%d' % (w.name, k), 'station',
+                           'dump']))
+            except Exception:
+                pass
         owners = self._mac_owner()
         names = sorted(owners.get(s['mac'], s['mac']) for s in dump)
         return {'count': len(names), 'stations': names}
@@ -3637,6 +4298,7 @@ class Heatmaps(object):
 
 
 TICK_S = 0.5
+RT_ALL = 'All routines'         # Routines tab: the slider moves every one
 PLAY_MODES = ('start', 'after', 'loop', 'clock', 'manual')
 DEFAULT_SPEED = 1.2
 DAY = 86400.0
@@ -3691,7 +4353,8 @@ class Routines(object):
 
     ROUTINES_API = ('take_control', 'release_control', 'create_routine',
                     'start_routine', 'stop_routine', 'get_routine',
-                    'get_clock', 'set_clock')
+                    'get_clock', 'set_clock', 'play_routines',
+                    'seek_routine', 'set_routines_auto')
     ROUTINES_DIRECT = ('get_routine', 'get_clock')
 
     def _init_routines(self):
@@ -3699,6 +4362,7 @@ class Routines(object):
         self.controlled = set()
         self._rlock = threading.RLock()
         self._engine = None
+        self.armed = False              # routines wait for play_routines()
         self._engine_stop = threading.Event()
         self._now = time.monotonic      # replaced in the unit tests
         self.running = False
@@ -3723,20 +4387,21 @@ class Routines(object):
                           r.get('speed_mps'), plan=False,
                           options=dict((k, r[k]) for k in (
                               'name', 'after_s', 'start_at', 'repeat_days',
-                              'generated') if k in r))
+                              'generated', 'smooth') if k in r))
             except ApiError as e:
                 print('*** simapi: routine of %s skipped (%s)'
                       % (r.get('station'), e.message))
 
     # ------------------------------------------------------- lifetime ----
     def start(self):
-        """Simulation started: begin start / loop / after / clock routines
-        and the engine thread."""
+        """Simulation started: start the clock and the engine thread.
+        Routines stay waiting until play_routines() (the viewer's
+        "Play routines" button)."""
         with self._rlock:
             self.running = True
             self.clock['t0'] = self._now()
             for r in self.routines.values():
-                self._activate(r)
+                r['state'] = 'waiting'
         if self._engine is None:
             self._engine_stop.clear()
             self._engine = threading.Thread(target=self._engine_loop,
@@ -3799,8 +4464,8 @@ class Routines(object):
                 if r['state'] in ('running', 'paused', 'scheduled'):
                     r['state'] = 'stopped'
             for r in self.routines.values():
-                if r['play'] == 'clock' and r['station'] not in \
-                        self.controlled:
+                if self.armed and r['play'] == 'clock' and \
+                        r['station'] not in self.controlled:
                     self._schedule_clock(r)
         self._registry_clock(force=True)
         out = self.get_clock()
@@ -3820,8 +4485,30 @@ class Routines(object):
 
     # ------------------------------------------------------- routines ----
     def _plan_leg(self, a, b, plan, r):
-        if not plan or _dist(a, b) < SAME_POINT_M:
+        if _dist(a, b) < SAME_POINT_M:
             return [a, b]
+        if not plan:
+            # waypoints from a file are meant to be wall-free, but the leg
+            # from the station to its first point, the loop's way back and
+            # hand-picked points may still cross a wall: route those legs
+            walls = self.walls() or []
+            if not any(wall_crossed(w, a, b) for w in walls
+                       if not wall_contains_point(w, a)):
+                return [a, b]
+            fn = _planner()
+            try:
+                pts = fn(a, b, walls) if fn is not None else None
+            except NotImplementedError:
+                pts = None
+            if not pts:
+                print('*** simapi: %s: no wall-free way from %s to %s, '
+                      'walking straight' % (r.get('name'), tuple(
+                          round(c, 1) for c in a), tuple(
+                          round(c, 1) for c in b)), flush=True)
+                return [a, b]
+            r['planner'] = 'routes.plan_path (legs through walls)'
+            return [tuple(float(c) for c in (list(p) + [0.0])[:3])
+                    for p in pts]
         fn = _planner()
         if fn is None:
             r['planner'] = 'straight'
@@ -3855,6 +4542,14 @@ class Routines(object):
             if i < len(wps) - 1:
                 index.append(len(pts) - 1)
             cur = w
+        if r.get('smooth', True):
+            # curves instead of sharp turns; a waypoint where the station
+            # pauses (or waits for a time) keeps its corner
+            stops = set(index[k] for k, w in enumerate(r['waypoints'])
+                        if k < len(index) and (w.get('pause_s') or w.get('at')))
+            pts, where = smooth_corners(pts, stops, self.walls() or [])
+            index = [where[i] for i in index]
+            lap_start = where[lap_start] if lap_start < len(where) else 0
         r['path'], r['wp_index'], r['lap_start'] = pts, index, lap_start
         r['length_m'] = sum(_dist(pts[i], pts[i + 1])
                             for i in range(len(pts) - 1))
@@ -3890,6 +4585,7 @@ class Routines(object):
              'start_at': options.get('start_at'),
              'repeat_days': bool(options.get('repeat_days')),
              'generated': options.get('generated') or 'api',
+             'smooth': options.get('smooth', True) is not False,
              'planner': 'given' if not plan else None,
              'state': 'waiting', 'laps': 0, 'cursor': None,
              'next_start': None, 'position': None}
@@ -3899,7 +4595,7 @@ class Routines(object):
             if old is not None:
                 old['state'] = 'stopped'
             self.routines[node.name] = r
-            if self.running:
+            if self.running and self.armed:
                 self._activate(r)
         return r
 
@@ -4083,9 +4779,83 @@ class Routines(object):
         "z"?, "pause_s"?, "at"? "HH:MM"}] or [[x, y, z?]]. play: start |
         after (after_s=) | loop | clock (start_at="HH:MM", repeat_days=) |
         manual. plan=True routes every leg around walls (routes.plan_path).
-        options: name, after_s, start_at, repeat_days. Returns the name."""
+        options: name, after_s, start_at, repeat_days, smooth (default
+        True: curves at the turns). Returns the name."""
         return self._add(station, waypoints, play, speed_mps, plan,
                          options)['name']
+
+    def play_routines(self):
+        """Arm the routines: each starts or is scheduled by its play mode
+        (start / loop now, after from now, clock at its time; manual ones
+        still wait for start_routine). Stations under take_control() are
+        skipped. Returns the stations activated."""
+        with self._rlock:
+            self.armed = True
+            out = []
+            for name, r in sorted(self.routines.items()):
+                if name in self.controlled or r['state'] == 'running':
+                    continue
+                self._activate(r)
+                out.append(name)
+            return out
+
+    def seek_routine(self, station, progress):
+        """Put the station at a point of its routine: progress 0-1 along the
+        path. The routine is paused there (set_routines_auto(True) or
+        start_routine() goes on). Returns get_routine()."""
+        node, _ = self.node(station, ('station',))
+        f = min(1.0, max(0.0, float(progress)))
+        with self._rlock:
+            r = self.routines.get(node.name)
+            if r is None:
+                raise ApiError(E_FAILED, '%s has no routine' % node.name)
+            path = r['path']
+            want, leg, s = f * (r['length_m'] or 0.0), 0, 0.0
+            while leg < len(path) - 1:
+                seg = _dist(path[leg], path[leg + 1])
+                if want <= seg:
+                    s = want
+                    break
+                want -= seg
+                leg += 1
+            if leg >= len(path) - 1:
+                leg, s = max(0, len(path) - 1), 0.0
+                xyz = path[-1]
+            else:
+                a, b = path[leg], path[leg + 1]
+                t = s / (_dist(a, b) or 1.0)
+                xyz = tuple(a[k] + (b[k] - a[k]) * t for k in range(3))
+            r['cursor'] = {'leg': leg, 's': s, 'wait_until': None,
+                           'wait_clock': None, 'last': self._now()}
+            r['state'], r['next_start'] = 'paused', None
+            r['position'] = tuple(xyz)
+        self._move_routine(node.name, xyz)
+        return self.get_routine(node.name)
+
+    def set_routines_auto(self, on):
+        """on: routines walk by themselves (paused ones go on from where
+        they are, the others start by their play mode). off: every running
+        routine pauses where it is. Returns the stations changed."""
+        with self._rlock:
+            out = []
+            if not on:
+                for name, r in sorted(self.routines.items()):
+                    if r['state'] in ('running', 'scheduled'):
+                        r['state'] = 'paused'
+                        out.append(name)
+                return out
+            self.armed = True
+            now = self._now()
+            for name, r in sorted(self.routines.items()):
+                if name in self.controlled or r['state'] == 'running':
+                    continue
+                if r['state'] == 'paused' and r.get('cursor'):
+                    r['cursor']['last'] = now
+                    r['state'] = 'running'
+                else:
+                    self._activate(r)
+                out.append(name)
+            return out
 
     def start_routine(self, station=None):
         """Start now, from the beginning. No argument: every routine that is
@@ -4164,7 +4934,7 @@ class Routines(object):
                 'position': list(r['position']) if r['position'] else None,
                 'next_start': nxt, 'after_s': r['after_s'],
                 'start_at': r['start_at'], 'repeat_days': r['repeat_days'],
-                'planner': r['planner'],
+                'smooth': r.get('smooth', True), 'planner': r['planner'],
                 'controlled': r['station'] in self.controlled}
 
     def take_control(self, station):
@@ -4232,6 +5002,42 @@ class Routines(object):
 FW_CHAIN = 'WIM-FW'
 RADIUS_NET = ('10.254.254.1', '10.254.254.2')   # hostapd side, RADIUS side
 RADIUS_LINK = ('wim-rad0', 'wim-rad1')
+# Real Internet for a host marked x.uplink (the cloud): a veth to the host
+# computer. The cloud host masquerades onto it, so the computer only sees
+# UPLINK_NET[1] and needs no route into the simulation (whose 192.168.x
+# subnets may sit next to the computer's own LAN); the computer masquerades
+# that address out of its default-route interface.
+UPLINK_NET = ('10.254.255.1', '10.254.255.2')    # computer side, host side
+UPLINK_PLEN = 30
+UPLINK_ROOT = 'wim-up0'
+UPLINK_FWD = 'WIM-UPLINK-FWD'        # filter FORWARD, before ufw / docker
+UPLINK_NAT = 'WIM-UPLINK-NAT'        # nat POSTROUTING
+# DNS with the uplink: every simulated device shares the computer's
+# /etc/resolv.conf (nameserver 127.0.0.53, systemd-resolved, which exists
+# only in the computer's own namespace). The uplink host runs a resolver
+# (dnsmasq, forwarding to these servers), and each device gets a private
+# /etc/resolv.conf naming it: a bind mount inside the device's own mount
+# namespace (mnexec -n), never the computer's.
+UPLINK_DNS_DEFAULT = ['1.1.1.1', '9.9.9.9']
+
+
+def uplink_dns_argv(listen, upstream, base):
+    """dnsmasq as a caching DNS forwarder only (no DHCP, no hosts file)."""
+    return (['dnsmasq', '--conf-file=/dev/null', '--keep-in-foreground',
+             '--no-resolv', '--no-hosts', '--bind-interfaces',
+             '--listen-address=%s' % listen, '--cache-size=1000',
+             '--log-facility=-', '--pid-file=%s.pid' % base] +
+            ['--server=%s' % s for s in upstream])
+
+
+def same_mount_ns(pid):
+    """True when process pid shares this process's mount namespace (a bind
+    mount there would change the computer's own files)."""
+    try:
+        return os.stat('/proc/%d/ns/mnt' % pid).st_ino == \
+            os.stat('/proc/self/ns/mnt').st_ino
+    except (OSError, TypeError):
+        return True                       # unknown: treat as unsafe
 PSK = ('wpa2-psk', 'wpa3-sae', 'wpa2-wpa3')
 ENTERPRISE = ('wpa2-enterprise', 'wpa3-enterprise')
 WATCH_S = 2.0
@@ -4279,6 +5085,65 @@ def security_lines(rec, auth=None, files=None, radius_secret=''):
     else:
         raise ValueError('SSID %s: unknown security %r' % (rec.get('ssid'),
                                                            sec))
+    if rec.get('_ft'):
+        L = [('wpa_key_mgmt=' + ft_akms(l.split('=', 1)[1]))
+             if l.startswith('wpa_key_mgmt=') else l for l in L]
+        L += ft_lines(rec, rec['_ft'])
+    return L
+
+
+# 802.11r (Fast BSS Transition), option "C": one hostapd per AP, as on
+# standalone APs (OpenWrt). The APs exchange FT keys (RRB frames, ethertype
+# 0x890d / OUI) over a separate network: a Linux bridge FT_BRIDGE in the
+# root namespace with one veth per AP. hostapd's bridge= names the AP's
+# veth end: it cannot put its Wi-Fi interface there (not a bridge) and
+# carries on, as it does with Open vSwitch, using it only for RRB. The OVS
+# trunks carry tagged VLANs only, so they could not carry these frames.
+FT_BRIDGE = 'wimft0'
+FT_AKM = {'WPA-PSK': 'FT-PSK', 'SAE': 'FT-SAE', 'WPA-EAP': 'FT-EAP',
+          'WPA-EAP-SHA256': 'FT-EAP'}
+
+
+def ft_on(nd, rec):
+    """802.11r for this SSID record: its own "ft", else the topology's
+    "roaming": {"ft": true}; never for open SSIDs (FT needs RSN)."""
+    if (rec.get('security') or 'open') == 'open':
+        return False
+    if 'ft' in rec:
+        return bool(rec['ft'])
+    return bool(((nd or {}).get('roaming') or {}).get('ft'))
+
+
+def ft_mobility_domain(ssid):
+    """4 hex digits shared by every BSS of the SSID (the roaming area)."""
+    return hashlib.sha256(('wim-ft:%s' % ssid).encode()).hexdigest()[:4]
+
+
+def ft_akms(key_mgmt):
+    """'WPA-EAP' -> 'WPA-EAP FT-EAP': FT added, the plain AKM kept so a
+    client without 802.11r still joins (mixed mode, as vendors ship)."""
+    out = key_mgmt.split()
+    for a in list(out):
+        ft = FT_AKM.get(a)
+        if ft and ft not in out:
+            out.append(ft)
+    return ' '.join(out)
+
+
+def ft_lines(rec, ft):
+    """hostapd lines of one BSS for 802.11r. ft: {md, key, nas, iface}.
+    Wildcard key holders: any AP of the mobility domain holding the shared
+    key may pull a client's PMK-R1 (no per-AP lists to keep in step)."""
+    psk = (rec.get('security') or '') not in ENTERPRISE
+    L = ['mobility_domain=%s' % ft['md'],
+         'nas_identifier=%s' % ft['nas'],
+         'r0kh=ff:ff:ff:ff:ff:ff * %s' % ft['key'],
+         'r1kh=00:00:00:00:00:00 00:00:00:00:00:00 %s' % ft['key'],
+         'ft_over_ds=0',                  # over the air: no RRB to the old AP
+         'pmk_r1_push=0',                 # pulled on demand (wildcards)
+         'bridge=%s' % ft['iface']]
+    if psk:
+        L.append('ft_psk_generate_local=1')   # no key exchange needed
     return L
 
 
@@ -4290,13 +5155,81 @@ def bss_mac(base, i):
     return ':'.join('%02x' % x for x in b)
 
 
+_EXTRA_BSS = {}           # AP name -> [bssid override or None] per extra SSID
+
+
+def install_wmediumd_bss(nd):
+    """Give wmediumd every AP's extra SSIDs when it starts.
+
+    wmediumd forwards frames only between the addresses in its start-up
+    configuration: the radios Mininet-WiFi created. The 2nd, 3rd... SSID of
+    an AP sends from its own BSSID (bss_mac), so its beacons were dropped
+    and only the first SSID of each AP could be heard. Adding them at run
+    time (w_server.send_add) crashed wmediumd. Instead Mininet-WiFi's call
+    that starts wmediumd is wrapped once: each AP's extra BSSIDs are added
+    with the AP's position and power, and to the AP's wmIfaces so they
+    follow the AP when it moves (Node.set_pos_wmediumd)."""
+    _EXTRA_BSS.clear()
+    for e in nd.get('accessPoints') or []:
+        ssids = (e.get('x') or {}).get('ssids') or []
+        if len(ssids) > 1:
+            _EXTRA_BSS[e['name']] = [s.get('bssid') for s in ssids[1:]]
+    try:
+        import mn_wifi.link as mlink
+        from mn_wifi.wmediumdConnector import (
+            WmediumdIntfRef, w_pos, w_txpower)
+    except ImportError:
+        return                        # no Mininet-WiFi (tests, editor only)
+    original = mlink.WStarter
+    if getattr(original, 'wim_bss', False):
+        return
+
+    def WStarter(**kw):
+        refs = kw.get('intfrefs') or []
+        pos = kw.get('pos') or []
+        txp = kw.get('txpowers') or []
+        aps = kw.get('isnodeaps') or []
+        aligned = len(pos) == len(refs) == len(txp)   # interference mode
+        seen = set()
+        for i, ref in enumerate(list(refs)):
+            name = ref.get_station_name()
+            if name not in _EXTRA_BSS or name in seen:
+                continue
+            seen.add(name)                # the AP's first radio only
+            node = getattr(ref, '_DynamicIntfRef__sta', None)
+            base, intf = ref.get_mac(), ref.get_intf_name()
+            if not base:
+                continue
+            for k, override in enumerate(_EXTRA_BSS[name], 1):
+                new = WmediumdIntfRef(name, '%s-%d' % (intf, k),
+                                      override or bss_mac(base, k))
+                if node is not None:              # for enforce_range
+                    node.wim_extra_bss = getattr(node, 'wim_extra_bss',
+                                                 []) + [new.get_mac()]
+                refs.append(new)
+                aps.append(1)
+                wm = getattr(node, 'wmIfaces', None)
+                if wm is not None:
+                    wm.append(new)
+                n = wm.index(new) if wm is not None else k
+                if aligned:
+                    x, y, z = pos[i].sta_pos
+                    pos.append(w_pos(new, [float(x) + n, y, z]))
+                    txp.append(w_txpower(new, txp[i].sta_txpower))
+        return original(**kw)
+    WStarter.wim_bss = True
+    mlink.WStarter = WStarter
+
+
 def hostapd_conf(base_lines, intf, ssids, sec_of, base_mac=None):
     """The AP's hostapd file with its SSIDs. base_lines: Mininet-WiFi's
     file (radio settings kept, SSID and security lines replaced)."""
     drop = ('ssid=', 'wpa', 'rsn_pairwise=', 'ieee8021x=', 'eap_', 'ca_cert=',
             'server_cert=', 'private_key=', 'auth_server', 'own_ip_addr=',
             'sae_', 'ieee80211w=', 'ignore_broadcast_ssid=', 'bss=',
-            'bssid=', 'ap_isolate=')
+            'bssid=', 'ap_isolate=', 'bridge=', 'mobility_domain=',
+            'nas_identifier=', 'r0kh=', 'r1kh=', 'r1_key_holder=',
+            'pmk_r1_push=', 'ft_', 'rsn_preauth')
     keep, stop = [], False
     for l in base_lines:
         if l.startswith('bss='):           # earlier extra BSSes: rewritten
@@ -4323,6 +5256,97 @@ def hostapd_conf(base_lines, intf, ssids, sec_of, base_mac=None):
 
 def bss_names(intf, ssids):
     return [intf if i == 0 else '%s-%d' % (intf, i) for i in range(len(ssids))]
+
+
+HOSTAPD_READY_S = 10       # seconds an AP's SSIDs may take to reach ENABLED
+
+
+def hostapd_state(status_text):
+    """The state= value of `hostapd_cli status` output ('' if absent)."""
+    for line in (status_text or '').splitlines():
+        k, _, v = line.partition('=')
+        if k.strip() == 'state':
+            return v.strip()
+    return ''
+
+
+def hostapd_bss_states(status_text, names):
+    """{interface: state} for the AP's SSID interfaces, read from the
+    `hostapd_cli -i <first interface> status` output: the 2nd, 3rd...
+    SSIDs have no control socket of their own (their bss= sections set no
+    ctrl_interface), but hostapd lists every BSS it set up as bss[i]=name.
+    '' = hostapd does not run that SSID."""
+    state = hostapd_state(status_text)
+    up = set()
+    for line in (status_text or '').splitlines():
+        k, _, v = line.partition('=')
+        if re.match(r'^bss\[\d+\]$', k.strip()):
+            up.add(v.strip())
+    return dict((n, state if (n in up or (i == 0 and state)) else '')
+                for i, n in enumerate(names))
+
+
+# NetworkManager managed the 2nd, 3rd... SSID interfaces hostapd creates in
+# the root namespace (Ubuntu ships unmanaged-devices=none; Mininet-WiFi marks
+# only the radios it creates unmanaged): it switched them to station mode
+# ("type managed", NO-CARRIER), so only each AP's first SSID was heard.
+# A NetworkManager conf.d drop-in in /run does not help: NM reads /usr/lib,
+# then /run, then /etc, so /etc's unmanaged-devices=none wins. NM leaves a
+# device alone when udev tags it NM_UNMANAGED=1, whatever its config says:
+# a runtime-only udev rule (/run, gone at reboot, removed at stop) tags the
+# simulated Wi-Fi interfaces as they appear.
+NM_UDEV_RULE = '/run/udev/rules.d/99-wim-hwsim-nm-unmanaged.rules'
+NM_UDEV_TEXT = ('# written by wifi-intelligent-mininet for one simulation\n'
+                'ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="*-wlan*", '
+                'ENV{NM_UNMANAGED}="1"\n'
+                'ACTION=="add|change", SUBSYSTEM=="net", '
+                'ENV{ID_NET_DRIVER}=="mac80211_hwsim", '
+                'ENV{NM_UNMANAGED}="1"\n'
+                # the 802.11r key network (FT_BRIDGE and its veths)
+                'ACTION=="add|change", SUBSYSTEM=="net", '
+                'KERNEL=="wimft*|*-ft|*-ftb", ENV{NM_UNMANAGED}="1"\n')
+
+
+def nm_unmanage_hwsim(run):
+    """Install NM_UDEV_RULE when NetworkManager runs. run(argv) -> (out,
+    err, code) in the root namespace. Returns a cleanup function, or None
+    when NetworkManager is not in use."""
+    if not shutil.which('nmcli') or not shutil.which('udevadm'):
+        return None
+    if run(['nmcli', '-t', '-f', 'RUNNING', 'general'])[0].strip() != \
+            'running':
+        return None
+    try:
+        os.makedirs(os.path.dirname(NM_UDEV_RULE), exist_ok=True)
+        with open(NM_UDEV_RULE, 'w') as fh:
+            fh.write(NM_UDEV_TEXT)
+    except OSError:
+        return None
+    run(['udevadm', 'control', '--reload-rules'])
+
+    def undo():
+        try:
+            os.remove(NM_UDEV_RULE)
+        except OSError:
+            pass
+        run(['udevadm', 'control', '--reload-rules'])
+    return undo
+
+
+def iw_type(info_text):
+    """The interface type in `iw dev <intf> info` output ('' if absent)."""
+    m = re.search(r'^\s*type\s+(.+?)\s*$', info_text or '', re.M)
+    return m.group(1) if m else ''
+
+
+def extra_bss_intfs(intf):
+    """Interfaces of an AP radio's 2nd, 3rd... SSIDs that exist now
+    (<intf>-1, <intf>-2...), root namespace."""
+    pat = re.compile(r'^%s-\d+$' % re.escape(intf))
+    try:
+        return sorted(n for n in os.listdir('/sys/class/net') if pat.match(n))
+    except OSError:
+        return []
 
 
 def eap_user_file(db, ssid):
@@ -4470,15 +5494,32 @@ def dhcp_vlan_names(nd):
         if v.get('name') and v.get('dhcp') in names)
 
 
+def dhcp_untagged(nd):
+    """True when a DHCP server serves the untagged network: it names no
+    VLAN and no VLAN names it (DHCP without VLANs)."""
+    nodes = set(e.get('name') for g in ('hosts', 'stations', 'cars',
+                                         'switches', 'accessPoints')
+                for e in nd.get(g) or [])
+    named = set(v.get('dhcp') for v in nd.get('vlans') or [] if v.get('dhcp'))
+    return any(d.get('node') in nodes and not d.get('vlan') and
+               d.get('name') not in named for d in nd.get('dhcp') or [])
+
+
 def dhcp_station_names(nd):
-    """Stations / cars without a static IP that get one from DHCP."""
+    """Stations / cars without a static IP that get one from DHCP: on a
+    VLAN with a server, or (a server on the untagged network) on an SSID
+    without VLAN or joined without any SSID set in the editor."""
     vlans = dhcp_vlan_names(nd)
+    untagged = dhcp_untagged(nd)
     out = set()
     for e in (nd.get('stations') or []) + (nd.get('cars') or []):
         if (e.get('params') or {}).get('ip'):
             continue
-        if any(rec.get('vlan') in vlans
-               for rec, _ in station_candidates(nd, e)):
+        cands = station_candidates(nd, e)
+        if any(rec.get('vlan') in vlans for rec, _ in cands):
+            out.add(e['name'])
+        elif untagged and (not cands or any(not rec.get('vlan')
+                                            for rec, _ in cands)):
             out.add(e['name'])
     return out
 
@@ -4486,6 +5527,9 @@ def dhcp_station_names(nd):
 def supplicant_network(rec, cred, priority=0):
     """One wpa_supplicant network block for SSID rec with cred."""
     sec = rec.get('security') or 'open'
+
+    def km(akm):                  # 802.11r when the SSID offers it
+        return ft_akms(akm) if rec.get('_ft') else akm
     n = ['ssid="%s"' % rec['ssid'], 'scan_ssid=1']
     if priority:
         n.append('priority=%d' % priority)
@@ -4493,12 +5537,13 @@ def supplicant_network(rec, cred, priority=0):
     if sec == 'open':
         n.append('key_mgmt=NONE')
     elif sec == 'wpa2-psk':
-        n += ['key_mgmt=WPA-PSK', 'psk="%s"' % pw]
+        n += ['key_mgmt=%s' % km('WPA-PSK'), 'psk="%s"' % pw]
     elif sec in ('wpa3-sae', 'wpa2-wpa3'):
-        n += ['key_mgmt=SAE', 'sae_password="%s"' % pw, 'ieee80211w=2']
+        n += ['key_mgmt=%s' % km('SAE'), 'sae_password="%s"' % pw,
+              'ieee80211w=2']
     else:
-        n += ['key_mgmt=%s' % ('WPA-EAP-SHA256' if sec == 'wpa3-enterprise'
-                               else 'WPA-EAP'),
+        n += ['key_mgmt=%s' % km('WPA-EAP-SHA256' if sec == 'wpa3-enterprise'
+                                 else 'WPA-EAP'),
               'eap=%s' % (rec.get('eap') or 'peap').upper(),
               'identity="%s"' % (cred or {}).get('identity', ''),
               'password="%s"' % pw, 'phase2="auth=MSCHAPV2"']
@@ -4669,15 +5714,19 @@ def vlan_intf(intf, v):
 
 
 # ========================================================== pure: DHCP ====
-def dhcp_setup(d, vlan, intf, work):
-    """(argv, {path: text}) to run one DhcpServer on interface intf."""
+def dhcp_setup(d, vlan, intf, work, own=None):
+    """(argv, {path: text}) to run one DhcpServer on interface intf.
+    own: the server's address with prefix ("192.168.30.10/24"): without a
+    VLAN or a range it serves its own network (DHCP without VLANs)."""
     net = ipaddress.ip_network(vlan['subnet'], strict=False) if vlan and \
         vlan.get('subnet') else None
+    if net is None and not d.get('range') and own:
+        net = ipaddress.ip_interface(own).network
     rng = d.get('range') or []
     if len(rng) != 2:
         if net is None:
-            raise ValueError('DHCP %s: needs a range or a VLAN subnet'
-                             % d.get('name'))
+            raise ValueError('DHCP %s: needs a range, a VLAN subnet or an '
+                             'address on its host' % d.get('name'))
         hosts = list(net.hosts())
         rng = [str(hosts[min(99, len(hosts) // 2)]), str(hosts[-2])]
     if net is None:
@@ -4695,6 +5744,9 @@ def dhcp_setup(d, vlan, intf, work):
                 '--port=0', '--bind-interfaces', '--interface=%s' % intf,
                 '--except-interface=lo', '--dhcp-authoritative',
                 '--dhcp-leasefile=%s.leases' % base, '--log-facility=-',
+                # own pid file: the default /var/run/dnsmasq.pid is shared by
+                # every server (and a system dnsmasq), so all but one died
+                '--pid-file=%s.pid' % base,
                 '--dhcp-range=%s,%s,%s,%ds' % (rng[0], rng[1], net.netmask,
                                                lease),
                 '--dhcp-option=option:router,%s' % gw,
@@ -4779,9 +5831,13 @@ def _addr(spec, nd, ips):
 def firewall_rules(fw, nd, ips):
     """iptables -A argument lists for chain FW_CHAIN (schema.Firewall)."""
     act = {'accept': 'ACCEPT', 'drop': 'DROP', 'reject': 'REJECT'}
+    # Answers first (most packets of a flow stop at rule 2), then packets
+    # conntrack cannot place (out-of-window TCP, stray RSTs, scans): never
+    # useful, dropped before any accept rule can let them through.
     out = [['-i', 'lo', '-j', 'ACCEPT'],
            ['-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j',
-            'ACCEPT']]
+            'ACCEPT'],
+           ['-m', 'conntrack', '--ctstate', 'INVALID', '-j', 'DROP']]
     for r in fw.get('rules') or []:
         a = []
         src, dst = _addr(r.get('src'), nd, ips), _addr(r.get('dst'), nd, ips)
@@ -4798,6 +5854,223 @@ def firewall_rules(fw, nd, ips):
             a += ['-m', 'comment', '--comment', str(r['comment'])[:200]]
         out.append(a + ['-j', act.get(r.get('action') or 'accept', 'ACCEPT')])
     out.append(['-j', 'DROP' if fw.get('default') == 'drop' else 'ACCEPT'])
+    return out
+
+
+# ========================================================== pure: NAT ====
+def _expand_pool(items, limit=64):
+    """Public pool entries ("a", "a-b") -> addresses (at most limit)."""
+    out = []
+    for it in items or []:
+        a, _, b = str(it).partition('-')
+        lo = ipaddress.ip_address(a.strip())
+        hi = ipaddress.ip_address(b.strip()) if b else lo
+        while lo <= hi and len(out) < limit:
+            out.append(str(lo))
+            lo += 1
+    return out
+
+
+def nat_inside(nat, nd, ips):
+    """Inside networks of a NAT entry as CIDRs (blank: every VLAN subnet
+    the router routes)."""
+    items = nat.get('inside') or ['vlan:%s' % v['name']
+                                  for v in nd.get('vlans') or []
+                                  if v.get('router') == nat.get('router')
+                                  and v.get('subnet') and v.get('name')]
+    return [a for a in (_addr(i, nd, ips) for i in items) if a]
+
+
+def nat_plan(nat, nd, ips, outside):
+    """(addresses to add on the outside interface, iptables argv lists)
+    for one NAT entry on its router. Chains: WIM-NAT-PRE / WIM-NAT-POST
+    (nat table), WIM-NAT-FWD (filter FORWARD, before the firewall)."""
+    mode = nat.get('mode') or 'pat'
+    inside = nat_inside(nat, nd, ips)
+    adds, rules = [], []
+    post = ['-t', 'nat', '-A', 'WIM-NAT-POST']
+    pre = ['-t', 'nat', '-A', 'WIM-NAT-PRE']
+    fwd = ['-A', 'WIM-NAT-FWD']
+    if mode == 'pat':
+        pub = nat.get('public_ip')
+        if pub:
+            adds.append(pub)
+        for src in inside:
+            rules.append(post + ['-s', src, '-o', outside, '-j'] + (
+                ['SNAT', '--to-source', pub] if pub else ['MASQUERADE']))
+    elif mode == 'dynamic':
+        pool = _expand_pool(nat.get('pool'))
+        if not pool:
+            raise ValueError('NAT %s: dynamic mode needs a public pool'
+                             % nat.get('name'))
+        adds += pool
+        rng = pool[0] if len(pool) == 1 else '%s-%s' % (pool[0], pool[-1])
+        for src in inside:
+            rules.append(post + ['-s', src, '-o', outside, '-j', 'SNAT',
+                                 '--to-source', rng])
+    else:                                                   # static 1:1
+        for inner, pub in (nat.get('static') or {}).items():
+            ip = _addr(inner, nd, ips)
+            if not ip:
+                continue
+            ip = ip.split('/')[0]
+            adds.append(pub)
+            rules += [post + ['-s', ip, '-o', outside, '-j', 'SNAT',
+                              '--to-source', pub],
+                      pre + ['-i', outside, '-d', pub, '-j', 'DNAT',
+                             '--to-destination', ip],
+                      fwd + ['-i', outside, '-d', ip, '-j', 'ACCEPT']]
+    for f in nat.get('forwards') or []:
+        ip = _addr(f.get('to'), nd, ips)
+        if not ip:
+            raise ValueError('NAT %s: forward %s/%s has no inside server'
+                             % (nat.get('name'), f.get('proto'),
+                                f.get('port')))
+        ip = ip.split('/')[0]
+        proto = f.get('proto') or 'tcp'
+        port = str(f.get('port') or '').replace('-', ':')
+        to_port = str(f.get('to_port') or '')
+        dest = ip + (':' + to_port if to_port else '')
+        rules += [pre + ['-i', outside, '-p', proto, '--dport', port, '-j',
+                         'DNAT', '--to-destination', dest] +
+                  (['-m', 'comment', '--comment', str(f['comment'])[:200]]
+                   if f.get('comment') else []),
+                  fwd + ['-i', outside, '-p', proto, '-d', ip, '--dport',
+                         (to_port or port).replace('-', ':'), '-m',
+                         'conntrack', '--ctstate', 'DNAT', '-j', 'ACCEPT']]
+    return adds, rules
+
+
+def dmz_rules(nd, router):
+    """FORWARD rules (chain WIM-DMZ) on a router: DMZ VLANs may not open
+    connections to its other VLANs (answers still pass)."""
+    vl = [v for v in nd.get('vlans') or []
+          if v.get('router') == router and v.get('subnet')]
+    out = []
+    for d in (v for v in vl if v.get('dmz')):
+        for o in vl:
+            if o is d or o.get('dmz'):
+                continue
+            out.append(['-A', 'WIM-DMZ', '-s', d['subnet'], '-d',
+                        o['subnet'], '-m', 'conntrack', '--ctstate', 'NEW',
+                        '-j', 'DROP'])
+    return out
+
+
+def _in_net(ip, cidr):
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(cidr,
+                                                                strict=False)
+    except ValueError:
+        return False
+
+
+def policy_verdict(nd, ips, src, dst, router_nets, proto='icmp', port=None):
+    """Why the topology's own policy drops a NEW packet src -> dst, or None
+    when it lets it through. Used by the startup validator so a ping that
+    the firewall is meant to drop reads BLOCKED, not FAIL.
+
+    router_nets: {device: [ip_interface]} of the devices that route (their
+    addresses). A firewall filters a packet when it is addressed to the
+    firewall (INPUT), or when it routes it: src is on one of its subnets
+    and dst is not on the same subnet as src (FORWARD). Same order as the
+    chains on the router: DMZ block (WIM-DMZ), then the rules (WIM-FW)."""
+    fws = list(nd.get('firewalls') or [])
+    for g in ('hosts', 'stations', 'accessPoints', 'switches'):
+        for e in nd.get(g) or []:
+            fw = (e.get('x') or {}).get('firewall')
+            if fw:
+                fws.append(dict(fw, node=e['name']))
+    vlans = nd.get('vlans') or []
+    for v in vlans:                       # isolated VLAN (isolation_flows)
+        if v.get('isolated') and v.get('subnet') and \
+                _in_net(src, v['subnet']) and _in_net(dst, v['subnet']) and \
+                v.get('gateway') not in (src, dst):
+            return 'VLAN %s isolates its clients' % v.get('name')
+    for name, mine in router_nets.items():
+        own = any(str(i.ip) == dst for i in mine)
+        nets = [i.network for i in mine]
+        sn = next((n for n in nets if _in_net(src, n)), None)
+        mine_src = any(str(i.ip) == src for i in mine)   # OUTPUT: open
+        routed = sn is not None and not _in_net(dst, sn) and not own \
+            and not mine_src
+        if not (own or routed):
+            continue
+        if routed:
+            for d in (v for v in vlans if v.get('dmz') and
+                      v.get('router') == name and v.get('subnet')):
+                if _in_net(src, d['subnet']) and any(
+                        _in_net(dst, o['subnet']) for o in vlans
+                        if o is not d and not o.get('dmz') and
+                        o.get('router') == name and o.get('subnet')):
+                    return '%s: DMZ %s may not open connections inward' % (
+                        name, d.get('name'))
+        for fw in fws:
+            if fw.get('node') != name:
+                continue
+            if not (fw.get('rules') or fw.get('default') == 'drop'):
+                continue
+            verdict = None
+            for k, r in enumerate(fw.get('rules') or [], 1):
+                try:
+                    s = _addr(r.get('src'), nd, ips)
+                    t = _addr(r.get('dst'), nd, ips)
+                except ValueError:
+                    continue
+                if s and not _in_net(src, s):
+                    continue
+                if t and not _in_net(dst, t):
+                    continue
+                rp = r.get('proto') or 'any'
+                if rp != 'any' and rp != proto:
+                    continue
+                if r.get('port') and rp in ('tcp', 'udp'):
+                    lo, _, hi = str(r['port']).partition('-')
+                    if port is None or not (int(lo) <= int(port) <=
+                                            int(hi or lo)):
+                        continue
+                verdict = (r.get('action') or 'accept', k, r.get('comment'))
+                break
+            if verdict is None:
+                verdict = (fw.get('default') or 'accept', 0, 'default policy')
+            action, k, why = verdict
+            if action in ('drop', 'reject'):
+                return '%s firewall %s %s%s' % (
+                    name, 'rule %d' % k if k else 'default', action,
+                    ' (%s)' % why if why else '')
+    return None
+
+
+ISO_COOKIE = '0x57494d49'          # "WIMI": client-isolation flows
+PRIO_ISO_ALLOW, PRIO_ISO_DROP = 64600, 64500
+
+
+def isolation_flows(nd):
+    """OpenFlow rules that keep the clients of an isolated VLAN apart on
+    the switches. hostapd's ap_isolate only stops traffic between clients
+    of one AP; two guests on different APs still met through the wired
+    switch (a guest pinged another guest). Same-subnet IP and ARP are
+    dropped unless the gateway is one end, so DHCP (0.0.0.0 / broadcast)
+    and the way out through the router keep working."""
+    out = []
+    for v in nd.get('vlans') or []:
+        if not v.get('isolated') or not v.get('subnet'):
+            continue
+        net = str(ipaddress.ip_network(v['subnet'], strict=False))
+        gw = v.get('gateway')
+        if gw:
+            out += ['priority=%d,ip,nw_src=%s,nw_dst=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, net, gw),
+                    'priority=%d,ip,nw_src=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, gw),
+                    'priority=%d,arp,arp_tpa=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, gw),
+                    'priority=%d,arp,arp_spa=%s,actions=NORMAL'
+                    % (PRIO_ISO_ALLOW, gw)]
+        out += ['priority=%d,ip,nw_src=%s,nw_dst=%s,actions=drop'
+                % (PRIO_ISO_DROP, net, net),
+                'priority=%d,arp,arp_spa=%s,arp_tpa=%s,actions=drop'
+                % (PRIO_ISO_DROP, net, net)]
     return out
 
 
@@ -4818,7 +6091,10 @@ class NetConfig(object):
         self.cleanups = []                # fn()
         self.problems = []
         self.hostapd = {}                 # ap name -> (conf, ssids, intf)
+        self.failed_aps = {}              # ap name -> {bss intf: state}
         self.radius_secret = ''
+        self._ft_keys = {}                # ssid -> shared FT key (per run)
+        self._ft_ports = {}               # ap name -> its FT veth end
         self._watch = None
         self._stop = threading.Event()
         self._db_stamp = None
@@ -4889,10 +6165,35 @@ class NetConfig(object):
 
     # -- main
     def apply(self):
+        # before hostapd creates the extra SSID interfaces (apply_security)
+        if any((e.get('x') or {}).get('ssids')
+               for e in self.entries('accessPoints')):
+            try:
+                undo = nm_unmanage_hwsim(self.rt._run)
+            except Exception as e:
+                undo = None
+                self.problem('NetworkManager udev rule: %s' % e)
+            if undo is not None:
+                self.cleanups.append(undo)
+                self.say('NetworkManager told to leave simulated radios '
+                         'alone (%s, removed at stop)' % NM_UDEV_RULE)
         steps = (self.apply_security, self.apply_ports, self.apply_routers,
-                 self.apply_dhcp, self.apply_firewalls, self.apply_stations,
+                 self.apply_dhcp, self.apply_firewalls,
+                 self.apply_isolation, self.apply_dmz,
+                 self.apply_nat, self.apply_uplink, self.apply_stations,
                  self.apply_commands)
-        for step in steps:
+        what = {'apply_security': 'Wi-Fi security and SSIDs (hostapd)',
+                'apply_ports': 'switch ports and VLANs',
+                'apply_routers': 'routers', 'apply_dhcp': 'DHCP servers',
+                'apply_firewalls': 'firewalls',
+                'apply_isolation': 'client isolation on the switches',
+                'apply_dmz': 'DMZ', 'apply_nat': 'NAT / PAT',
+                'apply_uplink': 'real Internet uplink',
+                'apply_stations': 'stations joining Wi-Fi',
+                'apply_commands': 'preplanned commands'}
+        for i, step in enumerate(steps):
+            startup_progress(0.62 + 0.2 * i / len(steps), 'Network settings: '
+                             + what.get(step.__name__, step.__name__))
             try:
                 step()
             except Exception as e:     # one broken section never kills the sim
@@ -4921,6 +6222,14 @@ class NetConfig(object):
                 print('*** config: could not stop %s (pid %s): %s' % (
                     ' '.join(map(str, getattr(p, 'args', [])[-3:])),
                     getattr(p, 'pid', '?'), e), flush=True)
+        # the stations' wpa_supplicant run as daemons (-B): not in procs
+        try:
+            for pid, (_, argv) in self.rt._processes().items():
+                if argv and os.path.basename(argv[0]) == 'wpa_supplicant' \
+                        and any(str(a).startswith(self.work) for a in argv):
+                    self.rt._kill(pid)
+        except Exception:
+            pass
         for fn in reversed(self.cleanups):
             try:
                 fn()
@@ -4953,6 +6262,33 @@ class NetConfig(object):
         self.write(path, eap_user_file(self._db(auth), rec['ssid']))
         return path
 
+    def _ft_port(self, ap_name):
+        """The AP's end of the FT network (created on first use)."""
+        if ap_name in self._ft_ports:
+            return self._ft_ports[ap_name]
+        if not self._ft_ports:
+            self.rt._run(['ip', 'link', 'del', FT_BRIDGE], 5)   # stale
+            if not self.run(None, ['ip', 'link', 'add', FT_BRIDGE, 'type',
+                                   'bridge']):
+                return None
+            self.run(None, ['ip', 'link', 'set', FT_BRIDGE, 'up'])
+            self.cleanups.append(lambda: self.rt._run(
+                ['ip', 'link', 'del', FT_BRIDGE], 5))
+        end, peer = '%s-ft' % ap_name, '%s-ftb' % ap_name
+        self.rt._run(['ip', 'link', 'del', end], 5)
+        ok = (self.run(None, ['ip', 'link', 'add', end, 'type', 'veth',
+                              'peer', 'name', peer]) and
+              self.run(None, ['ip', 'link', 'set', peer, 'master',
+                              FT_BRIDGE]))
+        if not ok:
+            return None
+        for i in (end, peer):
+            self.run(None, ['ip', 'link', 'set', i, 'up'])
+        self.cleanups.append(lambda end=end: self.rt._run(
+            ['ip', 'link', 'del', end], 5))
+        self._ft_ports[ap_name] = end
+        return end
+
     def apply_security(self):
         vlans = vlan_by_name(self.nd)
         for e in self.entries('accessPoints'):
@@ -4964,9 +6300,20 @@ class NetConfig(object):
             if intf is None:
                 continue
             certs = None
-            for s in ssids:
+            for i, s in enumerate(ssids):
                 s['_isolated'] = bool((vlans.get(s.get('vlan')) or {}).get(
                     'isolated'))
+                if ft_on(self.nd, s):
+                    port = self._ft_port(ap.name)
+                    if port is None:
+                        self.problem('%s: no FT network; %s without 802.11r'
+                                     % (e['name'], s['ssid']))
+                    else:
+                        key = self._ft_keys.setdefault(
+                            s['ssid'], secrets.token_hex(32))
+                        s['_ft'] = {'md': ft_mobility_domain(s['ssid']),
+                                    'key': key, 'iface': port,
+                                    'nas': '%s.%d.wim' % (e['name'], i)}
                 if s.get('security') in ENTERPRISE:
                     a = self.auth(s.get('auth'))
                     if a is None:
@@ -4990,8 +6337,22 @@ class NetConfig(object):
             mac = getattr(intf, 'mac', None)
             lines = hostapd_conf(base, intf.name, ssids, sec_of, mac)
             self.write(conf, '\n'.join(lines) + '\n')
-            self.hostapd[e['name']] = (conf, ssids, intf.name)
-            self._restart_hostapd(ap, conf, intf.name)
+            names = bss_names(intf.name, ssids)
+            started = self._restart_hostapd(ap, conf, intf.name, names[1:])
+            # hostapd -B can exit 0 and fail a moment later (e.g. "Failed to
+            # set beacon parameters"): only an AP whose every SSID reports
+            # ENABLED serves stations (apply_stations, auth_reload).
+            states = self._wait_bss(ap, names) if started else {}
+            if started and all(s == 'ENABLED' for s in states.values()):
+                self.hostapd[e['name']] = (conf, ssids, intf.name)
+            else:
+                self.failed_aps[e['name']] = states
+                self.problem('%s: hostapd is not serving its SSIDs (%s); '
+                             'stations will not be offered this AP' % (
+                                 e['name'], ', '.join(
+                                     '%s %s' % (n, s or 'not running')
+                                     for n, s in states.items())
+                                 or 'hostapd did not start'))
             intf.ssid = ssids[0]['ssid']
             for name, rec in zip(bss_names(intf.name, ssids), ssids):
                 v = vlans.get(rec.get('vlan'))
@@ -5001,9 +6362,38 @@ class NetConfig(object):
                 if v:
                     self.run(None, ovs_port_cmd(name, {'mode': 'access',
                                                        'vlan': v['id']}))
-            self.say('%s: %s' % (e['name'], ', '.join(
-                '%s (%s)' % (s['ssid'], s.get('security', 'open'))
-                for s in ssids)))
+            self.say('%s: %s%s' % (e['name'], ', '.join(
+                '%s (%s%s)' % (s['ssid'], s.get('security', 'open'),
+                               ', 802.11r' if s.get('_ft') else '')
+                for s in ssids), '' if e['name'] in self.hostapd
+                else ' -- NOT SERVING (hostapd failed)'))
+
+    def _bss_states(self, ap, names):
+        """{interface: hostapd state} of the AP's SSIDs; '' when hostapd
+        does not run that SSID (see hostapd_bss_states)."""
+        text, _, code = self.rt._pexec(
+            ap, ['hostapd_cli', '-i', names[0], 'status'], timeout=3)
+        states = hostapd_bss_states(text if code == 0 else '', names)
+        for name, st in states.items():     # hostapd keeps listing a BSS
+            if st == 'ENABLED':             # something switched to station
+                info, _, c = self.rt._pexec(ap, ['iw', 'dev', name, 'info'],
+                                            timeout=3)
+                t = iw_type(info) if c == 0 else ''
+                if t and t != 'AP':
+                    states[name] = 'type %s' % t
+        return states
+
+    def _wait_bss(self, ap, names, timeout=HOSTAPD_READY_S):
+        """Poll until every SSID of the AP is ENABLED or timeout; returns
+        the last states. hostapd passes through COUNTRY_UPDATE / HT_SCAN /
+        ACS before ENABLED."""
+        end = time.monotonic() + timeout
+        while True:
+            states = self._bss_states(ap, names)
+            if all(s == 'ENABLED' for s in states.values()) or \
+                    time.monotonic() >= end:
+                return states
+            self.rt._sleep(0.3)
 
     def _hostapd_pids(self, conf, intf=None):
         """hostapd processes on this file, and (intf given) leftovers of
@@ -5018,14 +6408,30 @@ class NetConfig(object):
                     (tail and os.path.basename(a).endswith(tail))
                     for a in argv[1:])]
 
-    def _restart_hostapd(self, ap, conf, intf):
-        for pid in self._hostapd_pids(conf, intf):
+    def _kill_supplicant(self, conf):
+        """End the wpa_supplicant started on this station file."""
+        for pid, (_, argv) in self.rt._processes().items():
+            if argv and os.path.basename(argv[0]) == 'wpa_supplicant' and \
+                    conf in argv:
+                self.rt._kill(pid)
+
+    def _restart_hostapd(self, ap, conf, intf, extra=()):
+        """extra: the interfaces of the AP's other SSIDs (intf-1, intf-2...).
+        The old hostapd removes them as it exits; a new one started before
+        that fails with "Could not connect to kernel driver" on one of them
+        (seen on a random AP each run)."""
+        pids = self._hostapd_pids(conf, intf)
+        for pid in pids:
             self.rt._kill(pid)
         for _ in range(25):
-            if not os.path.exists('/var/run/hostapd/%s' % intf):
+            if not os.path.exists('/var/run/hostapd/%s' % intf) and \
+                    not any(os.path.exists('/proc/%d' % p) for p in pids):
                 break
             self.rt._sleep(0.2)
-        self.run(ap, ['hostapd', '-B', conf], timeout=20)
+        for name in extra:                   # left behind: remove it
+            if os.path.exists('/sys/class/net/%s' % name):
+                self.rt._run(['iw', 'dev', name, 'del'])
+        return self.run(ap, ['hostapd', '-B', conf], timeout=20)
 
     def start_radius(self, auth):
         if self.radius_secret:
@@ -5211,8 +6617,32 @@ class NetConfig(object):
                 mode = 'trunk'
             for argv in router_plan(self.nd, name, intf, mode):
                 self.run(node, argv)
+            if mode == 'trunk':
+                self._move_trunk_ip(node, intf)
             self.router_intf = getattr(self, 'router_intf', {})
             self.router_intf[name] = (intf, mode)
+
+    def _move_trunk_ip(self, node, intf):
+        """A trunk carries tagged frames only: the router's own address
+        (params.ip, on the untagged port) shares a VLAN subnet with the
+        VLAN interface, so replies left untagged and the switch dropped
+        them (h1 -> r1 failed). Move it onto that VLAN's interface."""
+        try:
+            ip, plen = node.intf(intf).IP(), node.intf(intf).prefixLen
+        except Exception:
+            return
+        if not ip:
+            return
+        for v in self.entries('vlans'):
+            if not v.get('subnet') or v.get('id') is None:
+                continue
+            if ipaddress.ip_address(ip) in ipaddress.ip_network(
+                    v['subnet'], strict=False):
+                self.run(node, ['ip', 'addr', 'del', '%s/%s' % (ip, plen),
+                                'dev', intf])
+                self.run(node, ['ip', 'addr', 'add', '%s/%s' % (ip, plen),
+                                'dev', vlan_intf(intf, v)])
+                return
 
     def _dhcp_intf(self, node, vlan):
         ri = getattr(self, 'router_intf', {}).get(node.name)
@@ -5237,7 +6667,14 @@ class NetConfig(object):
                 (v for v in vlans.values() if d.get('name') and
                  v.get('dhcp') == d.get('name')), None)
             intf = self._dhcp_intf(node, vlan)
-            argv, files = dhcp_setup(d, vlan, intf, self.work)
+            own = None
+            try:                          # the server's own network
+                i = node.intf(intf)
+                if i.IP():
+                    own = '%s/%s' % (i.IP(), i.prefixLen)
+            except Exception:
+                pass
+            argv, files = dhcp_setup(d, vlan, intf, self.work, own)
             for p, text in files.items():
                 self.write(p, text, 0o644)
             log = os.path.join(self.work, 'dhcp-%s.log' % d.get('name'))
@@ -5264,6 +6701,241 @@ class NetConfig(object):
             self.problem('DHCP %s (%s) stopped at once with code %s: %s%s' % (
                 d.get('name'), d.get('software') or 'dnsmasq',
                 code, tail[0] if tail else 'no output', hint))
+
+    def _chain(self, node, table, chain, hook, first=False):
+        """An own iptables chain, emptied, jumped to from hook once."""
+        ipt = ['iptables', '-w'] + (['-t', table] if table else [])
+        self.rt._pexec(node, ipt + ['-N', chain])
+        self.run(node, ipt + ['-F', chain])
+        if self.rt._pexec(node, ipt + ['-C', hook, '-j', chain])[2] != 0:
+            self.run(node, ipt + (['-I', hook, '1'] if first else
+                                  ['-A', hook]) + ['-j', chain])
+        if first and not table and self.rt._pexec(
+                node, ipt + ['-C', hook, '-j', CHAIN])[2] == 0:
+            # the ban / allow lists (WIM-LISTS) must stay in front: a chain
+            # inserted at 1 after them (WIM-DMZ, WIM-NAT-FWD) put its ACCEPT
+            # first, so a banned address still reached a forwarded port
+            self.run(node, ipt + ['-D', hook, '-j', CHAIN])
+            self.run(node, ipt + ['-I', hook, '1', '-j', CHAIN])
+
+    def _outside(self, router, nat):
+        """The router's interface towards the Internet: the one named, else
+        its link to the host with the cloud role."""
+        if nat.get('outside'):
+            return nat['outside']
+        clouds = set(h['name'] for h in self.entries('hosts')
+                     if (h.get('x') or {}).get('role') == 'cloud')
+        for _e, (i1, i2) in self._links():
+            for mine, other in ((i1, i2), (i2, i1)):
+                if mine.node.name == router and other.node.name in clouds:
+                    return mine.name
+        raise ValueError('NAT %s: no outside interface (link %s to a host '
+                         'marked as the Internet, or set Outside interface)'
+                         % (nat.get('name'), router))
+
+    def apply_dmz(self):
+        for router in sorted(set(v.get('router') for v in self.entries(
+                'vlans') if v.get('dmz') and v.get('router'))):
+            node = self.node(router)
+            if node is None:
+                self.problem('DMZ: router %s does not exist' % router)
+                continue
+            self._chain(node, None, 'WIM-DMZ', 'FORWARD', first=True)
+            for r in dmz_rules(self.nd, router):
+                self.run(node, ['iptables', '-w'] + r)
+            self.say('DMZ on %s: %s' % (router, ', '.join(
+                v['name'] for v in self.entries('vlans')
+                if v.get('dmz') and v.get('router') == router)))
+
+    def apply_nat(self):
+        ips = self.ips()
+        for nat in self.entries('nat'):
+            router = nat.get('router')
+            node = self.node(router)
+            if node is None:
+                self.problem('NAT %s: router %r does not exist'
+                             % (nat.get('name'), router))
+                continue
+            out = self._outside(router, nat)
+            adds, rules = nat_plan(nat, self.nd, ips, out)
+            self.run(node, ['sysctl', '-w', 'net.ipv4.ip_forward=1'])
+            self._chain(node, 'nat', 'WIM-NAT-PRE', 'PREROUTING')
+            self._chain(node, 'nat', 'WIM-NAT-POST', 'POSTROUTING')
+            self._chain(node, None, 'WIM-NAT-FWD', 'FORWARD', first=True)
+            for ip in adds:                   # the router answers for them
+                self.run(node, ['ip', 'addr', 'replace', ip + '/32', 'dev',
+                                out])
+            for r in rules:
+                self.run(node, ['iptables', '-w'] + r)
+            self.say('NAT %s on %s (%s via %s): %d rule%s, %d port forward%s'
+                     % (nat.get('name'), router, nat.get('mode') or 'pat',
+                        out, len(rules), '' if len(rules) == 1 else 's',
+                        len(nat.get('forwards') or []),
+                        '' if len(nat.get('forwards') or []) == 1 else 's'))
+
+    def apply_uplink(self):
+        """Real Internet through the host computer for the host marked
+        x.uplink (opt-in). Undone at stop: the veth, both rule chains and
+        the computer's ip_forward setting. Names (DNS) are not handled:
+        reach the Internet by IP address."""
+        hosts = [e for e in self.entries('hosts')
+                 if (e.get('x') or {}).get('uplink')]
+        if not hosts:
+            return
+        if len(hosts) > 1:
+            self.problem('uplink: only one host can have the real Internet '
+                         '(%s); using %s' % (', '.join(h['name'] for h in
+                                                       hosts),
+                                             hosts[0]['name']))
+        name = hosts[0]['name']
+        node = self.node(name)
+        if node is None:
+            self.problem('uplink: host %s does not exist' % name)
+            return
+        if not self.entries('nat'):
+            self.problem('uplink: no NAT section: inside addresses reach %s '
+                         'untranslated and its replies now leave through the '
+                         'computer; add PAT on the router towards %s'
+                         % (name, name))
+        transit = ipaddress.ip_network('%s/%d' % (UPLINK_NET[0], UPLINK_PLEN),
+                                       strict=False)
+        for v in self.entries('vlans'):
+            if v.get('subnet') and ipaddress.ip_network(
+                    v['subnet'], strict=False).overlaps(transit):
+                self.problem('uplink: VLAN %s (%s) overlaps the uplink link '
+                             '%s; not connected' % (v.get('name'),
+                                                    v['subnet'], transit))
+                return
+        out, _, code = self.rt._run(['ip', '-j', 'route', 'show', 'default'])
+        try:
+            dev = json.loads(out)[0]['dev'] if code == 0 else None
+        except (ValueError, IndexError, KeyError):
+            dev = None
+        if not dev:
+            self.problem('uplink: this computer has no default route (is it '
+                         'online?); %s stays a simulated Internet' % name)
+            return
+        peer = ('%s-up' % name)[:15]
+        # leftovers of a simulation that did not stop cleanly
+        self.rt._run(['ip', 'link', 'del', UPLINK_ROOT])
+        ok = (self.run(None, ['ip', 'link', 'add', UPLINK_ROOT, 'type',
+                              'veth', 'peer', 'name', peer]) and
+              self.run(None, ['ip', 'link', 'set', peer, 'netns',
+                              str(node.pid)]))
+        self.cleanups.append(
+            lambda: self.rt._run(['ip', 'link', 'del', UPLINK_ROOT]))
+        if not ok:
+            return
+        cidr = lambda ip: '%s/%d' % (ip, UPLINK_PLEN)
+        steps = [
+            (None, ['ip', 'addr', 'add', cidr(UPLINK_NET[0]), 'dev',
+                    UPLINK_ROOT]),
+            (None, ['ip', 'link', 'set', UPLINK_ROOT, 'up']),
+            (node, ['ip', 'addr', 'add', cidr(UPLINK_NET[1]), 'dev', peer]),
+            (node, ['ip', 'link', 'set', peer, 'up']),
+            # the cloud host: everything not local goes to the computer,
+            # translated to its uplink address
+            (node, ['ip', 'route', 'replace', 'default', 'via',
+                    UPLINK_NET[0], 'dev', peer]),
+            (node, ['sysctl', '-w', 'net.ipv4.ip_forward=1']),
+            (node, ['iptables', '-w', '-t', 'nat', '-A', 'POSTROUTING',
+                    '-o', peer, '-j', 'MASQUERADE'])]
+        for where, argv in steps:
+            if not self.run(where, argv):
+                return
+        # the computer: forward and translate the uplink address only
+        fwd_before = self.rt._run(['sysctl', '-n',
+                                   'net.ipv4.ip_forward'])[0].strip()
+        ipt = ['iptables', '-w']
+        for table, chain, hook in ((None, UPLINK_FWD, 'FORWARD'),
+                                   ('nat', UPLINK_NAT, 'POSTROUTING')):
+            t = ['-t', table] if table else []
+            self.rt._run(ipt + t + ['-N', chain])
+            self.rt._run(ipt + t + ['-F', chain])
+            while self.rt._run(ipt + t + ['-D', hook, '-j', chain])[2] == 0:
+                pass                                # stale hooks
+            if not self.run(None, ipt + t + ['-I', hook, '1', '-j', chain]):
+                return
+
+            def undo(t=t, chain=chain, hook=hook):
+                while self.rt._run(ipt + t + ['-D', hook, '-j',
+                                              chain])[2] == 0:
+                    pass
+                self.rt._run(ipt + t + ['-F', chain])
+                self.rt._run(ipt + t + ['-X', chain])
+            self.cleanups.append(undo)
+        src = str(transit)
+        rules = [
+            ipt + ['-A', UPLINK_FWD, '-i', UPLINK_ROOT, '-o', dev, '-s', src,
+                   '-j', 'ACCEPT'],
+            ipt + ['-A', UPLINK_FWD, '-i', dev, '-o', UPLINK_ROOT, '-m',
+                   'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j',
+                   'ACCEPT'],
+            ipt + ['-t', 'nat', '-A', UPLINK_NAT, '-s', src, '-o', dev, '-j',
+                   'MASQUERADE']]
+        for argv in rules:
+            if not self.run(None, argv):
+                return
+        if fwd_before != '1':
+            self.run(None, ['sysctl', '-w', 'net.ipv4.ip_forward=1'])
+            self.cleanups.append(lambda v=fwd_before or '0': self.rt._run(
+                ['sysctl', '-w', 'net.ipv4.ip_forward=%s' % v]))
+        self.say('uplink: %s reaches the real Internet through this computer '
+                 '(%s via %s); undone at stop' % (name, UPLINK_ROOT, dev))
+        self._uplink_dns(node, hosts[0])
+
+    def _uplink_dns(self, node, entry):
+        """A resolver on the uplink host and a private /etc/resolv.conf in
+        every simulated device naming it (see UPLINK_DNS_DEFAULT)."""
+        x = entry.get('x') or {}
+        upstream = [s for s in (x.get('uplink_dns') or UPLINK_DNS_DEFAULT)
+                    if s]
+        ip = ((entry.get('params') or {}).get('ip') or '').split('/')[0]
+        if not ip:
+            try:
+                ip = node.IP()
+            except Exception:
+                ip = None
+        if not ip:
+            self.problem('uplink DNS: %s has no address for a resolver; '
+                         'names do not resolve (IP addresses work)'
+                         % entry['name'])
+            return
+        base = os.path.join(self.work, 'dns-%s' % entry['name'])
+        self.spawn(node, uplink_dns_argv(ip, upstream, base), base + '.log')
+        resolv = self.write(os.path.join(self.work, 'resolv.conf'),
+                            '# simulated devices (wifi-intelligent-mininet)\n'
+                            'nameserver %s\n' % ip, 0o644)
+        try:
+            with open('/etc/resolv.conf') as fh:
+                host_before = fh.read()
+        except OSError:
+            host_before = None
+        done, skipped = [], []
+        nodes = (list(getattr(self.net, 'hosts', None) or []) +
+                 list(getattr(self.net, 'stations', None) or []) +
+                 list(getattr(self.net, 'cars', None) or []))
+        for n in nodes:
+            if same_mount_ns(getattr(n, 'pid', None)):
+                skipped.append(n.name)      # e.g. an AP in the root namespace
+                continue
+            if not self.run(n, ['mount', '--bind', resolv,
+                                '/etc/resolv.conf']):
+                continue
+            done.append(n)
+            if len(done) == 1 and host_before is not None:
+                with open('/etc/resolv.conf') as fh:
+                    if fh.read() != host_before:    # it leaked: undo, stop
+                        self.rt._pexec(n, ['umount', '/etc/resolv.conf'])
+                        self.problem('uplink DNS: the private resolv.conf '
+                                     'reached this computer; undone, DNS '
+                                     'left as it was')
+                        return
+        self.say('uplink DNS: resolver on %s (%s, forwarding to %s); %d '
+                 'devices use it%s' % (
+                     entry['name'], ip, ', '.join(upstream), len(done),
+                     '' if not skipped else ' (not in a namespace: %s)'
+                     % ', '.join(sorted(skipped))))
 
     def apply_firewalls(self):
         ips = self.ips()
@@ -5298,6 +6970,27 @@ class NetConfig(object):
                     self.rt.ip_lists.get(node.name, {}).get('allowed'):
                 self.rt._apply_lists(node.name)   # WIM-LISTS, before WIM-FW
 
+    def apply_isolation(self):
+        """isolation_flows on every Open vSwitch switch and AP bridge."""
+        flows = isolation_flows(self.nd)
+        if not flows:
+            return
+        done = []
+        for e in self.entries('switches') + self.entries('accessPoints'):
+            node = self.node(e['name'])
+            if node is None or not self.rt._is_ovs(node):
+                continue
+            self.rt._ofctl(node, 'del-flows', node.name,
+                           'cookie=%s/-1' % ISO_COOKIE)
+            for f in flows:
+                self.rt._ofctl(node, 'add-flow', node.name,
+                               'cookie=%s,%s' % (ISO_COOKIE, f))
+            done.append(node.name)
+        if done:
+            self.say('client isolation (%s) on %s' % (', '.join(
+                v['name'] for v in self.nd.get('vlans') or []
+                if v.get('isolated')), ', '.join(done)))
+
     def _ssid_rec(self, ssid):
         for e in self.entries('accessPoints'):
             for s in (e.get('x') or {}).get('ssids') or []:
@@ -5305,16 +6998,45 @@ class NetConfig(object):
                     return s, e['name']
         return None, None
 
+    def _dhcp_client(self, sta, name, intf=None):
+        """busybox udhcpc on the station's Wi-Fi radio (or first one)."""
+        intf = intf or self.rt._wintf(sta)
+        if intf is None:
+            return self.problem('%s: no Wi-Fi interface for DHCP' % name)
+        hook = os.path.join(self.work, 'udhcpc.script')
+        if not os.path.exists(hook):
+            self.write(hook, UDHCPC_SCRIPT, 0o755)
+        # busybox defaults (3 discovers, then 20 s idle) lost a whole round
+        # while an EAP login was still running, so a station of an
+        # enterprise SSID could miss the startup window: 5 discovers 2 s
+        # apart, 3 s pause, i.e. a new try every ~13 s.
+        self.spawn(sta, ['busybox', 'udhcpc', '-f', '-i', intf.name,
+                         '-t', '5', '-T', '2', '-A', '3',
+                         '-s', hook, '-x', 'hostname:%s' % name],
+                   os.path.join(self.work, 'udhcpc-%s.log' % name))
+
     def apply_stations(self):
         vlans = vlan_by_name(self.nd)
         dhcp_names = dhcp_station_names(self.nd)
         for e in self.entries('stations') + self.entries('cars'):
             cred = (e.get('x') or {}).get('credentials') or {}
-            # only SSIDs an AP really serves (one whose security step
-            # failed broadcasts nothing new)
-            cands = [(r, ap) for r, ap in station_candidates(self.nd, e)
-                     if ap in self.hostapd]
+            # SSIDs an AP really serves first (one whose security step
+            # failed broadcasts nothing new). If none of them serves, keep
+            # all: wpa_supplicant matches SSIDs, not APs, and a station
+            # left unconfigured hides the real fault.
+            every = station_candidates(self.nd, e)
+            cands = [(r, ap) for r, ap in every if ap in self.hostapd]
+            if every and not cands:
+                failed = sorted(set(ap for _, ap in every
+                                    if ap in self.failed_aps))
+                if failed:
+                    self.problem('%s: no serving AP offers its SSIDs (not '
+                                 'serving: %s); joining anyway' % (
+                                     e['name'], ', '.join(failed)))
+                    cands = every
             sta = self.node(e['name'])
+            if sta is not None and not cands and e['name'] in dhcp_names:
+                self._dhcp_client(sta, e['name'])   # untagged DHCP, no SSID
             if not cands or sta is None:
                 continue
             rec, ap = cands[0]
@@ -5328,20 +7050,25 @@ class NetConfig(object):
             # install_wifi_fixes)
             intf.wim_managed = True
             self.rt._run(['pkill', '-f', 'wpa_supplicant.*%s' % intf.name])
+            recs = [dict(r, _ft=True) if ft_on(self.nd, r) else r
+                    for r, _ in cands]
             conf = self.write(os.path.join(self.work, 'sta-%s.conf'
                                            % e['name']),
-                              supplicant_conf([r for r, _ in cands], cred))
-            self.run(sta, ['wpa_supplicant', '-B', '-D', 'nl80211', '-i',
-                           intf.name, '-c', conf])
+                              supplicant_conf(recs, cred))
+            # its log (-f, info level: events, no keys) tells why a join
+            # failed (force_connect prints the last events)
+            log = os.path.join(self.work, 'sta-%s.log' % e['name'])
+            intf.wim_log = log
+            self.run(sta, ['wpa_supplicant', '-B', '-t', '-D', 'nl80211',
+                           '-i', intf.name, '-c', conf, '-f', log])
+            # -B detaches it from self.procs: stop() kills it by its file
+            self.cleanups.append(lambda conf=conf: self._kill_supplicant(
+                conf))
+            if cred.get('manual'):           # joins only when told
+                intf.wim_manual = True
+                self.run(sta, ['wpa_cli', '-i', intf.name, 'disconnect'])
             if e['name'] in dhcp_names:
-                hook = os.path.join(self.work, 'udhcpc.script')
-                if not os.path.exists(hook):
-                    self.write(hook, UDHCPC_SCRIPT, 0o755)
-                self.spawn(sta, ['busybox', 'udhcpc', '-f', '-i', intf.name,
-                                 '-s', hook,
-                                 '-x', 'hostname:%s' % e['name']],
-                           os.path.join(self.work, 'udhcpc-%s.log'
-                                        % e['name']))
+                self._dhcp_client(sta, e['name'], intf)
             v = vlans.get(rec.get('vlan'))
             others = sorted(set(r['ssid'] for r, _ in cands) - {ssid})
             if others:
@@ -5388,7 +7115,7 @@ class NetConfig(object):
 
 
 def has_sections(nd):
-    if any(nd.get(k) for k in ('vlans', 'firewalls', 'dhcp', 'auth')):
+    if any(nd.get(k) for k in ('vlans', 'firewalls', 'dhcp', 'auth', 'nat')):
         return True
     return any((e.get('x') or {}) for k in ('accessPoints', 'stations', 'cars',
                                            'hosts', 'switches')
@@ -5507,14 +7234,221 @@ def stop_at_walls(walls, a, b, margin=WALL_MARGIN):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
-class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps):
+# ==========================================================================
+# simulator API: add-on connections
+# ==========================================================================
+# An outside script (an add-on) connects with the id and key, then asks for
+# an add-on connection: addon_register(name, description, functions=[...]).
+# The user confirms it in the 3D viewer; accepted, the add-on gets a panel
+# with a button per function. Buttons reach the script through
+# addon_wait() (long poll), the script answers with addon_result() and can
+# write to the panel with addon_log(). Either side closes it at any time
+# (addon_close(), or the panel's Disconnect / its window closed). While it
+# is connected the script uses the whole API: every device, every setting.
+#
+# A function: {"name": "optimize", "label": "Optimize now", "description":
+#   "...", "color": "#2563eb", "text_color": "#ffffff",
+#   "icon": "wifi" | {"builtin": "wifi"} | {"path": "/x/y.png"} |
+#           {"data": "<base64 PNG / GIF>"}}
+ADDON_TIMEOUT_S = 45.0      # no addon_wait for this long: the script is gone
+ADDON_MAX_FUNCTIONS = 24
+
+
+def _clean_icon(icon):
+    """Accepted icon specs (see above), anything else dropped."""
+    if isinstance(icon, str):
+        return {'builtin': icon} if icon in ICON_NAMES else None
+    if not isinstance(icon, dict):
+        return None
+    if icon.get('builtin') in ICON_NAMES:
+        return {'builtin': icon['builtin']}
+    if isinstance(icon.get('path'), str):
+        return {'path': icon['path']}
+    if isinstance(icon.get('data'), str) and len(icon['data']) < 400000:
+        return {'data': icon['data']}
+    return None
+
+
+def _clean_color(c, default):
+    return c if isinstance(c, str) and re.fullmatch(
+        r'#[0-9a-fA-F]{6}', c) else default
+
+
+class Addons(object):
+    """Add-on connections of the simulator API (mixed into Runtime)."""
+
+    ADDON_API = ('addon_register', 'addon_wait', 'addon_result', 'addon_log',
+                 'addon_close', 'addon_list')
+    ADDON_DIRECT = ADDON_API              # no node access: never queued
+
+    def _addons(self):
+        if not hasattr(self, '_addon_tab'):
+            self._addon_tab = {}
+            self._addon_lock = threading.Condition()
+            self._addon_ids = itertools.count(1)
+            threading.Thread(target=self._addon_sweep, daemon=True,
+                             name='simapi-addons').start()
+        return self._addon_tab
+
+    def _to_viewer(self, msg):
+        q = getattr(self.gui, '_to_win', None)
+        if q is None:
+            return False
+        try:
+            q.put(msg)
+            return True
+        except Exception:
+            return False
+
+    def addon_register(self, name, description='', functions=(),
+                       version='', author='', icon=None, color=None):
+        """Ask for an add-on connection; the user confirms it in the viewer.
+        Returns {"addon_id": ..., "state": "pending"}; addon_wait() then
+        reports "accepted" or "rejected"."""
+        tab = self._addons()
+        if getattr(self.gui, '_to_win', None) is None:
+            raise ApiError(E_FAILED, 'no 3D viewer to confirm the add-on in')
+        fns, seen = [], set()
+        for f in list(functions or [])[:ADDON_MAX_FUNCTIONS]:
+            if not isinstance(f, dict) or not f.get('name') or \
+                    f['name'] in seen:
+                continue
+            seen.add(f['name'])
+            fns.append({'name': str(f['name'])[:64],
+                        'label': str(f.get('label') or f['name'])[:48],
+                        'description': str(f.get('description') or '')[:400],
+                        'color': _clean_color(f.get('color'), '#2563eb'),
+                        'text_color': _clean_color(f.get('text_color'),
+                                                   '#ffffff'),
+                        'icon': _clean_icon(f.get('icon'))})
+        if not fns:
+            raise ApiError(-32602, 'an add-on needs at least one function')
+        with self._addon_lock:
+            aid = 'a%d' % next(self._addon_ids)
+            tab[aid] = {'id': aid, 'state': 'pending', 'events': [],
+                        'seen': time.time(),
+                        'info': {'name': str(name)[:60],
+                                 'description': str(description)[:1000],
+                                 'version': str(version)[:20],
+                                 'author': str(author)[:60],
+                                 'icon': _clean_icon(icon),
+                                 'color': _clean_color(color, '#2563eb')},
+                        'functions': fns, 'calls': itertools.count(1)}
+        self._to_viewer({'type': 'addon_request', 'id': aid,
+                         'info': tab[aid]['info'], 'functions': fns})
+        return {'addon_id': aid, 'state': 'pending'}
+
+    def _addon(self, addon_id):
+        a = self._addons().get(addon_id)
+        if a is None:
+            raise ApiError(-32602, 'no add-on %r' % addon_id)
+        return a
+
+    def _addon_push(self, a, event):
+        with self._addon_lock:
+            a['events'].append(event)
+            self._addon_lock.notify_all()
+
+    def addon_wait(self, addon_id, timeout_s=20.0):
+        """Next events for the add-on (waits up to timeout_s): accepted,
+        rejected, invoke {function, call_id}, closed {reason}."""
+        a = self._addon(addon_id)
+        end = time.time() + max(0.0, min(float(timeout_s), 30.0))
+        with self._addon_lock:
+            a['seen'] = time.time()
+            while not a['events'] and time.time() < end and \
+                    a['state'] != 'gone':
+                self._addon_lock.wait(min(1.0, end - time.time()))
+                a['seen'] = time.time()
+            out, a['events'] = a['events'], []
+        return out
+
+    def addon_result(self, addon_id, call_id, ok=True, message=''):
+        """The function the user pressed has finished: shown on its panel."""
+        a = self._addon(addon_id)
+        self._to_viewer({'type': 'addon_event', 'id': addon_id,
+                         'call_id': call_id, 'ok': bool(ok),
+                         'text': str(message)[:2000], 'done': True})
+        return True
+
+    def addon_log(self, addon_id, message, level='info'):
+        """A line in the add-on's panel log (level info / warn / error)."""
+        a = self._addon(addon_id)
+        if a['state'] != 'accepted':
+            return False
+        self._to_viewer({'type': 'addon_event', 'id': addon_id,
+                         'text': str(message)[:2000],
+                         'level': level if level in ('info', 'warn', 'error')
+                         else 'info'})
+        return True
+
+    def addon_close(self, addon_id, reason='closed by the add-on'):
+        a = self._addons().get(addon_id)
+        if a is None or a['state'] == 'gone':
+            return False
+        self._addon_end(a, reason, tell_script=False)
+        return True
+
+    def addon_list(self):
+        return [{'id': a['id'], 'name': a['info']['name'],
+                 'state': a['state']} for a in self._addons().values()
+                if a['state'] != 'gone']
+
+    # -- from the viewer (WifiGUI._handle)
+    def addon_decision(self, addon_id, accepted):
+        a = self._addons().get(addon_id)
+        if a is None or a['state'] != 'pending':
+            return
+        a['state'] = 'accepted' if accepted else 'gone'
+        self._addon_push(a, {'type': 'accepted' if accepted else 'rejected'})
+        if accepted:
+            self._to_viewer({'type': 'addon_panel', 'id': addon_id,
+                             'info': a['info'], 'functions': a['functions']})
+
+    def addon_invoke(self, addon_id, function):
+        a = self._addons().get(addon_id)
+        if a is None or a['state'] != 'accepted':
+            return
+        if function not in [f['name'] for f in a['functions']]:
+            return
+        call = next(a['calls'])
+        self._addon_push(a, {'type': 'invoke', 'function': function,
+                             'call_id': call})
+
+    def addon_user_close(self, addon_id):
+        a = self._addons().get(addon_id)
+        if a is not None and a['state'] != 'gone':
+            self._addon_end(a, 'closed in the simulation', tell_script=True)
+
+    def _addon_end(self, a, reason, tell_script):
+        a['state'] = 'gone'
+        if tell_script:
+            self._addon_push(a, {'type': 'closed', 'reason': reason})
+        else:
+            with self._addon_lock:
+                self._addon_lock.notify_all()
+        self._to_viewer({'type': 'addon_closed', 'id': a['id'],
+                         'reason': reason})
+
+    def _addon_sweep(self):
+        while True:
+            time.sleep(5)
+            now = time.time()
+            for a in list(self._addon_tab.values()):
+                if a['state'] != 'gone' and now - a['seen'] > ADDON_TIMEOUT_S:
+                    self._addon_end(a, 'the add-on stopped answering',
+                                    tell_script=True)
+
+
+class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps, Addons):
     """Live view and control of one Mininet-WiFi network."""
 
     API = ('devices', 'get_stats', 'get_position', 'set_position') + \
         NetOps.NETOPS_API + Measures.MEASURES_API + Routines.ROUTINES_API + \
-        Heatmaps.HEATMAP_API + ConfigAPI.CONFIG_API
+        Heatmaps.HEATMAP_API + ConfigAPI.CONFIG_API + Addons.ADDON_API
     DIRECT = ('devices', 'get_position') + NetOps.NETOPS_DIRECT + \
-        Routines.ROUTINES_DIRECT + Heatmaps.HEATMAP_DIRECT
+        Routines.ROUTINES_DIRECT + Heatmaps.HEATMAP_DIRECT + \
+        Addons.ADDON_DIRECT
 
     def __init__(self, net, gui=None, data=None, walls=None):
         self.net = net
@@ -5611,6 +7545,10 @@ class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps):
         """Move a device now. A wireless node walking into a wall stops just
         before it; returns where it actually is."""
         node, kind = self.node(station)
+        if any(e.get('name') == node.name and e.get('locked')
+               for key in _KIND_OF_LIST for e in self.data.get(key) or []):
+            raise ValueError('%s is locked in the editor: unlock it there '
+                             'to move it' % node.name)
         goal = (float(x), float(y), float(z))
         wireless = bool(getattr(node, 'wintfs', None))
         if wireless:
@@ -5688,6 +7626,13 @@ class Runtime(Heatmaps, ConfigAPI, Routines, Measures, NetOps):
                              'allowed': list(lists.get('allowed', []))}
         if kind == 'station':
             stats['forced_off'] = node.name in self.forced_off
+            # wpa_supplicant's state: COMPLETED = logged in; AUTHENTICATING,
+            # ASSOCIATING, ASSOCIATED, 4WAY_HANDSHAKE... = a join in progress
+            # (an optimizer must not interrupt it); None when not managed
+            stats['wpa_state'] = None
+            radio = self._wintf(node)
+            if radio is not None and self._wpa_socket(radio):
+                stats['wpa_state'] = self._wpa_state(node, radio)
         stats['routine'] = None
         if kind == 'station':
             r = self.get_routine(node.name)
@@ -6124,6 +8069,157 @@ class SimulationClient(object):
         return method
 
 
+class Addon(object):
+    """Write an add-on for a running simulation:
+
+        addon = Addon(sim_id, key, 'Intelligent Wi-Fi', 'What it does',
+                      version='1.0', author='me', icon='wifi')
+
+        @addon.function('Optimize now', color='#2563eb', icon='bolt',
+                        description='Move every station to its best AP')
+        def optimize(sim, addon):
+            ...                        # sim: the whole simulator API
+            return 'moved 3 stations'  # shown on the panel
+
+        addon.run()                    # asks the user, then serves buttons
+
+    icon: a built-in name (ICON_NAMES), {"path": "x.png"} or {"data":
+    base64 PNG / GIF bytes}. Functions run one at a time in a worker
+    thread; addon.log() writes to the panel while they run. run() returns
+    when the user disconnects, the simulation ends or Ctrl+C."""
+
+    def __init__(self, sim_id, key, name, description='', version='',
+                 author='', icon=None, color=None, directory=None):
+        self.sim_id, self.key, self.directory = sim_id, key, directory
+        self.info = dict(name=name, description=description, version=version,
+                         author=author, icon=icon, color=color)
+        self.functions, self._fns = [], {}
+        self.addon_id = None
+        self.sim = None                   # API for the functions
+        self._events = self._logc = None
+        self._lock = threading.Lock()
+        self._jobs = queue.Queue()
+        self.connected = threading.Event()
+        self.stopped = threading.Event()
+
+    def function(self, label=None, description='', color='#2563eb',
+                 text_color='#ffffff', icon=None, name=None):
+        """Decorator: fn(sim, addon) becomes a button on the panel."""
+        def wrap(fn):
+            n = name or fn.__name__
+            self.functions.append({'name': n, 'label': label or n,
+                                   'description': description,
+                                   'color': color, 'text_color': text_color,
+                                   'icon': icon})
+            self._fns[n] = fn
+            return fn
+        return wrap
+
+    def log(self, text, level='info'):
+        """A line on the add-on's panel (and in this terminal)."""
+        print('[%s] %s' % (level, text), flush=True)
+        if self.addon_id is None or self.stopped.is_set():
+            return
+        try:
+            with self._lock:
+                self._logc.addon_log(addon_id=self.addon_id,
+                                     message=str(text), level=level)
+        except Exception:
+            pass
+
+    def client(self, timeout_s=10.0):
+        """One more API connection (for a background thread of your own).
+        timeout_s: how long one call may take; force_connect waits up to
+        MANUAL_GRACE_S for an EAP login, so use ADDON_CALL_TIMEOUT_S for
+        connections that move stations."""
+        return connect(self.sim_id, self.key, timeout_s=timeout_s,
+                       directory=self.directory)
+
+    def _worker(self):
+        while not self.stopped.is_set():
+            job = self._jobs.get()
+            if job is None:
+                return
+            name, call = job
+            try:
+                res = self._fns[name](self.sim, self)
+                ok, msg = True, '' if res is None else str(res)
+            except Exception as e:                      # shown, not fatal
+                ok, msg = False, '%s: %s' % (type(e).__name__, e)
+            print('[%s] %s: %s' % ('ok' if ok else 'error', name, msg),
+                  flush=True)
+            try:
+                with self._lock:
+                    self._logc.addon_result(addon_id=self.addon_id,
+                                            call_id=call, ok=ok,
+                                            message=msg)
+            except Exception:
+                pass
+
+    def run(self):
+        """Ask for the connection, then serve the panel's buttons."""
+        self._events, self._logc, self.sim = (
+            self.client(), self.client(),
+            self.client(timeout_s=ADDON_CALL_TIMEOUT_S))
+        r = self._events.addon_register(functions=self.functions,
+                                        **self.info)
+        self.addon_id = r['addon_id']
+        print('*** waiting for the user to allow "%s" in the simulation '
+              '(3D viewer)...' % self.info['name'], flush=True)
+        worker = threading.Thread(target=self._worker, daemon=True)
+        worker.start()
+        reason = 'stopped'
+        try:
+            while not self.stopped.is_set():
+                # shorter than the client's 10 s socket timeout
+                for ev in self._events.addon_wait(addon_id=self.addon_id,
+                                                  timeout_s=8):
+                    t = ev.get('type')
+                    if t == 'accepted':
+                        self.connected.set()
+                        print('*** connected: the panel is open in the '
+                              'simulation', flush=True)
+                        self.on_connect()
+                    elif t == 'rejected':
+                        reason = 'refused by the user'
+                        self.stopped.set()
+                    elif t == 'closed':
+                        reason = ev.get('reason') or 'closed'
+                        self.stopped.set()
+                    elif t == 'invoke':
+                        self._jobs.put((ev['function'], ev['call_id']))
+        except KeyboardInterrupt:
+            reason = 'stopped with Ctrl+C'
+            try:
+                self._events.addon_close(addon_id=self.addon_id,
+                                         reason='the add-on stopped')
+            except Exception:
+                pass
+        except (OSError, ApiError) as e:
+            reason = 'connection lost (%s)' % e
+        finally:
+            self.stopped.set()
+            self._jobs.put(None)
+            self.on_disconnect(reason)
+            for c in (self._events, self._logc, self.sim):
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        print('*** disconnected: %s' % reason, flush=True)
+        return reason
+
+    # hooks for subclasses / scripts
+    def on_connect(self):
+        pass
+
+    def on_disconnect(self, reason):
+        pass
+
+
+ADDON_CALL_TIMEOUT_S = 60.0   # > MANUAL_GRACE_S: a join may wait that long
+
+
 def connect(sim_id, key, timeout_s=10.0, directory=None):
     """Connect to a running simulation by its id and key (both shown in the
     simulator's panel). Raises ApiError(E_BAD_KEY) for a wrong key."""
@@ -6159,6 +8255,7 @@ def serve(net, gui=None, data=None, topology='', name=None, directory=None,
           quiet=False):
     """Start the API of a running simulation; returns the SimServer.
     The id and key are printed and shown in the viewer (gui)."""
+    startup_progress(0.96, 'Opening the simulator API and the 3D viewer')
     runtime = Runtime(net, gui=gui, data=data)
     if not name:
         base = os.path.splitext(os.path.basename(str(topology or '')))[0]
@@ -6770,6 +8867,38 @@ def clear_icon_cache():
 _TINTED = []                 # (widget, name, size, colour key)
 
 
+APP_CLASS = 'Mininet-wifi'        # WM_CLASS: taskbar name and grouping
+APP_VERSION = '0.7.2'             # app version, also tagged into saved files
+
+
+def app_icon_path():
+    """resources/ico.png next to the sources, or next to a compiled tool."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for base in (os.path.dirname(here), here,
+                 os.path.dirname(os.path.realpath(sys.argv[0]))):
+        p = os.path.join(base, 'resources', 'ico.png')
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def set_app_icon(root):
+    """The app's icon on every window of this Tk (taskbar, Alt+Tab),
+    instead of the generic Python / Tk one. Tk 8.6 reads PNG itself."""
+    p = app_icon_path()
+    if not p:
+        return
+    try:
+        import tkinter
+        img = tkinter.PhotoImage(master=root, file=p)
+        big = img.subsample(max(1, img.width() // 128))
+        small = img.subsample(max(1, img.width() // 32))
+        root.iconphoto(True, big, small)
+        root._wim_icon = (img, big, small)        # keep them alive
+    except Exception:                    # never block a window over an icon
+        pass
+
+
 def bind_icon(w, name, size, key):
     """Give widget w icon `name` in palette colour C[key]; retint() redoes
     it after a theme change."""
@@ -7374,7 +9503,22 @@ class DialogBar(object):
             tk.call('pack', bar, '-side', 'top', '-fill', 'x', '-before',
                     packed[0])
         else:
+            # mapped while still empty (update_idletasks before the content
+            # is built): content packed later would cover a placed bar, so
+            # attach again once it is there
             f.place(x=0, y=0, relwidth=1, height=self.H)
+            f.lift()
+            if not getattr(self, '_retried', False):
+                self._retried = True
+                top.after(1, self._reattach)   # not after_idle: that runs
+                # inside the same update_idletasks, still before the content
+
+    def _reattach(self):
+        try:
+            self.frame.place_forget()
+            self._attach()
+        except Exception:                # window already gone
+            pass
 
     def close(self):
         cmd = self.top.protocol('WM_DELETE_WINDOW')
@@ -8214,10 +10358,7 @@ class _TreePanel(object):
         m = self.tk.Menu(self.top, tearoff=0, bg=C['btn'], fg=C['text'],
                          activebackground=C['ap'], activeforeground='white')
         self.p.tree_menu(m, r)
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
+        popup_menu(m, e.x_root, e.y_root)
 
     def refresh(self):
         if not self.alive or not self.top.winfo_exists():
@@ -8386,6 +10527,280 @@ def _gear(cv, x, y, r, col, teeth=8):
                    fill=_shade(col, -0.45), outline='')
 
 
+# ------------------------------------------- what a host is used for ----
+SERVICE_NAMES = {'router': 'router', 'nat': 'NAT / PAT', 'firewall':
+                 'firewall', 'dhcp': 'DHCP server', 'radius':
+                 'RADIUS server', 'dmz': 'DMZ server', 'server': 'server',
+                 'cloud': 'WAN / Internet'}
+# mini badges under the mixed-services icon: letter, colour
+SERVICE_DOTS = {'router': ('R', '#0ea5e9'), 'firewall': ('F', '#dc2626'),
+                'dhcp': ('D', '#16a34a'), 'nat': ('N', '#7c3aed'),
+                'dmz': ('Z', '#ea580c'), 'radius': ('A', '#ca8a04'),
+                'server': ('S', '#64748b')}
+
+
+def host_services(nd):
+    """{host: [service, ...]} from the topology: router (routes a VLAN),
+    nat, firewall, dhcp, radius (FreeRADIUS), dmz (address in a DMZ VLAN
+    or the target of a NAT port forward), cloud (the Internet)."""
+    hosts = dict((h['name'], h) for h in nd.get('hosts') or []
+                 if h.get('name'))
+    out = dict((n, []) for n in hosts)
+
+    def add(name, svc):
+        if name in out and svc not in out[name]:
+            out[name].append(svc)
+    for h in hosts.values():             # marked as the Internet
+        if (h.get('x') or {}).get('role') == 'cloud':
+            add(h['name'], 'cloud')
+    # the WAN side of a router: its cable leaves the router on a WAN port
+    # (intfName "<router>-wan...") or on a NAT entry's outside interface
+    routers = set(v.get('router') for v in nd.get('vlans') or []) | set(
+        n.get('router') for n in nd.get('nat') or [])
+    outside = set((n.get('router'), n.get('outside'))
+                  for n in nd.get('nat') or [] if n.get('outside'))
+    for l in nd.get('links') or []:
+        if l.get('type') != 'wired':
+            continue
+        p = l.get('params') or {}
+        for me, other, port in ((l.get('node1'), l.get('node2'),
+                                 p.get('intfName1')),
+                                (l.get('node2'), l.get('node1'),
+                                 p.get('intfName2'))):
+            if me in routers and port and (
+                    str(port).split('-')[-1].startswith('wan') or
+                    (me, port) in outside):
+                add(other, 'cloud')
+        if (h.get('x') or {}).get('firewall'):
+            add(h['name'], 'firewall')
+    for v in nd.get('vlans') or []:
+        add(v.get('router'), 'router')
+    for n in nd.get('nat') or []:
+        add(n.get('router'), 'nat')
+        for f in n.get('forwards') or []:
+            add(f.get('to'), 'dmz')
+    for f in nd.get('firewalls') or []:
+        add(f.get('node'), 'firewall')
+    for d in nd.get('dhcp') or []:
+        add(d.get('node'), 'dhcp')
+    for a in nd.get('auth') or []:
+        if a.get('kind') == 'freeradius':
+            add(a.get('node'), 'radius')
+    dmz = []
+    for v in nd.get('vlans') or []:
+        if v.get('dmz') and v.get('subnet'):
+            try:
+                dmz.append(ipaddress.ip_network(v['subnet'], strict=False))
+            except ValueError:
+                pass
+    for h in hosts.values():
+        ip = str((h.get('params') or {}).get('ip') or '').split('/')[0]
+        try:
+            if ip and any(ipaddress.ip_address(ip) in n for n in dmz):
+                add(h['name'], 'dmz')
+        except ValueError:
+            pass
+    return out
+
+
+def service_icon(services):
+    """Icon kind for a host's services: cloud first, one service ->
+    its icon, several -> mixed, none -> None (the plain host)."""
+    if 'cloud' in services:
+        return 'cloud'
+    if len(services) > 1 and 'server' in services:
+        services = [s for s in services if s != 'server']   # it serves
+    if len(services) == 1:
+        return 'svc_' + services[0]
+    return 'svc_mixed:' + ','.join(services) if services else None
+
+
+def service_icons(nd):
+    """{host: icon kind} for the hosts that have a service icon."""
+    return dict((h, ic) for h, ic in ((h, service_icon(s)) for h, s in
+                                      host_services(nd).items()) if ic)
+
+
+def vlan_tag(port, vlans):
+    """Text of a link's VLAN badge from its port settings (x.vlan):
+    "VLAN 20 · guest" (access) or "trunk · staff, guest" (trunk)."""
+    if not port:
+        return ''
+    names = dict((int(v['id']), v.get('name') or str(v['id']))
+                 for v in vlans or [] if v.get('id') is not None)
+    if port.get('mode') == 'trunk':           # ids keep it short
+        ids = port.get('trunks') or sorted(names)
+        return 'trunk ' + '·'.join(str(i) for i in ids)
+    vid = port.get('vlan')
+    if vid is None:
+        return ''
+    return 'VLAN %s · %s' % (vid, names.get(int(vid), '?'))
+
+
+def tag_point(p1, p2, deg1, deg2):
+    """Where a cable's VLAN badge goes: towards the end with fewer cables
+    (an AP, not the switch every trunk meets), so badges do not pile up."""
+    t = 0.5 if deg1 == deg2 else (0.72 if deg1 > deg2 else 0.28)
+    return p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t
+
+
+def draw_vlan_tag(cv, x, y, text, trunk=False):
+    """A pill badge on a link: tag icon + the VLAN(s)."""
+    col = '#d97706' if trunk else '#0d9488'
+    w = 7 + 5.6 * len(text) + 12
+    cv.create_rectangle(x - w / 2, y - 8, x + w / 2, y + 8, fill=col,
+                        outline=C['outline'])
+    tx = x - w / 2 + 8                                    # tag icon
+    cv.create_polygon(tx - 4, y - 3, tx + 1, y - 3, tx + 4, y, tx + 1, y + 3,
+                      tx - 4, y + 3, fill='#ffffff', outline='')
+    cv.create_oval(tx - 3, y - 1, tx - 1, y + 1, fill=col, outline='')
+    cv.create_text(tx + 7, y, text=text, anchor='w', fill='#ffffff',
+                   font=('TkDefaultFont', 8, 'bold'))
+
+
+def _server(cv, x, y, k, col, ow, lw):
+    """Server tower used by the service icons; returns the emblem centre."""
+    cv.create_rectangle(x - 8 * k, y - 12 * k, x + 8 * k, y + 7 * k,
+                        fill=col, outline=ow, width=lw)
+    for i in range(3):                                   # drive bays
+        yy = y + (-9 + i * 4) * k
+        cv.create_line(x - 6 * k, yy, x + 6 * k, yy,
+                       fill=_shade(col, -0.35), width=max(1.0, k))
+    cv.create_oval(x + 4 * k, y + 2.5 * k, x + 6 * k, y + 4.5 * k,
+                   fill='#4ade80', outline='')
+    return x + 8 * k, y - 11 * k
+
+
+def _emblem(cv, x, y, k, col):
+    cv.create_oval(x - 6 * k, y - 6 * k, x + 6 * k, y + 6 * k, fill=col,
+                   outline='#ffffff', width=max(1.0, k))
+
+
+def draw_service_icon(cv, kind, x, y, ow, k, lw):
+    """Icons of hosts used for a service (host_services)."""
+    if kind == 'svc_router':                             # puck + 4 arrows
+        col = '#0ea5e9'
+        cv.create_oval(x - 13 * k, y - 7 * k, x + 13 * k, y + 7 * k,
+                       fill=col, outline=ow, width=lw)
+        cv.create_oval(x - 13 * k, y - 9 * k, x + 13 * k, y + 3 * k,
+                       fill=_shade(col, 0.25), outline=ow, width=lw)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            cv.create_line(x + dx * 2 * k, y - 3 * k + dy * 1 * k,
+                           x + dx * 8 * k, y - 3 * k + dy * 3.5 * k,
+                           fill='#ffffff', width=max(1.2, 1.4 * k),
+                           arrow='last', arrowshape=(3 * k, 3 * k, 1.5 * k))
+    elif kind == 'svc_firewall':                         # bricks + flame
+        col = '#dc2626'
+        cv.create_rectangle(x - 13 * k, y - 8 * k, x + 13 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        for row in range(3):
+            yy = y + (-8 + row * 5) * k
+            cv.create_line(x - 13 * k, yy, x + 13 * k, yy, fill='#fecaca')
+            off = 0 if row % 2 else 4.3
+            for c in range(4):
+                xx = x + (-13 + off + c * 8.6) * k
+                if x - 13 * k < xx < x + 13 * k:
+                    cv.create_line(xx, yy, xx, yy + 5 * k, fill='#fecaca')
+        cv.create_polygon(x, y - 17 * k, x + 4 * k, y - 10 * k,
+                          x + 2 * k, y - 7 * k, x - 2 * k, y - 7 * k,
+                          x - 4 * k, y - 10 * k, fill='#f59e0b', outline='')
+    elif kind == 'svc_nat':                              # box + swap arrows
+        col = '#7c3aed'
+        cv.create_rectangle(x - 13 * k, y - 9 * k, x + 13 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        a = (3 * k, 3 * k, 1.5 * k)
+        cv.create_line(x - 8 * k, y - 4 * k, x + 8 * k, y - 4 * k,
+                       fill='#ffffff', width=max(1.2, 1.5 * k), arrow='last',
+                       arrowshape=a)
+        cv.create_line(x + 8 * k, y + 2 * k, x - 8 * k, y + 2 * k,
+                       fill='#ffffff', width=max(1.2, 1.5 * k), arrow='last',
+                       arrowshape=a)
+    elif kind.startswith('svc_mixed'):                   # rack, many lights
+        col = '#475569'
+        cv.create_rectangle(x - 10 * k, y - 13 * k, x + 10 * k, y + 7 * k,
+                            fill=col, outline=ow, width=lw)
+        for i, led in enumerate(('#0ea5e9', '#dc2626', '#16a34a',
+                                 '#7c3aed')):
+            yy = y + (-11 + i * 4.5) * k
+            cv.create_rectangle(x - 8 * k, yy, x + 8 * k, yy + 3.5 * k,
+                                fill=_shade(col, -0.3), outline='')
+            cv.create_oval(x + 4.5 * k, yy + 0.7 * k, x + 6.5 * k,
+                           yy + 2.7 * k, fill=led, outline='')
+        svcs = [s for s in kind.partition(':')[2].split(',') if s]
+        r = 4.2 * k                                     # one dot each
+        x0 = x - (len(svcs) - 1) * (r * 2.3) / 2
+        for i, s in enumerate(svcs):
+            letter, c = SERVICE_DOTS.get(s, ('?', '#64748b'))
+            cx, cy = x0 + i * r * 2.3, y + 11 * k
+            cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=c,
+                           outline='#ffffff', width=max(1.0, 0.8 * k))
+            cv.create_text(cx, cy, text=letter, fill='#ffffff',
+                           font=('TkDefaultFont', max(5, int(4.6 * k)),
+                                 'bold'))
+    else:                                                # server + emblem
+        col, emb = {'svc_dhcp': ('#16a34a', '#15803d'),
+                    'svc_radius': ('#ca8a04', '#a16207'),
+                    'svc_dmz': ('#ea580c', '#c2410c'),
+                    'svc_server': ('#64748b', '#334155')}.get(
+                        kind, ('#64748b', '#475569'))
+        ex, ey = _server(cv, x, y, k, col, ow, lw)
+        _emblem(cv, ex, ey, k, emb)
+        w = '#ffffff'
+        if kind == 'svc_dhcp':                           # "IP"
+            cv.create_text(ex, ey, text='IP', fill=w,
+                           font=('TkDefaultFont', max(5, int(5.5 * k)),
+                                 'bold'))
+        elif kind == 'svc_radius':                       # key
+            cv.create_oval(ex - 3.5 * k, ey - 2 * k, ex - 0.5 * k,
+                           ey + 1 * k, outline=w, width=max(1.0, k))
+            cv.create_line(ex - 0.5 * k, ey - 0.5 * k, ex + 4 * k,
+                           ey - 0.5 * k, fill=w, width=max(1.0, k))
+            cv.create_line(ex + 3 * k, ey - 0.5 * k, ex + 3 * k, ey + 2 * k,
+                           fill=w, width=max(1.0, k))
+        elif kind == 'svc_server':                       # stacked lines
+            for dy in (-2.5, 0, 2.5):
+                cv.create_line(ex - 3 * k, ey + dy * k, ex + 3 * k,
+                               ey + dy * k, fill=w, width=max(1.0, k))
+        elif kind == 'svc_dmz':                          # shield
+            cv.create_polygon(ex - 3.5 * k, ey - 3.5 * k, ex + 3.5 * k,
+                              ey - 3.5 * k, ex + 3.5 * k, ey, ex,
+                              ey + 4 * k, ex - 3.5 * k, ey, fill=w,
+                              outline='')
+
+
+def popup_menu(m, x, y):
+    """Show a right-click menu that closes again: on the next click
+    anywhere in the window or Escape. With
+    only tk_popup + grab_release the menu stayed open (X11 / XWayland)."""
+    top = m.winfo_toplevel()
+    root = m.nametowidget('.')
+    binds = []
+
+    def close(e=None):
+        try:
+            m.unpost()
+        except Exception:
+            pass
+        for w, seq, fid in binds:
+            try:
+                w.unbind(seq, fid)
+            except Exception:
+                pass
+        del binds[:]
+    try:
+        m.tk_popup(x, y)
+    finally:
+        try:
+            m.grab_release()
+        except Exception:
+            pass
+    for w in {root, top}:
+        for seq in ('<ButtonPress>', '<Escape>'):
+            # after the click that opened it
+            binds.append((w, seq, w.bind(seq, close, '+')))
+    m.bind('<Unmap>', lambda e: close(), '+')
+
+
 def draw_icon(cv, kind, x, y, ow='white', s=1.0):
     """Device icons shared by the editor and the viewer: small drawings of
     the real thing (router with antennas, laptop, car, desktop, rack
@@ -8498,6 +10913,28 @@ def draw_icon(cv, kind, x, y, ow='white', s=1.0):
             cv.create_rectangle(px + 0.4 * k, y + 2.6 * k, px + 1.4 * k,
                                 y + 3.6 * k, fill='#4ade80' if i % 3 != 2
                                 else '#facc15', outline='')
+    elif kind.startswith('svc_'):               # a host used for a service
+        draw_service_icon(cv, kind, x, y, ow, k, lw)
+    elif kind == 'cloud':                       # the Internet (a host)
+        col = '#60a5fa'
+        for cx, cy, r in ((-7, 1, 6.5), (0, -4, 8.5), (8, 0, 6.5),
+                          (2, 3, 6)):
+            cv.create_oval(x + (cx - r) * k, y + (cy - r) * k,
+                           x + (cx + r) * k, y + (cy + r) * k,
+                           fill=col, outline=ow, width=lw)
+        for cx, cy, r in ((-7, 1, 5.5), (0, -4, 7.5), (8, 0, 5.5),
+                          (2, 3, 5)):                   # hide inner edges
+            cv.create_oval(x + (cx - r) * k, y + (cy - r) * k,
+                           x + (cx + r) * k, y + (cy + r) * k,
+                           fill=col, outline='')
+        cv.create_oval(x - 9 * k, y - 8 * k, x + 1 * k, y - 3 * k,
+                       fill=_shade(col, 0.45), outline='')   # highlight
+        g = _shade(col, -0.45)                          # globe lines
+        cv.create_oval(x - 4 * k, y - 5 * k, x + 4 * k, y + 3 * k,
+                       outline=g, width=max(1.0, k))
+        cv.create_line(x - 4 * k, y - 1 * k, x + 4 * k, y - 1 * k, fill=g)
+        cv.create_oval(x - 1.6 * k, y - 5 * k, x + 1.6 * k, y + 3 * k,
+                       outline=g)
     else:                                                       # host
         col = C['host']
         cv.create_rectangle(x - 13 * k, y - 11 * k, x + 3 * k, y + 0 * k,
@@ -9093,6 +11530,164 @@ class _LongPress(object):
         x, y, xr, yr = self.start
         self.win.drag = None
         self.win.context_menu(x, y, xr, yr)
+
+
+def addon_icon(spec, size=18, color='#ffffff'):
+    """PhotoImage for an add-on icon spec: built-in name, file path or
+    base64 image bytes (PNG / GIF). None when it cannot be read."""
+    if not spec:
+        return None
+    if spec.get('builtin'):
+        return icon(spec['builtin'], size, color)
+    import tkinter
+    try:
+        if spec.get('path'):
+            try:                                  # any format, scaled
+                from PIL import Image, ImageTk
+                img = Image.open(os.path.expanduser(spec['path']))
+                img.thumbnail((size, size))
+                return ImageTk.PhotoImage(img)
+            except ImportError:
+                ph = tkinter.PhotoImage(file=os.path.expanduser(spec['path']))
+        else:
+            try:
+                import base64
+                import io
+                from PIL import Image, ImageTk
+                img = Image.open(io.BytesIO(base64.b64decode(spec['data'])))
+                img.thumbnail((size, size))
+                return ImageTk.PhotoImage(img)
+            except ImportError:
+                ph = tkinter.PhotoImage(data=spec['data'])
+        k = max(1, ph.width() // size)
+        return ph.subsample(k) if k > 1 else ph
+    except Exception:
+        return None
+
+
+class AddonPanel(object):
+    """The window of a connected add-on: its information, a button per
+    function (the add-on's colours and icons), a log, Disconnect."""
+
+    def __init__(self, win, aid, info, functions):
+        tk = win.tk
+        self.win, self.aid, self.info = win, aid, info
+        self.busy = {}                           # function -> button
+        top = self.top = tk.Toplevel(win.root)
+        top.title('Add-on: %s' % info.get('name'))
+        top.configure(bg=C['bg'])
+        top.minsize(360, 300)
+        top.protocol('WM_DELETE_WINDOW', self.disconnect)
+        head = tk.Frame(top, bg=C['bar'], padx=14, pady=10)
+        head.pack(fill='x')
+        self._imgs = []
+        hi = addon_icon(info.get('icon'), 36, info.get('color') or C['ap']) \
+            or icon('auto', 36, info.get('color') or C['ap'])
+        if hi is not None:
+            self._imgs.append(hi)
+            tk.Label(head, image=hi, bg=C['bar']).pack(side='left',
+                                                       padx=(0, 10))
+        txt = tk.Frame(head, bg=C['bar'])
+        txt.pack(side='left', fill='x', expand=True)
+        tk.Label(txt, text=info.get('name') or 'Add-on', bg=C['bar'],
+                 fg=C['text'], font=(FONT[0], 13, 'bold')).pack(anchor='w')
+        meta = '  ·  '.join(x for x in (
+            ('version %s' % info['version']) if info.get('version') else '',
+            ('by %s' % info['author']) if info.get('author') else '') if x)
+        if meta:
+            tk.Label(txt, text=meta, bg=C['bar'], fg=C['muted'],
+                     font=FONT_SMALL).pack(anchor='w')
+        self.status = tk.Label(head, text='● connected', bg=C['bar'],
+                               fg='#16a34a', font=FONT_SMALL)
+        self.status.pack(side='right', anchor='n')
+        if info.get('description'):
+            tk.Label(top, text=info['description'], bg=C['bg'],
+                     fg=C['muted'], wraplength=420, justify='left',
+                     padx=14, pady=6).pack(anchor='w')
+        grid = tk.Frame(top, bg=C['bg'], padx=12, pady=4)
+        grid.pack(fill='x')
+        for i, f in enumerate(functions):
+            b = tk.Label(grid, text='  ' + f['label'], bg=f['color'],
+                         fg=f['text_color'], font=(FONT[0], 10, 'bold'),
+                         padx=12, pady=8, anchor='w', cursor='hand2',
+                         compound='left')
+            im = addon_icon(f.get('icon'), 18, f['text_color'])
+            if im is not None:
+                self._imgs.append(im)
+                b.configure(image=im)
+            b.grid(row=i // 2, column=i % 2, sticky='we', padx=4, pady=4)
+            grid.columnconfigure(i % 2, weight=1)
+            hoverable(b, f['color'], _shade(f['color'], 0.15),
+                      _shade(f['color'], -0.15))
+            b.bind('<ButtonRelease-1>', lambda e, f=f, b=b: self.invoke(f, b))
+            if f.get('description'):
+                _Hint(b, f['description'])
+            b._fn = f
+        tk.Label(top, text='ACTIVITY', bg=C['bg'], fg=C['muted'],
+                 font=(FONT[0], 7, 'bold'), padx=14).pack(anchor='w',
+                                                           pady=(8, 0))
+        lw = tk.Frame(top, bg=C['bg'], padx=12)
+        lw.pack(fill='both', expand=True)
+        self.log = tk.Text(lw, height=8, bg=C.get('surface2', C['bar']),
+                           fg=C['text'], relief='flat', wrap='word',
+                           font=('TkFixedFont', 9), padx=6, pady=4)
+        self.log.pack(fill='both', expand=True)
+        for tag, col in (('warn', C['warn']), ('error', '#dc2626'),
+                         ('ok', '#16a34a'), ('muted', C['muted'])):
+            self.log.tag_configure(tag, foreground=col)
+        self.log.configure(state='disabled')
+        bar = tk.Frame(top, bg=C['bg'], padx=12, pady=10)
+        bar.pack(fill='x')
+        d = tk.Label(bar, text='Disconnect', bg='#dc2626', fg='#ffffff',
+                     padx=12, pady=4, cursor='hand2')
+        d.pack(side='right')
+        d.bind('<ButtonRelease-1>', lambda e: self.disconnect())
+        hoverable(d, '#dc2626', '#b91c1c')
+        tk.Label(bar, text='While connected it may read and change every '
+                 'device.', bg=C['bg'], fg=C['muted'],
+                 font=FONT_SMALL).pack(side='left')
+        self.write('Connected. Choose an action.', 'muted')
+
+    def write(self, text, tag=None):
+        self.log.configure(state='normal')
+        self.log.insert('end', time.strftime('%H:%M:%S  ') + text + '\n', tag)
+        self.log.see('end')
+        self.log.configure(state='disabled')
+
+    def invoke(self, f, b):
+        if self.status.cget('text').endswith('disconnected'):
+            return
+        self.busy.setdefault(f['name'], []).append(b)
+        b.configure(text='  %s  …' % f['label'])
+        self.write('▶ %s' % f['label'], 'muted')
+        self.win.send(('addon_invoke', self.aid, f['name']))
+
+    def event(self, item):
+        text = item.get('text') or ''
+        if item.get('done'):
+            for name, bs in list(self.busy.items()):
+                if bs:
+                    b = bs.pop(0)
+                    b.configure(text='  ' + b._fn['label'])
+                    break
+            self.write(('✔ ' if item.get('ok') else '✖ ') +
+                       (text or 'done'), 'ok' if item.get('ok') else 'error')
+        elif text:
+            lvl = item.get('level')
+            self.write(text, lvl if lvl in ('warn', 'error') else None)
+
+    def closed(self, reason):
+        self.status.configure(text='● disconnected', fg=C['muted'])
+        self.write('Disconnected: %s' % reason, 'warn')
+
+    def disconnect(self):
+        if not self.status.cget('text').endswith('disconnected'):
+            self.win.send(('addon_close', self.aid))
+            self.closed('closed here')
+        try:
+            self.top.destroy()
+        except Exception:
+            pass
 
 
 class _Hint(object):
@@ -10170,11 +12765,27 @@ def read_layout(path):
                     (e.get('params') or {}).get('position')))
                 if e.get('locked'):
                     locked.append(e['name'])
+    icons, tags = {}, {}
+    if d.get('schema') != 'custom':
+        try:                             # hosts used for a service
+            icons = service_icons(d)
+        except Exception:
+            icons = {}
+        for l in d.get('links') or []:   # VLANs on cables
+            port = ((l.get('params') or {}).get('x') or {}).get('vlan')
+            tag = vlan_tag(port, d.get('vlans')) if port else ''
+            if tag and l.get('node1') and l.get('node2'):
+                tags['%s|%s' % (l['node1'], l['node2'])] = (
+                    tag, port.get('mode') == 'trunk')
+    routes = {}                          # cable shapes (bends)
+    for l in d.get('links') or []:
+        if l.get('route') and l.get('node1') and l.get('node2'):
+            routes['%s|%s' % (l['node1'], l['node2'])] = l['route']
     return {'walls': [_norm_wall(w) for w in walls],
             'pictures': [_norm_pic(p, base) for p in pics],
             'devices': devices, 'locked_devices': locked,
-            'view': d.get('view') or {},
-            'source': os.path.abspath(path)}
+            'view': d.get('view') or {}, 'icons': icons, 'vlan_tags': tags,
+            'cable_routes': routes, 'source': os.path.abspath(path)}
 
 
 # ==========================================================================
@@ -10227,6 +12838,348 @@ def _wpa_cli(node, intf, *args, timeout=2):
                         intf] + list(args), timeout, node)
 
 
+SCAN_FRESH_MS = 8000        # scan entries older than this are not used
+
+
+def scan_dump_results(dump, max_age_ms=SCAN_FRESH_MS):
+    """The kernel's scan cache ("iw dev X scan dump") as wpa_cli
+    scan_results text, keeping only BSSs heard in the last max_age_ms.
+    wpa_supplicant's own list can keep a BSS long after it was last heard
+    (and miss others), which made roaming pick far APs."""
+    rows, e = [], {}
+
+    def flush():
+        if e.get('bssid') and e.get('dbm') is not None and \
+                e.get('age', 1e12) <= max_age_ms:
+            rows.append('%s\t%s\t%d\t[ESS]\t%s' % (
+                e['bssid'], e.get('freq', '0'), int(round(e['dbm'])),
+                e.get('ssid', '')))
+    for line in (dump or '').splitlines():
+        t = line.strip()
+        if line.startswith('BSS '):
+            flush()
+            e = {'bssid': line[4:21].lower()}
+        elif t.startswith('freq:'):
+            e['freq'] = t.split()[1].split('.')[0]
+        elif t.startswith('SSID:'):
+            e['ssid'] = t[5:].strip()
+        elif t.startswith('signal:'):
+            try:
+                e['dbm'] = float(t.split()[1])
+            except (IndexError, ValueError):
+                pass
+        elif t.startswith('last seen:') and t.endswith('ago'):
+            try:
+                e['age'] = float(t.split()[2])
+            except (IndexError, ValueError):
+                pass
+    flush()
+    return '\n'.join(['bssid / frequency / signal level / flags / ssid'] +
+                     rows)
+
+
+def fresh_scan(node, intf, timeout=2):
+    """Scan results heard in the last SCAN_FRESH_MS, wpa_cli format."""
+    return scan_dump_results(run_command(
+        ['iw', 'dev', intf, 'scan', 'dump'], timeout, node))
+
+
+MANUAL_GRACE_S = 25.0       # a manual join may take this long (EAP login)
+
+
+def is_manual(sta):
+    """Auto-connect off: the station joins only when told."""
+    return any(getattr(i, 'wim_manual', False)
+               for i in getattr(sta, 'wintfs', {}).values())
+
+
+def set_manual(sta, manual):
+    """Turn auto-connect off (manual=True) or on for a station."""
+    for intf in getattr(sta, 'wintfs', {}).values():
+        intf.wim_manual = bool(manual)
+        intf.wim_join_until = 0
+        if not getattr(intf, 'wim_managed', False):
+            continue
+        try:
+            if manual:
+                linked = connected_bssid(run_command(
+                    ['iw', 'dev', intf.name, 'link'], 2, sta))
+                if not linked:               # stop trying; keep a link
+                    _wpa_cli(sta, intf.name, 'disconnect')
+            else:
+                wpa_rejoin(sta, intf)
+        except Exception:
+            pass
+
+
+def manual_join(sta, intf):
+    """A join the user asked for: allowed for MANUAL_GRACE_S seconds."""
+    intf.wim_join_until = time.time() + MANUAL_GRACE_S
+
+
+def ap_bssids(ap):
+    """Every BSSID an AP answers from: its radios and its extra SSIDs."""
+    out = [str(i.mac).lower() for i in getattr(ap, 'wintfs', {}).values()
+           if isinstance(getattr(i, 'mac', None), str)]
+    return out + [m.lower() for m in getattr(ap, 'wim_extra_bss', [])]
+
+
+def wpa_rejoin(sta, intf, target=None, timeout=2, kick=True):
+    """Make wpa_supplicant try again now. After failed attempts it waits
+    longer and longer between scans and can switch a network off for a
+    while, so a station brought back into range sat there disconnected.
+    target: an AP to allow again (its BSSIDs leave the ignore list)."""
+    if target is not None:
+        manual_join(sta, intf)
+        keep = set(getattr(intf, 'wim_ignored', None) or ()) - set(
+            ap_bssids(target))
+        out = _wpa_cli(sta, intf.name, 'bssid_ignore', 'clear')
+        cmd = 'blacklist' if 'UNKNOWN' in out.upper() else 'bssid_ignore'
+        if cmd == 'blacklist':
+            _wpa_cli(sta, intf.name, cmd, 'clear')
+        for mac in sorted(keep):
+            _wpa_cli(sta, intf.name, cmd, mac)
+        intf.wim_ignored = keep
+    _wpa_cli(sta, intf.name, 'enable_network', 'all')
+    if kick:                     # kick=False: connected, about to roam
+        _wpa_cli(sta, intf.name, 'reconnect')
+        _wpa_cli(sta, intf.name, 'scan')
+
+
+def wpa_pin_bssid(sta, intf, bssid, ssid=None):
+    """Make wpa_supplicant join this BSSID (one AP's BSS) instead of the
+    strongest BSS of the SSID. Connected: ROAM to it. Not connected: set
+    the network's bssid and reconnect. Returns the network id to unpin
+    (wpa_cli bssid <id> any) once joined, or None when nothing was pinned."""
+    if not bssid:
+        return None
+    status = _wpa_cli(sta, intf.name, 'status')
+    if 'wpa_state=COMPLETED' in status:
+        # ROAM needs the target in the scan results: scan once and retry
+        # when it was not seen yet (with 802.11r the roam itself is fast)
+        if 'FAIL' in _wpa_cli(sta, intf.name, 'roam', bssid):
+            _wpa_cli(sta, intf.name, 'scan')
+            time.sleep(2.0)
+            _wpa_cli(sta, intf.name, 'roam', bssid)
+        return None
+    net = None
+    for line in _wpa_cli(sta, intf.name, 'list_networks').splitlines()[1:]:
+        cols = line.split('\t')
+        if not cols or not cols[0].strip().isdigit():
+            continue
+        if net is None or (ssid is not None and len(cols) > 1 and
+                           cols[1] == str(ssid)):
+            net = cols[0].strip()
+    if net is None:
+        return None
+    _wpa_cli(sta, intf.name, 'bssid', net, bssid)
+    _wpa_cli(sta, intf.name, 'reconnect')
+    return net
+
+
+SEARCH_COOLDOWN_S = 8.0    # a searching station scans again this often
+STATE_S = 1.0               # how often station activity is read
+CONNECTING = {'AUTHENTICATING': 'authenticating',
+              'ASSOCIATING': 'associating', 'ASSOCIATED': 'logging in',
+              '4WAY_HANDSHAKE': 'exchanging keys',
+              'GROUP_HANDSHAKE': 'exchanging keys'}
+
+
+def _fmt_rate(bps):
+    bits = bps * 8
+    for unit, div in (('Gb/s', 1e9), ('Mb/s', 1e6), ('kb/s', 1e3)):
+        if bits >= div:
+            return '%.1f %s' % (bits / div, unit)
+    return '%d b/s' % bits
+
+
+def station_activity(net, traffic=(), forced_off=(), memo=None, now=None):
+    """{station: {state, text, target, ...}} for the viewer's badges.
+
+    state: idle (connected, quiet) | traffic (connected, sending or
+    receiving: up / down bytes/s) | connecting (to target, with the stage) |
+    searching (APs in range; until = wall time of the next scan) | no_ap
+    (disconnected, no AP in range) | off (disconnected on purpose).
+    memo keeps the search cooldowns between calls; a station that searches
+    is told to scan again every SEARCH_COOLDOWN_S seconds (wpa_rejoin)."""
+    memo = {} if memo is None else memo
+    now = time.time() if now is None else now
+    aps, by_bssid = [], {}
+    for ap in getattr(net, 'aps', None) or []:
+        rng = 0.0
+        for i in getattr(ap, 'wintfs', {}).values():
+            try:
+                rng = rng or float(getattr(i, 'range', 0) or 0)
+            except (TypeError, ValueError):
+                pass
+        aps.append((ap.name, getattr(ap, 'position', None), rng))
+        for mac in ap_bssids(ap):
+            by_bssid[mac] = ap.name
+    up, down = {}, {}
+    for a, b, _kind, pps, bps in traffic or ():
+        if pps and pps > 0.5:
+            up[a] = up.get(a, 0) + bps
+            down[b] = down.get(b, 0) + bps
+    out = {}
+    for sta in list(getattr(net, 'stations', None) or []) + list(
+            getattr(net, 'cars', None) or []):
+        radios = list(getattr(sta, 'wintfs', {}).values())
+        if not radios:
+            continue
+        intf = radios[0]
+        here = getattr(sta, 'position', None)
+        near = sorted(name for name, pos, rng in aps
+                      if here and pos and rng and len(pos) == len(here) and
+                      math.dist([float(v) for v in here],
+                                [float(v) for v in pos]) <= rng)
+        wpa = {}
+        if getattr(intf, 'wim_managed', False):
+            try:
+                for line in _wpa_cli(sta, intf.name, 'status').splitlines():
+                    k, _, v = line.partition('=')
+                    wpa[k.strip()] = v.strip()
+            except Exception:
+                wpa = {}
+        try:
+            bssid = connected_bssid(run_command(
+                ['iw', 'dev', intf.name, 'link'], 2, sta))
+        except Exception:
+            bssid = None
+        st = wpa.get('wpa_state', '')
+        ssid = wpa.get('ssid', '')
+        rec = {'near': near}
+        if bssid and st in ('', 'COMPLETED'):
+            ap = by_bssid.get(bssid, bssid)
+            u, d = up.get(sta.name, 0), down.get(sta.name, 0)
+            if u or d:
+                rec.update(state='traffic', target=ap, up=u, down=d,
+                           text='%s%s%s via %s' % (
+                               'sending %s' % _fmt_rate(u) if u else '',
+                               ', ' if u and d else '',
+                               'receiving %s' % _fmt_rate(d) if d else '',
+                               ap))
+            else:
+                rec.update(state='idle', target=ap,
+                           text='connected to %s%s' % (
+                               ap, ' (%s)' % ssid if ssid else ''))
+            memo.pop(sta.name, None)
+        elif getattr(intf, 'wim_manual', False) and \
+                time.time() > getattr(intf, 'wim_join_until', 0):
+            if st not in ('DISCONNECTED', 'INACTIVE', ''):
+                try:                         # it started on its own: stop
+                    _wpa_cli(sta, intf.name, 'disconnect')
+                except Exception:
+                    pass
+            rec.update(state='manual', text='auto-connect off: joins only '
+                                            'when told (%s in range)' % (
+                                                ', '.join(near) or 'no AP'))
+            memo.pop(sta.name, None)
+        elif st in CONNECTING:
+            ap = by_bssid.get(wpa.get('bssid', '').lower())
+            rec.update(state='connecting', target=ap,
+                       text='connecting to %s: %s' % (
+                           ap or ssid or 'an access point', CONNECTING[st]))
+        elif sta.name in forced_off:
+            rec.update(state='off', text='disconnected (by you)')
+        elif not near:
+            rec.update(state='no_ap', text='disconnected: no access point '
+                                           'in range')
+            memo.pop(sta.name, None)
+        else:
+            due = memo.get(sta.name)
+            if due is None or now >= due:
+                if due is not None and getattr(intf, 'wim_managed', False):
+                    try:                    # cooldown over: scan again
+                        wpa_rejoin(sta, intf)
+                    except Exception:
+                        pass
+                due = memo[sta.name] = now + SEARCH_COOLDOWN_S
+            rec.update(state='searching', until=due, targets=near,
+                       text='searching: %s in range' % ', '.join(near))
+        rec['manual'] = bool(getattr(intf, 'wim_manual', False))
+        out[sta.name] = rec
+    return out
+
+
+RANGE_EARLY = 0.85   # past this share of its AP's range a station roams
+RANGE_GOOD = 0.70    # ... to an AP of its SSID it is well inside of
+ROAM_DBM = -75.0     # below this measured signal a station looks for ...
+ROAM_GAIN_DB = 8.0   # ... an AP of its SSID heard this much stronger
+ROAM_HOLD_S = 10.0   # no new signal roam this soon after one
+ROAM_SCAN_S = 30.0   # a weak station rescans at most this often: a scan
+                     # takes the radio off its channel (measured: one scan
+                     # every 6 s cost a parked station 43 % of its pings)
+
+
+def link_ssid(output):
+    """SSID from "iw dev X link" output, or None."""
+    m = re.search(r'^\s*SSID: (.*)$', output or '', re.M)
+    return m[1].strip() if m else None
+
+
+def link_signal(output):
+    """Signal in dBm from "iw dev X link" output, or None."""
+    m = re.search(r'^\s*signal:\s*(-?\d+(?:\.\d+)?)', output or '', re.M)
+    return float(m[1]) if m else None
+
+
+def signal_roam_target(scan, ssid, current, ratio, min_dbm, limit):
+    """Strongest BSSID of `ssid` in wpa_supplicant's scan results, other
+    than `current`, heard at min_dbm or more, whose AP the station is
+    inside of (distance / range below limit). None when there is none."""
+    best = None
+    for line in (scan or '').splitlines()[1:]:
+        cols = line.split('\t')
+        if len(cols) < 5 or cols[4] != ssid:
+            continue
+        mac = cols[0].strip().lower()
+        try:
+            dbm = float(cols[2])
+        except ValueError:
+            continue
+        r = ratio.get(mac)
+        if mac == current or r is None or r >= limit or dbm < min_dbm:
+            continue
+        if best is None or dbm > best[0]:
+            best = (dbm, mac)
+    return best[1] if best else None
+
+
+def range_roam_target(scan, ssid, current, ratio, limit):
+    """Best BSSID to move to before (or after) leaving the drawn range:
+    a BSS of the same SSID seen in wpa_supplicant's scan results whose AP
+    the station is well inside of (distance / range below limit), the
+    deepest first. scan: "wpa_cli scan_results" text; ratio: {bssid:
+    distance / range}. None when there is none."""
+    best = None
+    for line in (scan or '').splitlines()[1:]:
+        cols = line.split('\t')
+        if len(cols) < 5 or cols[4] != ssid:
+            continue
+        mac = cols[0].strip().lower()
+        r = ratio.get(mac)
+        if mac == current or r is None or r >= limit:
+            continue
+        if best is None or r < best[0]:
+            best = (r, mac)
+    return best[1] if best else None
+
+
+def heard_in_range(scan, ssid, ratio, limit=1.0):
+    """BSSIDs of `ssid` (any SSID when None) in wpa_supplicant's scan
+    results whose AP the station is within range of (distance / range
+    below limit)."""
+    out = []
+    for line in (scan or '').splitlines()[1:]:
+        cols = line.split('\t')
+        if len(cols) < 5 or (ssid and cols[4] != ssid):
+            continue
+        mac = cols[0].strip().lower()
+        if ratio.get(mac) is not None and ratio[mac] < limit:
+            out.append(mac)
+    return out
+
+
 def enforce_range(net, timeout=2):
     """No connection beyond the drawn range. With small ranges even the
     lowest transmit power (1 dBm) carries further in the simulated air than
@@ -10238,14 +13191,19 @@ def enforce_range(net, timeout=2):
     aps = []
     for ap in getattr(net, 'aps', None) or []:
         pos = getattr(ap, 'position', None)
+        rng0 = 0
         for i in getattr(ap, 'wintfs', {}).values():
             mac = getattr(i, 'mac', None)
             try:
                 rng = float(getattr(i, 'range', 0) or 0)
             except (TypeError, ValueError):
                 rng = 0
+            rng0 = rng0 or rng
             if isinstance(mac, str) and pos and rng:
                 aps.append((mac.lower(), pos, rng))
+        for mac in getattr(ap, 'wim_extra_bss', []):   # its other SSIDs
+            if pos and rng0:
+                aps.append((mac.lower(), pos, rng0))
     changed = 0
     for sta in list(getattr(net, 'stations', None) or []) + list(
             getattr(net, 'cars', None) or []):
@@ -10255,18 +13213,126 @@ def enforce_range(net, timeout=2):
         for intf in getattr(sta, 'wintfs', {}).values():
             if not getattr(intf, 'wim_managed', False):
                 continue
-            far = set(mac for mac, pos, rng in aps
-                      if len(pos) == len(here) and
-                      math.dist([float(v) for v in here],
-                                [float(v) for v in pos]) > rng)
+            ratio = {mac: math.dist([float(v) for v in here],
+                                    [float(v) for v in pos]) / rng
+                     for mac, pos, rng in aps if len(pos) == len(here)}
+            far = set(mac for mac, r in ratio.items() if r > 1.0)
             try:
-                bssid = connected_bssid(run_command(
-                    ['iw', 'dev', intf.name, 'link'], timeout, sta))
+                link = run_command(['iw', 'dev', intf.name, 'link'],
+                                   timeout, sta)
+                bssid = connected_bssid(link)
             except Exception:
-                bssid = None
-            if far == getattr(intf, 'wim_ignored', None) and \
-                    bssid not in far:
+                link, bssid = '', None
+            manual = getattr(intf, 'wim_manual', False)
+            ssid = link_ssid(link) if bssid else None
+            if ssid:
+                intf.wim_last_ssid = ssid
+            # no AP within its range is heard (walls, 5 GHz: the drawn range
+            # can promise more than the radio gives): ignoring every AP
+            # heard left the station with nothing to join, and
+            # wpa_supplicant sat about 14 s before trying the ignored ones
+            # anyway. Then keep what works: ignore nothing until an AP in
+            # range is heard again.
+            if far and (not bssid or bssid in far):
+                try:
+                    if not heard_in_range(
+                            fresh_scan(sta, intf.name),
+                            ssid or getattr(intf, 'wim_last_ssid', None),
+                            ratio):
+                        if bssid and not getattr(intf, 'wim_kept', False):
+                            print('*** range: %s out of range of %s, but no AP '
+                                  'in range is heard: keeping the link' % (
+                                      sta.name, bssid), flush=True)
+                        intf.wim_kept = True
+                        far = set()
+                        if time.monotonic() - getattr(
+                                intf, 'wim_scan_t', -1e9) > ROAM_SCAN_S:
+                            intf.wim_scan_t = time.monotonic()
+                            _wpa_cli(sta, intf.name, 'scan')
+                    else:
+                        intf.wim_kept = False
+                except Exception:
+                    pass
+            # a join asked through the API (auto-pilot, Connect) is under
+            # way: roaming the station elsewhere made it fail after 28 s
+            joining = time.monotonic() - (
+                getattr(intf, 'wim_joining', 0) or -1e9) < 40
+            # make before break: a station walking out of its AP's range
+            # moves (802.11r when offered) to an AP of its SSID it is well
+            # inside of, before the link is lost, as bgscan / 802.11k-v
+            # steering do on real networks
+            if bssid and not manual and not joining and bssid not in far \
+                    and ratio.get(bssid, 0) > RANGE_EARLY:
+                try:
+                    target = range_roam_target(
+                        fresh_scan(sta, intf.name),
+                        link_ssid(link), bssid, ratio, RANGE_GOOD)
+                    if target and 'FAIL' not in _wpa_cli(
+                            sta, intf.name, 'roam', target):
+                        print('*** range: %s leaving %s (%.0f%% of its '
+                              'range): roaming to %s' % (
+                                  sta.name, bssid, 100 * ratio[bssid],
+                                  target), flush=True)
+                        intf.wim_roam_t = time.monotonic()
+                        changed += 1
+                except Exception:
+                    pass
+            # make before break on the measured signal too: walls make the
+            # radio weaker than the drawn range promises; sta1 stayed 40 s
+            # on ap3, inside its range at a weak signal, and lost 57 pings.
+            # Below ROAM_DBM, roam to an AP of its SSID (inside its range)
+            # heard ROAM_GAIN_DB stronger, as wpa_supplicant's bgscan does
+            dbm = link_signal(link) if bssid else None
+            if dbm is not None and dbm >= ROAM_DBM:
+                intf.wim_weak_said = False
+            if bssid and ssid and dbm is not None and dbm < ROAM_DBM and \
+                    not manual and not joining and bssid not in far and \
+                    time.monotonic() - getattr(intf, 'wim_roam_t', -1e9) > \
+                    ROAM_HOLD_S:
+                try:
+                    # any AP inside its drawn range: limited to RANGE_EARLY
+                    # (85 %), a weak sta2 found none for 30 s at -76..-80
+                    # dBm, losing a quarter of its pings. No ping-pong: the
+                    # range rule only moves it on to an AP well inside its
+                    # range (RANGE_GOOD), which is better anyway
+                    scan = fresh_scan(sta, intf.name)
+                    target = signal_roam_target(scan, ssid, bssid, ratio,
+                                                dbm + ROAM_GAIN_DB, 1.0)
+                    if target and 'FAIL' not in _wpa_cli(
+                            sta, intf.name, 'roam', target):
+                        intf.wim_roam_t = time.monotonic()
+                        intf.wim_weak_said = False
+                        print('*** range: %s weak on %s (%.0f dBm): roaming '
+                              'to %s' % (sta.name, bssid, dbm, target),
+                              flush=True)
+                        changed += 1
+                    elif not target and not getattr(intf, 'wim_weak_said',
+                                                    False):
+                        # once per weak stretch: why it stays
+                        alt = signal_roam_target(scan, ssid, bssid, ratio,
+                                                 -200.0, 1.0)
+                        alt_dbm = next((float(c[2]) for c in (
+                            l.split('\t') for l in scan.splitlines()[1:])
+                            if len(c) > 2 and c[0].lower() == alt), None) \
+                            if alt else None
+                        print('*** range: %s weak on %s (%.0f dBm), staying: '
+                              'best other AP in range heard: %s' % (
+                                  sta.name, bssid, dbm,
+                                  '%s at %.0f dBm' % (alt, alt_dbm)
+                                  if alt and alt_dbm is not None else 'none'),
+                              flush=True)
+                        intf.wim_weak_said = True
+                    if not target and time.monotonic() - getattr(
+                            intf, 'wim_scan_t', -1e9) > ROAM_SCAN_S:
+                        intf.wim_scan_t = time.monotonic()
+                        _wpa_cli(sta, intf.name, 'scan')
+                except Exception:
+                    pass
+            before = getattr(intf, 'wim_ignored', None)
+            if far == before and bssid not in far:
                 continue
+            # an AP came back in range of a station that is not connected
+            back = before is not None and bool(before - far) and not bssid
             try:
                 out = _wpa_cli(sta, intf.name, 'bssid_ignore', 'clear')
                 cmd = 'bssid_ignore'
@@ -10276,8 +13342,26 @@ def enforce_range(net, timeout=2):
                 for mac in sorted(far):
                     _wpa_cli(sta, intf.name, cmd, mac)
                 if bssid in far:                    # connected out of range
-                    _wpa_cli(sta, intf.name, 'disconnect')
-                    _wpa_cli(sta, intf.name, 'reconnect')
+                    # roam to an AP in range (fast with 802.11r); only
+                    # without one drop the link, and then search at once:
+                    # after a bare disconnect / reconnect wpa_supplicant sat
+                    # idle about 13 s before its next scan
+                    target = None if manual or joining else range_roam_target(
+                        fresh_scan(sta, intf.name),
+                        link_ssid(link), bssid, ratio, 1.0)
+                    if target and 'FAIL' not in _wpa_cli(
+                            sta, intf.name, 'roam', target):
+                        print('*** range: %s out of range of %s: roaming '
+                              'to %s' % (sta.name, bssid, target),
+                              flush=True)
+                    else:
+                        _wpa_cli(sta, intf.name, 'disconnect')
+                        if not manual:
+                            _wpa_cli(sta, intf.name, 'reconnect')
+                            _wpa_cli(sta, intf.name, 'scan')
+                intf.wim_ignored = far
+                if back and not manual:
+                    wpa_rejoin(sta, intf, timeout=timeout)
             except Exception:
                 continue
             intf.wim_ignored = far
@@ -10293,10 +13377,19 @@ def sync_associations(net, timeout=2):
     records changed."""
     ap_by_mac = {}
     for ap in getattr(net, 'aps', None) or []:
+        radio = None
         for i in getattr(ap, 'wintfs', {}).values():
             mac = getattr(i, 'mac', None)
             if isinstance(mac, str):
                 ap_by_mac[mac.lower()] = i
+                radio = radio or i
+        # the 2nd, 3rd... SSID of an AP sends from its own BSSID (hostapd
+        # bss=), not listed in wintfs: a station on one of them was recorded
+        # as not connected (or still on the AP it left), so the API said
+        # "association: None" and the optimizer kept moving it
+        for mac in getattr(ap, 'wim_extra_bss', None) or []:
+            if radio is not None:
+                ap_by_mac.setdefault(mac.lower(), radio)
     changed = 0
     for sta in list(getattr(net, 'stations', None) or []) + list(
             getattr(net, 'cars', None) or []):
@@ -10465,6 +13558,7 @@ def snapshot(net, overrides=None, fallback=None):
                 continue
             client = kind in ('sta', 'car')
             item = {'name': node.name, 'kind': kind,
+                    'icon': getattr(node, 'wim_icon', None),
                     'xyz': _xyz(node, overrides, fallback),
                     'range': _range(node),
                     'ap': _associated_ap(node) if client else None,
@@ -10794,6 +13888,11 @@ class WifiGUI(object):
                        'view': layout.get('view') or {},
                        'locked_devices': list(layout.get('locked_devices')
                                               or []),
+                       # service icons of hosts, VLAN badges on cables
+                       'icons': dict(layout.get('icons') or {}),
+                       'vlan_tags': dict(layout.get('vlan_tags') or {}),
+                       'cable_routes': dict(layout.get('cable_routes')
+                                            or {}),
                        'source': layout.get('source', '')}
         if self._to_win is not None:
             self._to_win.put(self.layout)
@@ -10812,6 +13911,7 @@ class WifiGUI(object):
         self._proc.start()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+        startup_progress(1, 'Ready', state='ready')
         return self
 
     def _data(self):
@@ -10831,13 +13931,37 @@ class WifiGUI(object):
             if vs.get('clock'):
                 data['clock'] = vs['clock']
             if vs.get('routes'):
-                data['routes'] = vs['routes']
+                # a path (hundreds of points once smoothed) only when it
+                # changed: sent on every update it slowed the viewer down
+                # while routines walk; the window keeps the last one
+                sent = self.__dict__.setdefault('_sent_paths', {})
+                routes = {}
+                for n, r in vs['routes'].items():
+                    sig = tuple(map(tuple, r.get('path') or ()))
+                    if sent.get(n) == sig:
+                        r = dict(r, path=None, path_same=True)
+                    else:
+                        sent[n] = sig
+                    routes[n] = r
+                data['routes'] = routes
             if vs.get('heatmaps'):
                 data['heatmaps'] = vs['heatmaps']
         try:
             data['traffic'] = self.meter.rates()
         except Exception:
             data['traffic'] = []
+        now = time.time()
+        if now - getattr(self, '_state_t', 0) >= STATE_S:
+            self._state_t = now
+            try:
+                off = getattr(self.runtime, 'forced_off', ()) or ()
+                self._states = station_activity(
+                    self.net, data['traffic'], off,
+                    self.__dict__.setdefault('_search', {}), now)
+            except Exception:
+                pass
+        if getattr(self, '_states', None):
+            data['sta_state'] = self._states
         return data
 
     def set_api(self, api):
@@ -10898,13 +14022,43 @@ class WifiGUI(object):
         node = self._node(name)
         if node is None:
             return self._notice('no device called %s' % name)
+        title = '%s - custom_gui' % name
         try:
-            from mininet.term import makeTerm
-            makeTerm(node, title='%s - custom_gui' % name)
+            if shutil.which('xhost'):
+                from mininet.term import makeTerm
+                makeTerm(node, title=title)
+            else:                       # Mininet's makeTerm needs xhost
+                self._xterm(node, title)
             self._notice('terminal opened for %s' % name)
         except Exception as e:
             self._notice('could not open a terminal for %s (%s) - is xterm '
                          'installed?' % (name, e))
+
+    @staticmethod
+    def _xterm(node, title):
+        """xterm in the node's namespace without xhost: root reaches the
+        user's X server with the user's XAUTHORITY (sudo keeps SUDO_USER)."""
+        if not shutil.which('xterm'):
+            raise OSError('xterm not found')
+        env = dict(os.environ, DISPLAY=os.environ.get('DISPLAY') or ':0')
+        if not os.path.exists(env.get('XAUTHORITY') or ''):
+            user = os.environ.get('SUDO_USER')
+            home = os.path.expanduser('~%s' % user) if user else ''
+            uid = os.environ.get('SUDO_UID')
+            cands = [os.path.join(home, '.Xauthority')] if home else []
+            if uid:
+                run = '/run/user/%s' % uid
+                try:
+                    cands += [os.path.join(run, f) for f in os.listdir(run)
+                              if 'auth' in f.lower()]
+                except OSError:
+                    pass
+            for c in cands:
+                if os.path.isfile(c):
+                    env['XAUTHORITY'] = c
+                    break
+        node.popen(['xterm', '-title', title, '-e', 'env TERM=ansi bash'],
+                   env=env)
 
     def _busy_notice(self, nodes):
         busy = self._busy(nodes)
@@ -10923,6 +14077,33 @@ class WifiGUI(object):
             intf = list(node.wintfs.values())[0]
         except Exception:
             return self._notice('%s has no wireless interface' % sta)
+        if os.path.exists('/var/run/wpa_supplicant/%s' % intf.name):
+            # wpa_supplicant joins (an iw connect cannot do WPA / EAP);
+            # say what really happened once it has had time
+            try:
+                wpa_rejoin(node, intf, target=apn)
+            except Exception as e:
+                return self._notice('could not ask %s to join %s (%s)'
+                                    % (sta, ap, e))
+            self._notice('%s: joining %s...' % (sta, ap))
+            want = set(ap_bssids(apn))
+
+            def check(left=16):
+                try:
+                    got = connected_bssid(run_command(
+                        ['iw', 'dev', intf.name, 'link'], 2, node))
+                except Exception:
+                    got = None
+                if got in want:
+                    self._synced = 0                # badges, link line
+                    return self._notice('%s associated with %s' % (sta, ap))
+                if left:
+                    return threading.Timer(0.5, check, (left - 1,)).start()
+                self._notice('%s did not join %s%s' % (
+                    sta, ap, ' (it joined another AP)' if got else
+                    ' (out of range, or login refused: see the RADIUS log)'))
+            threading.Timer(0.5, check).start()
+            return
         try:
             node.setAssociation(apn, intf=intf.name)
             self._notice('%s associated with %s' % (sta, ap))
@@ -11203,6 +14384,37 @@ class WifiGUI(object):
         kind = msg[0]
         if kind == 'tool':                # runs in its own thread
             return self._tool(*msg[1:])
+        if kind == 'routines':
+            rt = self.runtime
+            if rt is None:
+                return self._to_win.put({'type': 'tool_out', 'key': 'routines',
+                                         'text': 'No simulator API: no '
+                                                 'routines to play.'})
+            if msg[1] == 'seek':
+                try:
+                    if msg[2] == RT_ALL:
+                        for n in list(rt.routines):
+                            rt.seek_routine(n, msg[3])
+                        return
+                    rt.seek_routine(msg[2], msg[3])
+                except Exception as e:
+                    print('*** routines: seek %s: %s' % (msg[2], e),
+                          flush=True)
+                return
+            if msg[1] == 'auto':
+                names = rt.set_routines_auto(bool(msg[2]))
+                return self._to_win.put({
+                    'type': 'tool_out', 'key': 'routines',
+                    'text': 'Auto routines %s: %s' % (
+                        'on' if msg[2] else 'off (paused)',
+                        ', '.join(names) or 'none')})
+            names = rt.play_routines() if msg[1] == 'play' \
+                else rt.stop_routine()
+            return self._to_win.put({'type': 'tool_out', 'key': 'routines',
+                                     'text': 'Routines %s: %s' % (
+                                         'played' if msg[1] == 'play'
+                                         else 'stopped',
+                                         ', '.join(names) or 'none')})
         if kind == 'live':
             return self._live(msg[1], msg[2])
         if kind == 'live_tc':
@@ -11240,6 +14452,20 @@ class WifiGUI(object):
             self._assoc(msg[1], msg[2])
         elif kind == 'disassoc':
             self._disassoc(msg[1])
+        elif kind == 'addon_decision' and self.runtime is not None:
+            self.runtime.addon_decision(msg[1], bool(msg[2]))
+        elif kind == 'addon_invoke' and self.runtime is not None:
+            self.runtime.addon_invoke(msg[1], msg[2])
+        elif kind == 'addon_close' and self.runtime is not None:
+            self.runtime.addon_user_close(msg[1])
+        elif kind == 'autoconnect':
+            node = self._node(msg[1])
+            if node is None:
+                return self._notice('no device called %s' % msg[1])
+            set_manual(node, not msg[2])
+            self._state_t = 0                   # badge on the next turn
+            self._notice('%s: auto-connect %s' % (
+                msg[1], 'on' if msg[2] else 'off (joins only when told)'))
 
     def _loop(self):
         last = None
@@ -11443,7 +14669,8 @@ class _Window(object):
         self.scale, self.pan = 1.0, [0.0, 0.0]
         self.target = (0.0, 0.0, 0.0)
 
-        root = self.root = tk.Tk()
+        root = self.root = tk.Tk(className=APP_CLASS)
+        set_app_icon(root)
         apply_ui_scale(root, self.props.get('ui', 'scale', '100%'))
         root.title(cfg['title'])
         root.configure(bg=C['bar'])
@@ -11486,6 +14713,10 @@ class _Window(object):
         self.v_pkts, self.v_rates = V(value=True), V(value=False)
         self.v_locks = V(value=False)
         self.v_links = V(value=True)
+        self.v_wall_names = V(value=False)      # name, material, dB
+        self.v_activity = V(value=True)         # station activity badges
+        self.v_sta_text = V(value=False)        # their status text
+        self.v_vlan_tags = V(value=True)        # VLANs on cables
         self.cli_win, self.live_wins = None, {}
         self.view_applied = False
         self.v_dark = V(value=theme == 'dark')
@@ -11497,6 +14728,9 @@ class _Window(object):
             ('ranges', self.v_ranges), ('outline', self.v_outline),
             ('sphere', self.v_sphere), ('animation', self.v_anim),
             ('labels', self.v_labels), ('walls', self.v_walls),
+            ('wall_names', self.v_wall_names),
+            ('activity', self.v_activity), ('status_text', self.v_sta_text),
+            ('vlan_tags', self.v_vlan_tags),
             ('pictures', self.v_pics), ('badges', self.v_badges),
             ('links', self.v_links), ('packets', self.v_pkts),
             ('rates', self.v_rates), ('respect_locks', self.v_locks),
@@ -11575,6 +14809,11 @@ class _Window(object):
         for seq in ('<Control-k>', '<Control-K>', '<Control-space>'):
             root.bind(seq, lambda e: (self.open_palette(), 'break')[1])
         root.bind('<F1>', lambda e: self.show_controls())
+        # F2 / F3, or Y / I where F-keys are brightness / media keys
+        for seq in ('<F2>', '<Key-y>', '<Key-Y>'):
+            root.bind(seq, lambda e: self.copy_api_key())
+        for seq in ('<F3>', '<Key-i>', '<Key-I>'):
+            root.bind(seq, lambda e: self.copy_wifi_command())
         root.bind('<Shift-F10>', lambda e: self.menu_for_selection())
         self.on_toggle()
         root.after(50, self.tick)
@@ -11644,10 +14883,14 @@ class _Window(object):
         labels_row = r1                  # label-mode box added below
         self._check(r1, 'Links', self.v_links)
         self._check(r1, 'Walls', self.v_walls)
+        self._check(r2, 'Wall names', self.v_wall_names)
         self._check(r2, 'Pictures', self.v_pics)
         self._check(r2, 'Animation', self.v_anim)
         g = rb.group(st, 'ACCESS POINTS')
         self._check(g, 'Connected devices badge', self.v_badges)
+        self._check(g, 'Station activity badges', self.v_activity)
+        self._check(g, 'Station status text', self.v_sta_text)
+        self._check(g, 'VLAN labels on cables', self.v_vlan_tags)
 
         pt = rb.tab('Packets')
         g = rb.group(pt, 'LIVE TRAFFIC  (K)')
@@ -11664,6 +14907,7 @@ class _Window(object):
                                  font=('TkDefaultFont', 9))
         self.lbl_rate.pack()
 
+        self.build_routines_tab(rb, rows)
         tt = rb.tab('Tools')
         g = rb.group(tt, 'DEVICES  (D)')
         r1, r2 = rows(g)
@@ -11821,12 +15065,20 @@ class _Window(object):
                 elif isinstance(item, dict) and item.get('type') == 'tool_out':
                     self.tool_out(item.get('key', ''), item.get('text', ''))
                     continue
+                elif isinstance(item, dict) and str(item.get('type', '')
+                                                    ).startswith('addon_'):
+                    self.addon_message(item)
+                    continue
                 elif isinstance(item, dict) and item.get('type') == 'notice':
                     self.notice = (item.get('text', ''), time.time() + 8)
                 else:
                     old = self.data
                     self.data = item
                     self.data.setdefault('traffic', [])
+                    olds = old.get('routes') or {}
+                    for n, r in (item.get('routes') or {}).items():
+                        if r.get('path_same'):  # unchanged: keep our copy
+                            r['path'] = (olds.get(n) or {}).get('path') or []
                     self.update_rate_label()
                     if not self.v_rates.get() and _without_traffic(item) == \
                             _without_traffic(old):
@@ -11851,7 +15103,7 @@ class _Window(object):
         gpu_only = self.gl is not None and self.v_gpu_pause.get()
         if gpu_only:
             pass                                # the GPU view draws
-        elif changed or self.drag:
+        elif changed or self.drag or self.gliding(now):
             self.redraw()
             self._pkt_drawn = bool(self.dots)
         elif self.v_anim.get():
@@ -11865,6 +15117,7 @@ class _Window(object):
             self.update_status(self.positions(),
                                dict((n['name'], n) for n in self.data['nodes']))
             self.guide.refresh()
+            self._rt_refresh()
         if changed and self.tree and self.tree.alive and \
                 now - self._tree_t > 1.0:
             self._tree_t = now
@@ -11876,15 +15129,69 @@ class _Window(object):
             self.v_anim.get() and not gpu_only)
         if not busy:
             delay = max(delay, IDLE_MS)
-        if not self._focused and not changed and not self.drag:
+        if not self._app_focused() and not changed and not self.drag:
             delay = max(delay, BACKGROUND_MS)
         self.root.after(delay, self.tick)
+
+    def _app_focused(self):
+        """Any window of the viewer (main window, dialogs, panels) has the
+        keyboard focus. Asked from Tk each time: the <FocusIn>/<FocusOut>
+        flag also fired for child widgets and dialogs, and under Wayland it
+        stayed False, so the viewer ran as if in the background."""
+        try:
+            return self.root.focus_displayof() is not None or \
+                self._focused
+        except Exception:
+            return True
 
     def node(self, name):
         for n in self.data['nodes']:
             if n['name'] == name:
                 return n
         return None
+
+    GLIDE_MAX_S = 1.0       # longest glide between two position updates
+    GLIDE_JUMP_M = 4.0      # farther than this in one update: a jump, no glide
+
+    @property
+    def _glides(self):
+        g = self.__dict__.get('_glide_state')
+        if g is None:
+            g = self.__dict__['_glide_state'] = {}
+        return g
+
+    def _glide(self, name, xyz, now):
+        """Where to draw a node that the simulator moves: a walking
+        station's position arrives every half second or so; instead of
+        jumping it glides there over the time between two updates."""
+        xyz = tuple(float(v) for v in xyz)
+        g = self._glides.get(name)
+        if g is None or len(g['to']) != len(xyz):
+            self._glides[name] = {'from': xyz, 'to': xyz, 't0': now,
+                                  'dur': 0.0, 'last': now}
+            return xyz
+        if xyz != g['to']:
+            cur = self._glide_at(g, now)
+            gap = now - g['last']
+            if not Motion.on() or math.dist(cur, xyz) > self.GLIDE_JUMP_M:
+                g.update({'from': xyz, 'dur': 0.0})
+            else:
+                g.update({'from': cur,
+                          'dur': min(max(gap, 0.15), self.GLIDE_MAX_S)})
+            g.update({'to': xyz, 't0': now, 'last': now})
+        return self._glide_at(g, now)
+
+    @staticmethod
+    def _glide_at(g, now):
+        if g['dur'] <= 0:
+            return g['to']
+        k = min(1.0, (now - g['t0']) / g['dur'])
+        return tuple(a + (b - a) * k for a, b in zip(g['from'], g['to']))
+
+    def gliding(self, now=None):
+        now = time.time() if now is None else now
+        return any(g['dur'] > 0 and now < g['t0'] + g['dur']
+                   for g in self._glides.values())
 
     def positions(self):
         """name -> xyz for every drawable node (incl. auto/local ones)."""
@@ -11900,8 +15207,9 @@ class _Window(object):
                 loc = None
             if loc and (loc[1] > now or (self.drag and self.drag.get('name') == n['name'])):
                 pos[n['name']] = loc[0]
+                self._glides.pop(n['name'], None)
             elif n['xyz'] is not None:
-                pos[n['name']] = n['xyz']
+                pos[n['name']] = self._glide(n['name'], n['xyz'], now)
         # place controllers that have no position: behind the network
         placed = [p for name, p in pos.items()]
         if placed:
@@ -12154,6 +15462,12 @@ class _Window(object):
             else:
                 x, y = self.unproject(e.x, e.y, z)
             new = (x, y, z)
+            # never through a wall: a fast drag would jump over it otherwise
+            stopped = tuple(stop_at_walls(self.walls(), tuple(d['xyz']), new))
+            if stopped != new:
+                new = stopped
+                self.notice = ('walls block the way: go through a door',
+                               time.time() + 2)
             if self.in_wall(new):                      # never inside a wall
                 ox, oy, oz = d['xyz']
                 for cand in ((x, oy, z), (ox, y, z), d['xyz']):
@@ -12198,6 +15512,127 @@ class _Window(object):
             self.outq.put(msg)
         except Exception:
             pass
+
+    # ------------------------------------------------------ add-ons ----
+    def addon_message(self, item):
+        panels = self.__dict__.setdefault('addon_panels', {})
+        kind, aid = item.get('type'), item.get('id')
+        if kind == 'addon_request':
+            self.addon_confirm(aid, item.get('info') or {},
+                               item.get('functions') or [])
+        elif kind == 'addon_panel':
+            panels[aid] = AddonPanel(self, aid, item.get('info') or {},
+                                     item.get('functions') or [])
+            self.notice = ('Add-on %s connected.' % (item.get('info') or {})
+                           .get('name'), time.time() + 6)
+        elif kind == 'addon_event' and aid in panels:
+            try:
+                panels[aid].event(item)
+            except Exception:
+                pass
+        elif kind == 'addon_closed':
+            p = panels.pop(aid, None)
+            if p is not None:
+                try:
+                    p.closed(item.get('reason') or 'closed')
+                except Exception:
+                    pass
+            dlg = self.__dict__.get('addon_dialogs', {}).pop(aid, None)
+            if dlg is not None:
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+            self.notice = ('Add-on disconnected: %s'
+                           % (item.get('reason') or ''), time.time() + 6)
+
+    def addon_confirm(self, aid, info, functions):
+        """Ask the user before an add-on may control the simulation."""
+        tk = self.tk
+        top = tk.Toplevel(self.root)
+        self.__dict__.setdefault('addon_dialogs', {})[aid] = top
+        top.title('Add-on connection request')
+        top.configure(bg=C['bg'])
+        top.transient(self.root)
+        fr = tk.Frame(top, bg=C['bg'], padx=16, pady=14)
+        fr.pack(fill='both', expand=True)
+        imgs = []
+        row = tk.Frame(fr, bg=C['bg'])
+        row.pack(fill='x')
+        hi = addon_icon(info.get('icon'), 40, info.get('color') or C['ap']) \
+            or icon('auto', 40, info.get('color') or C['ap'])
+        if hi is not None:
+            imgs.append(hi)
+            tk.Label(row, image=hi, bg=C['bg']).pack(side='left',
+                                                     padx=(0, 12))
+        col = tk.Frame(row, bg=C['bg'])
+        col.pack(side='left', fill='x', expand=True)
+        tk.Label(col, text='%s wants to connect' % (info.get('name') or
+                                                     'An add-on'),
+                 bg=C['bg'], fg=C['text'], font=(FONT[0], 12, 'bold')
+                 ).pack(anchor='w')
+        meta = '  ·  '.join(x for x in (
+            ('version %s' % info['version']) if info.get('version') else '',
+            ('by %s' % info['author']) if info.get('author') else '') if x)
+        if meta:
+            tk.Label(col, text=meta, bg=C['bg'], fg=C['muted'],
+                     font=FONT_SMALL).pack(anchor='w')
+        if info.get('description'):
+            tk.Label(fr, text=info['description'], bg=C['bg'], fg=C['text'],
+                     wraplength=420, justify='left').pack(anchor='w',
+                                                          pady=(10, 4))
+        tk.Label(fr, text='FUNCTIONS', bg=C['bg'], fg=C['muted'],
+                 font=(FONT[0], 7, 'bold')).pack(anchor='w', pady=(6, 2))
+        for f in functions:
+            r = tk.Frame(fr, bg=C['bg'])
+            r.pack(fill='x', pady=1)
+            sw = tk.Label(r, bg=f['color'], width=2)
+            im = addon_icon(f.get('icon'), 14, f['text_color'])
+            if im is not None:
+                imgs.append(im)
+                sw.configure(image=im, width=18)
+            sw.pack(side='left', padx=(0, 8))
+            tk.Label(r, text=f['label'], bg=C['bg'], fg=C['text'],
+                     font=(FONT[0], 9, 'bold')).pack(side='left')
+        tk.Label(fr, text='\u26a0 While connected it can read and change '
+                 'every device and setting of this simulation. You can '
+                 'disconnect it at any time.', bg=C['bg'], fg=C['warn'],
+                 wraplength=420, justify='left').pack(anchor='w', pady=(10, 6))
+        top._imgs = imgs
+        decided = []
+
+        def decide(ok):
+            if decided:
+                return
+            decided.append(ok)
+            self.__dict__.get('addon_dialogs', {}).pop(aid, None)
+            self.send(('addon_decision', aid, ok))
+            self.notice = ('%s add-on %s.' % ('Accepted' if ok else
+                                              'Refused', info.get('name')),
+                           time.time() + 6)
+            try:
+                top.destroy()
+            except Exception:
+                pass
+        bar = tk.Frame(fr, bg=C['bg'])
+        bar.pack(fill='x', pady=(6, 0))
+        for text, ok, bgc in (('Allow', True, '#16a34a'),
+                              ('Deny', False, C['btn'])):
+            b = tk.Label(bar, text=text, bg=bgc, padx=16, pady=5,
+                         fg='#ffffff' if ok else C['text'], cursor='hand2')
+            b.pack(side='right', padx=(6, 0))
+            b.bind('<ButtonRelease-1>', lambda e, ok=ok: decide(ok))
+            hoverable(b, bgc, _shade(bgc, 0.12))
+        top.protocol('WM_DELETE_WINDOW', lambda: decide(False))
+        top.bind('<Escape>', lambda e: decide(False))
+        # Never smaller than its content: Allow / Deny were cut off when the
+        # window manager gave the dialog its first (too small) size.
+        top.update_idletasks()
+        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
+        top.minsize(w, h)
+        top.geometry('%dx%d' % (max(w, top.winfo_width()),
+                                max(h, top.winfo_height())))
+        top.lift()
 
     def send_move(self, name, xyz):
         self.send(('move', name) + tuple(round(v, 2) for v in xyz))
@@ -12270,10 +15705,7 @@ class _Window(object):
                       command=self.open_palette)
         m.add_command(label='Controls & shortcuts   (F1)',
                       command=self.show_controls)
-        try:
-            m.tk_popup(xr, yr)
-        finally:
-            m.grab_release()
+        popup_menu(m, xr, yr)
 
     def menu_for_selection(self):
         """Menu key / Shift+F10: the context menu of the selected (or
@@ -12306,10 +15738,14 @@ class _Window(object):
         for label, var in (
                 ('ranges', self.v_ranges), ('sphere', self.v_sphere),
                 ('labels', self.v_labels), ('links', self.v_links),
-                ('walls', self.v_walls), ('pictures', self.v_pics),
+                ('walls', self.v_walls), ('wall names', self.v_wall_names),
+                ('pictures', self.v_pics),
                 ('animation', self.v_anim), ('packets', self.v_pkts),
                 ('rates on links', self.v_rates),
                 ('connected devices badge', self.v_badges),
+                ('station activity badges', self.v_activity),
+                ('station status text', self.v_sta_text),
+                ('VLAN labels on cables', self.v_vlan_tags),
                 ('on-screen camera buttons', self.v_navpad),
                 ('frame time', self.v_fps)):
             acts.append(('Show: %s on / off' % label, lambda v=var: (
@@ -12324,8 +15760,11 @@ class _Window(object):
             acts.append(('Camera: %s' % NAV_TIPS.get(act, act),
                          lambda f=fn: f(self)))
         if self.data.get('api'):
-            acts.append(('API: copy simulation id and key',
+            acts.append(('API: copy simulation id and key (Python)',
                          self.copy_api))
+            acts.append(('API: copy key (Y)', self.copy_api_key))
+            acts.append(('Intelligent Wi-Fi: copy launch command (I)',
+                         self.copy_wifi_command))
         for n in self.data['nodes']:
             acts.append(('Go to: %s' % n['name'], lambda nm=n['name']: (
                 self.go_to(nm), self.open_details(nm))))
@@ -12422,8 +15861,6 @@ class _Window(object):
             self.open_details(name)
         elif act == 'api':
             self.copy_api()
-            self.toasts.show('API connection code copied to the clipboard.',
-                             'ok')
         elif act == 'routines':
             self.toasts.show('Start routines from Python: sim.start_routine()'
                              ' (simapi).')
@@ -12465,14 +15902,41 @@ class _Window(object):
         self.gl = None
         self.redraw()
 
-    def copy_api(self):
-        api = self.data.get('api') or {}
-        text = ('from src.top.libs.simapi import client\n'
-                'sim = client.connect(%r, %r)\n' % (api.get('id'),
-                                                    api.get('key')))
+    def _to_clipboard(self, text, what):
+        if not (self.data.get('api') or {}).get('key'):
+            self.toasts.show('No simulator API in this simulation.', 'warn')
+            return False
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
-        self.notice = ('API id and key copied (as Python)', time.time() + 4)
+        self.notice = ('%s copied' % what, time.time() + 4)
+        self.toasts.show('%s copied to the clipboard.' % what, 'ok')
+        return True
+
+    def copy_api(self):
+        api = self.data.get('api') or {}
+        text = ('import sys; sys.path.insert(0, %r)\n'
+                'from custom_gui import connect\n'
+                'sim = connect(%r, %r)\n' % (HERE, api.get('id'),
+                                             api.get('key')))
+        self._to_clipboard(text, 'API connection (Python)')
+
+    def copy_api_key(self):
+        """F2: the access key alone."""
+        self._to_clipboard(str((self.data.get('api') or {}).get('key')),
+                           'API key')
+
+    def copy_wifi_command(self):
+        """F3: the shell command that starts the Intelligent Wi-Fi add-on
+        on this simulation (paste it in a terminal, then Allow)."""
+        api = self.data.get('api') or {}
+        script = os.path.normpath(os.path.join(HERE, '..', '..', 'wifi',
+                                               'intelligent_wifi.py'))
+        # --key=: a key may start with '-' (argparse would take it for an
+        # option)
+        cmd = 'python3 %s --id=%s --key=%s --every 3' % (
+            shlex.quote(script), shlex.quote(str(api.get('id'))),
+            shlex.quote(str(api.get('key'))))
+        self._to_clipboard(cmd, 'Intelligent Wi-Fi command')
 
     def show_controls(self):
         show_help(self.root, 'Controls & shortcuts', NAV_HELP + VIEWER_HELP)
@@ -12805,7 +16269,38 @@ class _Window(object):
                 if not on_screen((x1, x2), (y1, y2), W, H, 10):
                     continue                     # culled: off screen
                 if kind == 'wired':
-                    cv.create_line(x1, y1, x2, y2, fill=C['wired'], width=3)
+                    routes = self.layout.get('cable_routes') or {}
+                    route = routes.get('%s|%s' % (a, b))
+                    pa, pb = pos[a], pos[b]
+                    if route is None:            # stored the other way round
+                        route = routes.get('%s|%s' % (b, a))
+                        pa, pb = pos[b], pos[a]
+                    sp = [(x1, y1), (x2, y2)]
+                    if route:
+                        bends, curve = cable_route({'route': route})
+                        sp = [self.project(*p)[:2] for p in
+                              cable_path(pa, pb, bends, curve)]
+                    cv.create_line(*[v for q in sp for v in q],
+                                   fill=C['wired'], width=3,
+                                   joinstyle='round', capstyle='round')
+                    tags = self.layout.get('vlan_tags') or {}
+                    tag = tags.get('%s|%s' % (a, b)) or tags.get(
+                        '%s|%s' % (b, a))
+                    if tag and self.v_vlan_tags.get() and (
+                            self.lod >= 2 or self.selected in (a, b)):
+                        deg = {}
+                        for lk in self.data['links']:
+                            if lk[2] == 'wired':
+                                for nm in lk[:2]:
+                                    deg[nm] = deg.get(nm, 0) + 1
+                        if len(sp) > 2:
+                            mx, my = polyline_middle(sp)
+                        else:
+                            mx, my = tag_point((x1, y1), (x2, y2),
+                                               deg.get(a, 0), deg.get(b, 0))
+                        self._wall_late.append(
+                            lambda mx=mx, my=my, t=tag:
+                            draw_vlan_tag(cv, mx, my, t[0], t[1]))
                 elif kind in ('adhoc', 'mesh'):
                     cv.create_line(x1, y1, x2, y2, fill=C['peer'], width=2.5,
                                    dash=(6, 4))
@@ -12851,6 +16346,8 @@ class _Window(object):
                 self.wall_hits.append((it[3], it[4]))
         for fn in self._wall_late:                  # labels, ghost tops
             fn()
+        if self.v_activity.get() and self.data.get('sta_state'):
+            self._anim_layer('activity', lambda: self.draw_activity(projected))
         self.draw_selection()
         hidden = self.decl.flush(cv, W, H)
         if hidden:
@@ -12999,6 +16496,100 @@ class _Window(object):
                     data=base64.b64encode(buf.getvalue()).decode('ascii'))
             warped.update(key=key, img=img)
         self.canvas.create_image(sx0, sy0, image=warped['img'], anchor='nw')
+
+    # -------------------------------------------------------- routines ----
+    def build_routines_tab(self, rb, rows):
+        """Routines tab: pick a station's routine and slide it to any point
+        of its path; Auto lets the routines walk by themselves."""
+        tk, ttk = self.tk, self.ttk
+        rt = rb.tab('Routines')
+        g = rb.group(rt, 'AUTO')
+        r1, r2 = rows(g)
+        self.v_rauto = tk.BooleanVar(value=False)
+        self._check(r1, 'Auto routines', self.v_rauto,
+                    cmd=lambda: self.send(('routines', 'auto',
+                                           bool(self.v_rauto.get()))))
+        self._btn(r2, 'Play all', lambda: (self.v_rauto.set(True),
+                  self.send(('routines', 'play'))), width=8, accent=True)
+        self._btn(r2, 'Stop all', lambda: (self.v_rauto.set(False),
+                  self.send(('routines', 'stop'))), width=8)
+        g = rb.group(rt, 'POSITION ON THE ROUTINE')
+        r1, r2 = rows(g)
+        self.rt_var = tk.StringVar()
+        self.rt_box = ttk.Combobox(r1, textvariable=self.rt_var,
+                                   state='readonly', width=14)
+        self.rt_box.pack(side='left', padx=2)
+        self.rt_box.bind('<<ComboboxSelected>>',
+                         lambda e: self._rt_selected())
+        self.rt_pct = tk.Label(r1, text='0 %', bg=C['bar'], fg=C['text'],
+                               width=6, font=('TkDefaultFont', 9))
+        self.rt_pct.pack(side='left', padx=4)
+        self.rt_pos = tk.DoubleVar(value=0.0)
+        self.rt_scale = tk.Scale(r2, from_=0, to=100, resolution=0.5,
+                                 orient='horizontal', length=360,
+                                 showvalue=False, variable=self.rt_pos,
+                                 bg=C['bar'], fg=C['text'],
+                                 troughcolor=C['btn'], highlightthickness=0,
+                                 bd=0, sliderrelief='flat',
+                                 command=self._rt_slide)
+        self.rt_scale.pack(side='left', padx=2)
+        self._rt_drag, self._rt_job = False, None
+        self.rt_scale.bind('<ButtonPress-1>',
+                           lambda e: setattr(self, '_rt_drag', True))
+        self.rt_scale.bind('<ButtonRelease-1>', lambda e: (
+            setattr(self, '_rt_drag', False), self._rt_send()))
+
+    def _rt_progress(self, name):
+        """0-1 along the routine; for All, the average of every routine."""
+        routes = self.data.get('routes') or {}
+        rs = list(routes.values()) if name == RT_ALL else \
+            [routes.get(name) or {}]
+        rs = [r for r in rs if r] or [{}]
+        return sum(float(r.get('progress') or 0) for r in rs) / len(rs)
+
+    def _rt_selected(self):
+        name = self.rt_var.get()
+        if name and name != RT_ALL and self.node(name):
+            self.selected = name           # shows its path on the map
+        self.rt_pos.set(round(100 * self._rt_progress(name), 1))
+        self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
+
+    def _rt_slide(self, _value=None):
+        """Slider moved: auto off (the routine stays where you put it),
+        the station follows while you drag (at most every 120 ms)."""
+        self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
+        if self.v_rauto.get():
+            self.v_rauto.set(False)
+            self.send(('routines', 'auto', False))
+        if self._rt_job is None:
+            self._rt_job = self.root.after(120, self._rt_send)
+
+    def _rt_send(self):
+        self._rt_job = None
+        name = self.rt_var.get()
+        if name:
+            self.send(('routines', 'seek', name,
+                       round(self.rt_pos.get() / 100.0, 4)))
+
+    def _rt_refresh(self):
+        """Keep the routine list and, while routines walk, the slider in
+        step with the simulation (called from tick)."""
+        if getattr(self, 'rt_box', None) is None:
+            return
+        routes = self.data.get('routes') or {}
+        names = ([RT_ALL] if len(routes) > 1 else []) + sorted(routes)
+        if list(self.rt_box.cget('values') or ()) != names:
+            self.rt_box.configure(values=names)
+            if names and self.rt_var.get() not in names:
+                self.rt_var.set(names[0])
+                self._rt_selected()
+        name = self.rt_var.get()
+        rs = list(routes.values()) if name == RT_ALL else \
+            [routes.get(name)] if routes.get(name) else []
+        if rs and not self._rt_drag and self._rt_job is None and \
+                any(r.get('state') == 'running' for r in rs):
+            self.rt_pos.set(round(100 * self._rt_progress(name), 1))
+            self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
 
     def draw_route(self):
         """The path the selected station's routine takes (simapi)."""
@@ -13161,7 +16752,7 @@ class _Window(object):
         return items
 
     def wall_label(self, w, x, y, col):
-        if self.lod < 3:
+        if self.lod < 3 or not self.v_wall_names.get():
             return
         self.decl.add(
             5, x, y, '%s · %s %s dB%s' % (
@@ -13394,7 +16985,8 @@ class _Window(object):
         if name == self.selected:
             cv.create_oval(x - 19, y - 19, x + 19, y + 19, fill='',
                            outline=C['select'], dash=(2, 3))
-        draw_icon(cv, kind, x, y, ow=C['select'] if hl else C['outline'])
+        draw_icon(cv, n.get('icon') or (self.layout.get('icons') or {}).get(
+            name) or kind, x, y, ow=C['select'] if hl else C['outline'])
         if kind == 'ap' and self.v_badges.get():
             cnt = len(self.clients_of(name))
             bx, by = x + 15, y - 13
@@ -13410,6 +17002,122 @@ class _Window(object):
                           label, 10, fill=C['text'],
                           font=(FONT[0], 10, 'bold'))
         self.hits.append((name, x, y))
+
+    # station activity badges: one icon and animation per state
+    ACTIVITY = {      # state: (colour, label)
+        'idle': ('#16a05a', 'Connected'),
+        'traffic': ('#2d7ff9', 'Traffic'),
+        'connecting': ('#8e5cf7', 'Connecting'),
+        'searching': ('#f39c12', 'Searching'),
+        'no_ap': ('#cc3a2f', 'No AP in range'),
+        'off': ('#7f8c8d', 'Disconnected'),
+        'manual': ('#7f8c8d', 'Manual'),
+    }
+
+    def draw_activity(self, projected):
+        """A badge at the lower left of each station: icon + animation of
+        what it is doing, a line of text under its name, and for a station
+        connecting a moving dashed line to the AP it is trying."""
+        cv = self.canvas
+        t = (time.time() - self.t0) if self.v_anim.get() else 0.0
+        states = self.data.get('sta_state') or {}
+        for name, rec in states.items():
+            if name not in projected:
+                continue
+            x, y = projected[name][:2]
+            state = rec.get('state', 'idle')
+            col, _ = self.ACTIVITY.get(state, ('#7f8c8d', ''))
+            bx, by = x - 16, y - 13
+            r = 8
+            # -- per-state animation behind / around the badge
+            if state == 'idle':                      # slow calm pulse
+                f = (t / 2.4) % 1.0
+                R = r + 7 * f
+                cv.create_oval(bx - R, by - R, bx + R, by + R, outline=_mix(
+                    col, C['bg'], f), width=1.5)
+            elif state == 'traffic':                 # fast double ripple
+                for k in (0, 0.5):
+                    f = (t / 0.9 + k) % 1.0
+                    R = r + 9 * f
+                    cv.create_oval(bx - R, by - R, bx + R, by + R,
+                                   outline=_mix(col, C['bg'], f), width=2)
+            elif state == 'searching':               # radar sweep + cooldown
+                a = (t * 240) % 360
+                cv.create_arc(bx - r - 6, by - r - 6, bx + r + 6, by + r + 6,
+                              start=-a, extent=50, style='pieslice',
+                              fill=_mix(col, C['bg'], 0.55), outline='')
+                left = max(0.0, float(rec.get('until', 0)) - time.time())
+                frac = min(1.0, left / SEARCH_COOLDOWN_S)
+                if frac > 0:                           # draining ring
+                    cv.create_arc(bx - r - 3, by - r - 3, bx + r + 3,
+                                  by + r + 3, start=90, extent=-360 * frac,
+                                  style='arc', outline=col, width=2.5)
+            elif state == 'connecting':              # spinner + dashes
+                a = (t * 360) % 360
+                cv.create_arc(bx - r - 4, by - r - 4, bx + r + 4, by + r + 4,
+                              start=-a, extent=100, style='arc', outline=col,
+                              width=2.5)
+                tgt = projected.get(rec.get('target'))
+                if tgt:
+                    off = -(t * 30) % 12
+                    cv.create_line(x, y, tgt[0], tgt[1], fill=col, width=2,
+                                   dash=(6, 6), dashoffset=int(off))
+            elif state == 'no_ap':                   # slow blink
+                if int(t * 1.5) % 2 == 0:
+                    cv.create_oval(bx - r - 4, by - r - 4, bx + r + 4,
+                                   by + r + 4, outline=col, width=2)
+            # -- the badge and its icon
+            cv.create_oval(bx - r, by - r, bx + r, by + r, fill=col,
+                           outline=C['outline'], width=1.5)
+            self._activity_icon(state, bx, by, t, rec)
+            # -- what it is doing (always while busy; when idle only up
+            # close, hovered or selected)
+            must = name == self.selected or self.hover == name
+            if (self.v_sta_text.get() and (state != 'idle' or
+                                            self.lod >= 3)) or must:
+                text = rec.get('text', '')
+                if state == 'searching':
+                    left = max(0, float(rec.get('until', 0)) - time.time())
+                    text += '\nnext scan in %d s' % math.ceil(left)
+                cv.create_text(x, y + 31, text=text, fill=col, anchor='n',
+                               width=150, justify='center',
+                               font=(FONT[0], 8, 'bold'))
+
+    def _activity_icon(self, state, x, y, t, rec):
+        cv, w = self.canvas, '#ffffff'
+        if state == 'idle':                          # check mark
+            cv.create_line(x - 4, y, x - 1, y + 3, x + 4, y - 3, fill=w,
+                           width=2, capstyle='round', joinstyle='round')
+        elif state == 'traffic':                     # up / down arrows
+            bob = 1.5 * math.sin(t * 8)
+            upc = w if rec.get('up') else _mix(w, '#2d7ff9', 0.6)
+            dnc = w if rec.get('down') else _mix(w, '#2d7ff9', 0.6)
+            cv.create_line(x - 2.5, y + 4 - bob, x - 2.5, y - 4 - bob,
+                           fill=upc, width=1.8, arrow='last',
+                           arrowshape=(4, 4, 2))
+            cv.create_line(x + 2.5, y - 4 + bob, x + 2.5, y + 4 + bob,
+                           fill=dnc, width=1.8, arrow='last',
+                           arrowshape=(4, 4, 2))
+        elif state == 'searching':                   # magnifier
+            cv.create_oval(x - 4, y - 4, x + 2, y + 2, outline=w, width=1.6)
+            cv.create_line(x + 1.5, y + 1.5, x + 4.5, y + 4.5, fill=w,
+                           width=2, capstyle='round')
+        elif state == 'connecting':                  # three chasing dots
+            for k in range(3):
+                on = int(t * 4) % 3 == k
+                cv.create_oval(x - 5 + 4 * k, y - 1 - (1 if on else 0),
+                               x - 3 + 4 * k, y + 1 - (1 if on else 0),
+                               fill=w if on else _mix(w, '#8e5cf7', 0.5),
+                               outline='')
+        elif state == 'no_ap':                       # Wi-Fi arcs, struck
+            for k, rr in enumerate((5, 3)):
+                cv.create_arc(x - rr, y - rr + 2, x + rr, y + rr + 2,
+                              start=45, extent=90, style='arc', outline=w,
+                              width=1.3)
+            cv.create_line(x - 5, y + 4, x + 5, y - 5, fill=w, width=1.8)
+        else:                                        # off / manual: pause
+            cv.create_line(x - 2, y - 4, x - 2, y + 4, fill=w, width=2)
+            cv.create_line(x + 2, y - 4, x + 2, y + 4, fill=w, width=2)
 
     def is_auto(self, name):
         for n in self.data['nodes']:
@@ -13594,9 +17302,9 @@ class _Window(object):
         lines, warn = [], False
         api = self.data.get('api')
         if api:                                  # always the first line
-            lines.append('API  id %s   key %s   127.0.0.1:%s   (Ctrl+K > '
-                         'copy)' % (api.get('id'), api.get('key'),
-                                    api.get('port')))
+            lines.append('API  id %s   key %s   127.0.0.1:%s   (Y: copy '
+                         'key   I: copy Intelligent Wi-Fi command)' % (
+                             api.get('id'), api.get('key'), api.get('port')))
         clock = self.data.get('clock')
         if clock:
             lines.append('Clock  %s   day %s   %s   (x%g)' % (
@@ -13713,6 +17421,15 @@ class _Window(object):
             m.add_cascade(label='Associate with', menu=sub)
             m.add_command(label='Disconnect', command=lambda: self.request(
                 ('disassoc', name), 'disconnecting %s...' % name))
+            manual = (self.data.get('sta_state') or {}).get(
+                name, {}).get('manual', False)
+            v = self.tk.BooleanVar(value=not manual)
+            m.add_checkbutton(
+                label='Auto-connect (off: joins only when told)', variable=v,
+                command=lambda: self.request(
+                    ('autoconnect', name, v.get()),
+                    'auto-connect %s for %s...' % (
+                        'on' if v.get() else 'off', name)))
         m.add_separator()
         m.add_command(label='Live config (not saved)...',
                       command=lambda: self.open_live(name))
@@ -13833,6 +17550,8 @@ VIEWER_HELP = [
         ('double-click a device', 'live details window'),
         ('right-click a device', 'go to, details, associate, terminal...'),
         ('D / C', 'devices list / CLI terminal'),
+        ('Y or F2', 'copy the simulator API key'),
+        ('I or F3', 'copy the command that starts Intelligent Wi-Fi'),
         ('S / A / W / P / K', 'sphere / animation / walls / pictures / '
                               'packets on or off'),
         ('Ctrl+F1', 'collapse / expand the ribbon')]),
