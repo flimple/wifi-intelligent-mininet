@@ -638,6 +638,12 @@ def mw_ap_params(entry):
     if params.get('mode'):
         band = entry.get('band') or band_of_channel(params.get('channel'))
         params['mode'] = mw_mode(band, params['mode'])
+    # Security comes from the AP's SSID list (x.ssids): a leftover legacy
+    # "encrypt" without a password only makes Mininet-WiFi write station
+    # configs with no key, and those stations never join.
+    if (entry.get('x') or {}).get('ssids') and params.get('encrypt') and \
+            not params.get('passwd'):
+        params.pop('encrypt')
     return params
 
 

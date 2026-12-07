@@ -4352,7 +4352,8 @@ class Routines(object):
 
     ROUTINES_API = ('take_control', 'release_control', 'create_routine',
                     'start_routine', 'stop_routine', 'get_routine',
-                    'get_clock', 'set_clock')
+                    'get_clock', 'set_clock', 'play_routines',
+                    'seek_routine', 'set_routines_auto')
     ROUTINES_DIRECT = ('get_routine', 'get_clock')
 
     def _init_routines(self):
@@ -4360,6 +4361,7 @@ class Routines(object):
         self.controlled = set()
         self._rlock = threading.RLock()
         self._engine = None
+        self.armed = False              # routines wait for play_routines()
         self._engine_stop = threading.Event()
         self._now = time.monotonic      # replaced in the unit tests
         self.running = False
@@ -4391,13 +4393,14 @@ class Routines(object):
 
     # ------------------------------------------------------- lifetime ----
     def start(self):
-        """Simulation started: begin start / loop / after / clock routines
-        and the engine thread."""
+        """Simulation started: start the clock and the engine thread.
+        Routines stay waiting until play_routines() (the viewer's
+        "Play routines" button)."""
         with self._rlock:
             self.running = True
             self.clock['t0'] = self._now()
             for r in self.routines.values():
-                self._activate(r)
+                r['state'] = 'waiting'
         if self._engine is None:
             self._engine_stop.clear()
             self._engine = threading.Thread(target=self._engine_loop,
@@ -4460,8 +4463,8 @@ class Routines(object):
                 if r['state'] in ('running', 'paused', 'scheduled'):
                     r['state'] = 'stopped'
             for r in self.routines.values():
-                if r['play'] == 'clock' and r['station'] not in \
-                        self.controlled:
+                if self.armed and r['play'] == 'clock' and \
+                        r['station'] not in self.controlled:
                     self._schedule_clock(r)
         self._registry_clock(force=True)
         out = self.get_clock()
@@ -4591,7 +4594,7 @@ class Routines(object):
             if old is not None:
                 old['state'] = 'stopped'
             self.routines[node.name] = r
-            if self.running:
+            if self.running and self.armed:
                 self._activate(r)
         return r
 
@@ -4779,6 +4782,79 @@ class Routines(object):
         True: curves at the turns). Returns the name."""
         return self._add(station, waypoints, play, speed_mps, plan,
                          options)['name']
+
+    def play_routines(self):
+        """Arm the routines: each starts or is scheduled by its play mode
+        (start / loop now, after from now, clock at its time; manual ones
+        still wait for start_routine). Stations under take_control() are
+        skipped. Returns the stations activated."""
+        with self._rlock:
+            self.armed = True
+            out = []
+            for name, r in sorted(self.routines.items()):
+                if name in self.controlled or r['state'] == 'running':
+                    continue
+                self._activate(r)
+                out.append(name)
+            return out
+
+    def seek_routine(self, station, progress):
+        """Put the station at a point of its routine: progress 0-1 along the
+        path. The routine is paused there (set_routines_auto(True) or
+        start_routine() goes on). Returns get_routine()."""
+        node, _ = self.node(station, ('station',))
+        f = min(1.0, max(0.0, float(progress)))
+        with self._rlock:
+            r = self.routines.get(node.name)
+            if r is None:
+                raise ApiError(E_FAILED, '%s has no routine' % node.name)
+            path = r['path']
+            want, leg, s = f * (r['length_m'] or 0.0), 0, 0.0
+            while leg < len(path) - 1:
+                seg = _dist(path[leg], path[leg + 1])
+                if want <= seg:
+                    s = want
+                    break
+                want -= seg
+                leg += 1
+            if leg >= len(path) - 1:
+                leg, s = max(0, len(path) - 1), 0.0
+                xyz = path[-1]
+            else:
+                a, b = path[leg], path[leg + 1]
+                t = s / (_dist(a, b) or 1.0)
+                xyz = tuple(a[k] + (b[k] - a[k]) * t for k in range(3))
+            r['cursor'] = {'leg': leg, 's': s, 'wait_until': None,
+                           'wait_clock': None, 'last': self._now()}
+            r['state'], r['next_start'] = 'paused', None
+            r['position'] = tuple(xyz)
+        self._move_routine(node.name, xyz)
+        return self.get_routine(node.name)
+
+    def set_routines_auto(self, on):
+        """on: routines walk by themselves (paused ones go on from where
+        they are, the others start by their play mode). off: every running
+        routine pauses where it is. Returns the stations changed."""
+        with self._rlock:
+            out = []
+            if not on:
+                for name, r in sorted(self.routines.items()):
+                    if r['state'] in ('running', 'scheduled'):
+                        r['state'] = 'paused'
+                        out.append(name)
+                return out
+            self.armed = True
+            now = self._now()
+            for name, r in sorted(self.routines.items()):
+                if name in self.controlled or r['state'] == 'running':
+                    continue
+                if r['state'] == 'paused' and r.get('cursor'):
+                    r['cursor']['last'] = now
+                    r['state'] = 'running'
+                else:
+                    self._activate(r)
+                out.append(name)
+            return out
 
     def start_routine(self, station=None):
         """Start now, from the beginning. No argument: every routine that is
@@ -13933,13 +14009,43 @@ class WifiGUI(object):
         node = self._node(name)
         if node is None:
             return self._notice('no device called %s' % name)
+        title = '%s - custom_gui' % name
         try:
-            from mininet.term import makeTerm
-            makeTerm(node, title='%s - custom_gui' % name)
+            if shutil.which('xhost'):
+                from mininet.term import makeTerm
+                makeTerm(node, title=title)
+            else:                       # Mininet's makeTerm needs xhost
+                self._xterm(node, title)
             self._notice('terminal opened for %s' % name)
         except Exception as e:
             self._notice('could not open a terminal for %s (%s) - is xterm '
                          'installed?' % (name, e))
+
+    @staticmethod
+    def _xterm(node, title):
+        """xterm in the node's namespace without xhost: root reaches the
+        user's X server with the user's XAUTHORITY (sudo keeps SUDO_USER)."""
+        if not shutil.which('xterm'):
+            raise OSError('xterm not found')
+        env = dict(os.environ, DISPLAY=os.environ.get('DISPLAY') or ':0')
+        if not os.path.exists(env.get('XAUTHORITY') or ''):
+            user = os.environ.get('SUDO_USER')
+            home = os.path.expanduser('~%s' % user) if user else ''
+            uid = os.environ.get('SUDO_UID')
+            cands = [os.path.join(home, '.Xauthority')] if home else []
+            if uid:
+                run = '/run/user/%s' % uid
+                try:
+                    cands += [os.path.join(run, f) for f in os.listdir(run)
+                              if 'auth' in f.lower()]
+                except OSError:
+                    pass
+            for c in cands:
+                if os.path.isfile(c):
+                    env['XAUTHORITY'] = c
+                    break
+        node.popen(['xterm', '-title', title, '-e', 'env TERM=ansi bash'],
+                   env=env)
 
     def _busy_notice(self, nodes):
         busy = self._busy(nodes)
@@ -14265,6 +14371,33 @@ class WifiGUI(object):
         kind = msg[0]
         if kind == 'tool':                # runs in its own thread
             return self._tool(*msg[1:])
+        if kind == 'routines':
+            rt = self.runtime
+            if rt is None:
+                return self._to_win.put({'type': 'tool_out', 'key': 'routines',
+                                         'text': 'No simulator API: no '
+                                                 'routines to play.'})
+            if msg[1] == 'seek':
+                try:
+                    rt.seek_routine(msg[2], msg[3])
+                except Exception as e:
+                    print('*** routines: seek %s: %s' % (msg[2], e),
+                          flush=True)
+                return
+            if msg[1] == 'auto':
+                names = rt.set_routines_auto(bool(msg[2]))
+                return self._to_win.put({
+                    'type': 'tool_out', 'key': 'routines',
+                    'text': 'Auto routines %s: %s' % (
+                        'on' if msg[2] else 'off (paused)',
+                        ', '.join(names) or 'none')})
+            names = rt.play_routines() if msg[1] == 'play' \
+                else rt.stop_routine()
+            return self._to_win.put({'type': 'tool_out', 'key': 'routines',
+                                     'text': 'Routines %s: %s' % (
+                                         'played' if msg[1] == 'play'
+                                         else 'stopped',
+                                         ', '.join(names) or 'none')})
         if kind == 'live':
             return self._live(msg[1], msg[2])
         if kind == 'live_tc':
@@ -14757,6 +14890,7 @@ class _Window(object):
                                  font=('TkDefaultFont', 9))
         self.lbl_rate.pack()
 
+        self.build_routines_tab(rb, rows)
         tt = rb.tab('Tools')
         g = rb.group(tt, 'DEVICES  (D)')
         r1, r2 = rows(g)
@@ -14962,6 +15096,7 @@ class _Window(object):
             self.update_status(self.positions(),
                                dict((n['name'], n) for n in self.data['nodes']))
             self.guide.refresh()
+            self._rt_refresh()
         if changed and self.tree and self.tree.alive and \
                 now - self._tree_t > 1.0:
             self._tree_t = now
@@ -14973,9 +15108,20 @@ class _Window(object):
             self.v_anim.get() and not gpu_only)
         if not busy:
             delay = max(delay, IDLE_MS)
-        if not self._focused and not changed and not self.drag:
+        if not self._app_focused() and not changed and not self.drag:
             delay = max(delay, BACKGROUND_MS)
         self.root.after(delay, self.tick)
+
+    def _app_focused(self):
+        """Any window of the viewer (main window, dialogs, panels) has the
+        keyboard focus. Asked from Tk each time: the <FocusIn>/<FocusOut>
+        flag also fired for child widgets and dialogs, and under Wayland it
+        stayed False, so the viewer ran as if in the background."""
+        try:
+            return self.root.focus_displayof() is not None or \
+                self._focused
+        except Exception:
+            return True
 
     def node(self, name):
         for n in self.data['nodes']:
@@ -15458,6 +15604,13 @@ class _Window(object):
             hoverable(b, bgc, _shade(bgc, 0.12))
         top.protocol('WM_DELETE_WINDOW', lambda: decide(False))
         top.bind('<Escape>', lambda e: decide(False))
+        # Never smaller than its content: Allow / Deny were cut off when the
+        # window manager gave the dialog its first (too small) size.
+        top.update_idletasks()
+        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
+        top.minsize(w, h)
+        top.geometry('%dx%d' % (max(w, top.winfo_width()),
+                                max(h, top.winfo_height())))
         top.lift()
 
     def send_move(self, name, xyz):
@@ -16322,6 +16475,91 @@ class _Window(object):
                     data=base64.b64encode(buf.getvalue()).decode('ascii'))
             warped.update(key=key, img=img)
         self.canvas.create_image(sx0, sy0, image=warped['img'], anchor='nw')
+
+    # -------------------------------------------------------- routines ----
+    def build_routines_tab(self, rb, rows):
+        """Routines tab: pick a station's routine and slide it to any point
+        of its path; Auto lets the routines walk by themselves."""
+        tk, ttk = self.tk, self.ttk
+        rt = rb.tab('Routines')
+        g = rb.group(rt, 'AUTO')
+        r1, r2 = rows(g)
+        self.v_rauto = tk.BooleanVar(value=False)
+        self._check(r1, 'Auto routines', self.v_rauto,
+                    cmd=lambda: self.send(('routines', 'auto',
+                                           bool(self.v_rauto.get()))))
+        self._btn(r2, 'Play all', lambda: (self.v_rauto.set(True),
+                  self.send(('routines', 'play'))), width=8, accent=True)
+        self._btn(r2, 'Stop all', lambda: (self.v_rauto.set(False),
+                  self.send(('routines', 'stop'))), width=8)
+        g = rb.group(rt, 'POSITION ON THE ROUTINE')
+        r1, r2 = rows(g)
+        self.rt_var = tk.StringVar()
+        self.rt_box = ttk.Combobox(r1, textvariable=self.rt_var,
+                                   state='readonly', width=14)
+        self.rt_box.pack(side='left', padx=2)
+        self.rt_box.bind('<<ComboboxSelected>>',
+                         lambda e: self._rt_selected())
+        self.rt_pct = tk.Label(r1, text='0 %', bg=C['bar'], fg=C['text'],
+                               width=6, font=('TkDefaultFont', 9))
+        self.rt_pct.pack(side='left', padx=4)
+        self.rt_pos = tk.DoubleVar(value=0.0)
+        self.rt_scale = tk.Scale(r2, from_=0, to=100, resolution=0.5,
+                                 orient='horizontal', length=360,
+                                 showvalue=False, variable=self.rt_pos,
+                                 bg=C['bar'], fg=C['text'],
+                                 troughcolor=C['btn'], highlightthickness=0,
+                                 bd=0, sliderrelief='flat',
+                                 command=self._rt_slide)
+        self.rt_scale.pack(side='left', padx=2)
+        self._rt_drag, self._rt_job = False, None
+        self.rt_scale.bind('<ButtonPress-1>',
+                           lambda e: setattr(self, '_rt_drag', True))
+        self.rt_scale.bind('<ButtonRelease-1>', lambda e: (
+            setattr(self, '_rt_drag', False), self._rt_send()))
+
+    def _rt_selected(self):
+        name = self.rt_var.get()
+        if name and self.node(name):
+            self.selected = name           # shows its path on the map
+        r = (self.data.get('routes') or {}).get(name) or {}
+        self.rt_pos.set(round(100 * float(r.get('progress') or 0), 1))
+        self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
+
+    def _rt_slide(self, _value=None):
+        """Slider moved: auto off (the routine stays where you put it),
+        the station follows while you drag (at most every 120 ms)."""
+        self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
+        if self.v_rauto.get():
+            self.v_rauto.set(False)
+            self.send(('routines', 'auto', False))
+        if self._rt_job is None:
+            self._rt_job = self.root.after(120, self._rt_send)
+
+    def _rt_send(self):
+        self._rt_job = None
+        name = self.rt_var.get()
+        if name:
+            self.send(('routines', 'seek', name,
+                       round(self.rt_pos.get() / 100.0, 4)))
+
+    def _rt_refresh(self):
+        """Keep the routine list and, while routines walk, the slider in
+        step with the simulation (called from tick)."""
+        if getattr(self, 'rt_box', None) is None:
+            return
+        routes = self.data.get('routes') or {}
+        names = sorted(routes)
+        if list(self.rt_box.cget('values') or ()) != names:
+            self.rt_box.configure(values=names)
+            if names and self.rt_var.get() not in names:
+                self.rt_var.set(names[0])
+                self._rt_selected()
+        r = routes.get(self.rt_var.get())
+        if r and not self._rt_drag and self._rt_job is None and \
+                r.get('state') == 'running':
+            self.rt_pos.set(round(100 * float(r.get('progress') or 0), 1))
+            self.rt_pct.configure(text='%.0f %%' % self.rt_pos.get())
 
     def draw_route(self):
         """The path the selected station's routine takes (simapi)."""
