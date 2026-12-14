@@ -55,7 +55,7 @@ def load_topology(path):
     with open(path) as fh:
         d = json.load(fh)
     if d.get('schema') == 'custom':
-        from custom_edit import load_normalized
+        from custom_gui import load_normalized
         return load_normalized(path)
     return d
 

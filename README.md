@@ -86,10 +86,10 @@ The simulator adapts to the differences between the two systems by itself (FreeR
 ## 5. Step 1: the launcher
 
 ```sh
-sudo python3 src/top/launcher.py
+sudo src/top/mininet-launcher
 ```
 
-> `src/top/mininet-launcher` and `src/top/libs/miniedit` are compiled builds. They can be older than the Python sources; run `launcher.py` to be sure you get the latest version. The launcher opens the editor from `libs/custom_edit.py` whenever that file is present.
+> The launcher (`src/top/mininet-launcher`), the editor (`src/top/libs/miniedit`) and the simulator (`src/top/libs/custom_gui.cpython-3XX-x86_64-linux-gnu.so`, one per Python version: 3.10, 3.12, 3.13, 3.14) are compiled builds. `main.py` runs the simulation under the system Python, which loads the simulator build that matches its version.
 
 The launcher window has:
 
@@ -391,7 +391,7 @@ Start with the log (`src/top/data/logs/simulation.log`): `PROBLEM:` lines name t
 | `Match already configured` from hostapd | an earlier run's access point still held the radio: cleaned up automatically on the next start |
 | Crash in `configWmediumd` (`'NoneType' object is not subscriptable`) | a device name longer than 9 characters: rename it |
 | `No such file or directory: '/etc/freeradius/3.0'` | FreeRADIUS missing: install it (`install_deps.sh`); Arch's `/etc/raddb` is found automatically |
-| Viewer shows the old interface | the compiled `mininet-launcher` / `miniedit` are older than the sources: run `sudo python3 src/top/launcher.py` |
+| `No module named 'libs.custom_gui'` | no simulator build for this Python version: use Python 3.10, 3.12, 3.13 or 3.14 |
 | Signal shows `0.0 dBm` for a moment | filled in within 2 s of connecting |
 | Anything missing on the system | launcher > **F1** System check: gives the install command for Ubuntu or Arch |
 

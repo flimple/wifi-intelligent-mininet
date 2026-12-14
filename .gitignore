@@ -41,3 +41,8 @@ src/ai/models/throughput.json
 
 # Report and documents: kept locally, not in git
 /docs/
+
+# Local sources
+src/top/libs/custom_edit.py
+src/top/libs/custom_gui.py
+src/top/launcher.py

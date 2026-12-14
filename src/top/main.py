@@ -4,8 +4,7 @@ import os
 
 from mn_wifi.cli import CLI
 
-from libs.custom_edit import build_network, load_normalized
-from libs.custom_gui import WifiGUI, serve
+from libs.custom_gui import WifiGUI, build_network, load_normalized, serve
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
