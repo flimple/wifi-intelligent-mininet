@@ -1,21 +1,39 @@
-# Projet wifi intelligent
+# Projet Wi-Fi intelligent
 
-**Français** | [English](README.md)
+Français | [English](README.md)
 
-Un projet de Wi-Fi intelligent dans l'environnement modèle d'une startup : il combine plusieurs protocoles et l'émulation de mesures pour calculer et déterminer l'emplacement optimal de chaque appareil au fil de sa routine.
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.8+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/Bash-4EAA25?style=flat-square&logo=gnubash&logoColor=white" alt="Bash">
+  <img src="https://img.shields.io/badge/Ubuntu-E95420?style=flat-square&logo=ubuntu&logoColor=white" alt="Ubuntu">
+  <img src="https://img.shields.io/badge/Arch_Linux-1793D1?style=flat-square&logo=archlinux&logoColor=white" alt="Arch Linux">
+  <br>
+  <img src="https://img.shields.io/badge/Mininet--WiFi-emulator-orange?style=flat-square" alt="Mininet-WiFi">
+  <img src="https://img.shields.io/badge/Open_vSwitch-OpenFlow-0B5394?style=flat-square" alt="Open vSwitch">
+  <img src="https://img.shields.io/badge/Ryu-SDN_controller-CC0000?style=flat-square" alt="Ryu">
+  <img src="https://img.shields.io/badge/hostapd-wpa__supplicant-555555?style=flat-square" alt="hostapd / wpa_supplicant">
+  <img src="https://img.shields.io/badge/FreeRADIUS-802.1X-2E4C6D?style=flat-square" alt="FreeRADIUS">
+  <img src="https://img.shields.io/badge/dnsmasq-DHCP-6A5ACD?style=flat-square" alt="dnsmasq">
+  <br>
+  <img src="https://img.shields.io/badge/Tkinter-GUI-FFD43B?style=flat-square" alt="Tkinter">
+  <img src="https://img.shields.io/badge/OpenGL-5586A4?style=flat-square&logo=opengl&logoColor=white" alt="OpenGL">
+  <img src="https://img.shields.io/badge/Pillow-imaging-8CAAE6?style=flat-square" alt="Pillow">
+  <img src="https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white" alt="NumPy">
+  <img src="https://img.shields.io/badge/scikit--learn-F7931E?style=flat-square&logo=scikitlearn&logoColor=white" alt="scikit-learn">
+</p>
 
-Il repose sur [Mininet-WiFi](https://github.com/intrig-unicamp/mininet-wifi) : vous **dessinez** un réseau Wi-Fi dans un éditeur, le **lancez** comme un vrai réseau émulé (vraies piles réseau Linux, vrais `hostapd`, `wpa_supplicant`, DHCP et RADIUS), le **suivez** en direct dans une vue 3D et le **mesurez**.
+Projet réalisé dans le cadre du cours *Réseaux Locaux des Entreprises*. Nous modélisons le Wi-Fi d'un petit bureau de startup et nous nous appuyons sur des mesures dans un réseau émulé pour décider où placer chaque point d'accès et à quel AP chaque appareil doit se connecter au fil de sa journée.
 
-Ce README suit tout le parcours, de l'installation à un Wi-Fi d'entreprise avec RADIUS. Pour écrire des scripts sur une simulation en cours, voir l'[étape 7](#11-étape-7-mesurer-automatiser-analyser).
+Le réseau tourne sur [Mininet-WiFi](https://github.com/intrig-unicamp/mininet-wifi) : tout est du vrai réseau Linux, `hostapd`, `wpa_supplicant`, serveurs DHCP et RADIUS fonctionnent comme sur de vraies machines. On dessine le réseau dans un éditeur, on le lance, on le suit dans une vue 3D et on le mesure.
 
----
+Le rapport complet est dans [Rapport de projet 5 - Wifi Intelligent.pdf](Rapport%20de%20projet%205%20-%20Wifi%20Intelligent.pdf) et la présentation dans [Presentation de projet 5 - Wifi Intelligent.pptx](Presentation%20de%20projet%205%20-%20Wifi%20Intelligent.pptx).
 
 ## Sommaire
 
 1. [Fonctionnalités](#1-fonctionnalités)
 2. [Prérequis](#2-prérequis)
 3. [Installation](#3-installation)
-4. [Le parcours en un coup d'œil](#4-le-parcours-en-un-coup-dœil)
+4. [Déroulement](#4-déroulement)
 5. [Étape 1: le lanceur](#5-étape-1-le-lanceur)
 6. [Étape 2: concevoir un réseau dans l'éditeur](#6-étape-2-concevoir-un-réseau-dans-léditeur)
 7. [Étape 3: Wi-Fi, sécurité, VLAN et DHCP](#7-étape-3-wi-fi-sécurité-vlan-et-dhcp)
@@ -29,18 +47,17 @@ Ce README suit tout le parcours, de l'installation à un Wi-Fi d'entreprise avec
 15. [Où sont les fichiers](#15-où-sont-les-fichiers)
 16. [Vérifier que tout fonctionne](#16-vérifier-que-tout-fonctionne)
 
----
-
 ## 1. Fonctionnalités
 
-* **Une seule application** : un lanceur, un éditeur de topologie et une vue 3D du simulateur en direct, avec un seul style (clair / sombre), une barre de titre façon VS Code et une vue GPU (OpenGL) optionnelle.
-* **Tout réseau Wi-Fi** : points d'accès à plusieurs SSID ; sécurité ouverte, WPA2, WPA3, mixte WPA2/WPA3 et Entreprise (serveur EAP de l'AP ou FreeRADIUS) ; VLAN et sous-réseaux nommés ; serveurs DHCP ; pare-feux ; identifiants par station ; routines ; jour/nuit ; murs à chaque étage sur un plan.
-* **Stations réalistes** : les stations se connectent avec leurs identifiants, se connectent seules à ce qui est à portée, jamais au-delà de la portée d'un AP, perdent le signal quand on les éloigne et cherchent à nouveau.
-* **Modèles** : bureau, bureau avec VLAN et Wi-Fi d'entreprise, deux étages.
-* **Accompagnement** : une bande « étape suivante » avec un bouton **Do it**, une palette de commandes qui comprend les demandes simples (« add 3 stations », « connect sta1 to ap2 ») et **Check network**, qui liste tout ce qui ne fonctionnera pas avant le lancement.
-* **Outils dans la simulation** : mesure de chaque station (CSV), coût des murs, banc d'essai d'itinérance, configuration en direct, terminal CLI.
-* **Vos propres scripts** en extensions (Wi-Fi intelligent, agents IA) via l'API du simulateur.
-* **IA** : modèle de signal par forêt aléatoire, cartes de chaleur, optimiseur de placement des AP, politique de canaux / bandes, classifieur de mauvais service (`src/ai/`).
+- Un lanceur, un éditeur de topologie et une vue 3D en direct, avec thèmes clair et sombre et une vue OpenGL optionnelle.
+- Des points d'accès à plusieurs SSID. Sécurité ouverte, WPA2, WPA3, mixte WPA2/WPA3 ou Entreprise (EAP sur l'AP lui-même, ou FreeRADIUS).
+- VLAN et sous-réseaux nommés, serveurs DHCP, pare-feux, identifiants par station, routines quotidiennes, jour/nuit et murs dessinés sur un plan.
+- Les stations se comportent comme de vrais clients : elles se connectent avec leurs identifiants, uniquement dans la portée d'un AP, décrochent quand on les éloigne et cherchent à nouveau.
+- Des modèles prêts à l'emploi : un bureau simple, un bureau avec VLAN et Wi-Fi d'entreprise, et un bâtiment sur deux étages.
+- *Check network* liste tout ce qui échouera avant de lancer la simulation. Une palette de commandes (`Ctrl+K`) accepte des demandes simples comme « add 3 stations ».
+- Dans la simulation : mesures par station exportées en CSV, atténuation des murs, banc d'essai d'itinérance, configuration en direct et CLI.
+- Des scripts d'extension pilotent une simulation en cours via son API. L'extension *Wi-Fi intelligent* est la principale.
+- Outils d'IA dans `src/ai/` : modèle de signal par forêt aléatoire, cartes de chaleur, optimiseur de placement des AP, plan de canaux et de bandes, classifieur de mauvais service.
 
 ## 2. Prérequis
 
@@ -68,7 +85,7 @@ Pour fixer une version de Mininet-WiFi : `MININET_WIFI_REF=<commit ou tag> ./ins
 
 Le simulateur s'adapte seul aux différences entre les deux systèmes (FreeRADIUS dans `/etc/freeradius/3.0` ou `/etc/raddb`, lancé en tant que `freeradius` ou `radiusd` ; son propre script client DHCP ; noms des services Open vSwitch). Après l'installation, ouvrez le lanceur et appuyez sur **F1** (System check) : il liste ce qui manque encore, avec la commande exacte pour votre système.
 
-## 4. Le parcours en un coup d'œil
+## 4. Déroulement
 
 ```text
  lanceur ──► éditeur ─────────────► Check network ──► Simulate ──► vue ──────► mesures / extensions / IA
@@ -416,11 +433,3 @@ Tout ce qui est sous `src/top/data/` est local : Git l'ignore.
 ## 16. Vérifier que tout fonctionne
 
 Chaque simulation se vérifie au démarrage : interfaces, adresses, câbles, associations, groupes connectés, pings entre chaque paire, contrôleurs et tables de flux (les lignes `[PASS]` / `[FAIL]` de `src/top/data/logs/simulation.log`, voir l'[étape 5](#9-étape-5-simuler)). Avant le lancement, **Check network** dans l'éditeur liste ce qui ne fonctionnera pas ([étape 4](#8-étape-4-vérifier-avant-de-lancer)).
-
-## Technologies
-
-![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
-![Mininet](https://img.shields.io/badge/Mininet-Emulator-orange?style=flat)
-![Open vSwitch](https://img.shields.io/badge/Open%20vSwitch-OpenFlow-blue?style=flat)
-![scikit-learn](https://img.shields.io/badge/scikit--learn-Classifier-orange?style=flat)
-![License](https://img.shields.io/badge/License-MIT-green)
