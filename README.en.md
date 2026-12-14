@@ -272,7 +272,7 @@ python3 src/wifi/intelligent_wifi.py <id> <key>
 
 ## 5. Install and run
 
-Ubuntu (LTS preferred) or Arch Linux, Python 3.8+, `sudo` and the `mac80211_hwsim` kernel module.
+Ubuntu (LTS preferred) or Arch Linux, Python 3.10, 3.12, 3.13 or 3.14 (the simulator is compiled for these versions), `sudo` and the `mac80211_hwsim` kernel module.
 
 ```sh
 git clone https://github.com/flimple/wifi-intelligent-mininet
