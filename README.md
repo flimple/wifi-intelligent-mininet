@@ -1,5 +1,7 @@
 # Projet wifi intelligent
 
+[Français](README.fr.md) | **English**
+
 An intelligent Wi-Fi project in a startup model environment that uses multiple protocols and measurement emulation to calculate and determine the optimized locations for each device during their routine.
 
 It is built on [Mininet-WiFi](https://github.com/intrig-unicamp/mininet-wifi): you **draw** a Wi-Fi network in an editor, **run** it as a real emulated network (real Linux network stacks, real `hostapd`, `wpa_supplicant`, DHCP and RADIUS), **watch** it live in a 3D viewer, and **measure** it.
